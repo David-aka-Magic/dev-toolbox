@@ -76,6 +76,8 @@ App data (including SQLite databases for Planner and Gantt Chart Maker) is store
 - Continued feature development toward a 1.0 release
 - After 1.0, active development will move to feature branches, with `main` reserved for stable releases
 
-## License
 
-MIT
+## Known Bugs
+
+-Letter spacing in terminal
+-File manager right click not behaving properly
