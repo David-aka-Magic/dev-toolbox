@@ -9,17 +9,28 @@
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "icons": "node scripts/build-file-icons.mjs"
   },
   "license": "MIT",
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@lezer/common": "^1.5.7",
+    "@lezer/highlight": "^1.2.5",
     "@tauri-apps/api": "^2.9.1",
-    "@tauri-apps/plugin-log": "^2",
     "@tauri-apps/plugin-dialog": "^2.6.0",
+    "@tauri-apps/plugin-log": "^2",
     "@tauri-apps/plugin-notification": "^2.3.3",
     "@tauri-apps/plugin-opener": "^2",
     "@tiptap/core": "^3.16.0",
     "@tiptap/extension-code-block-lowlight": "^3.16.0",
+    "@tiptap/pm": "^3.16.0",
     "@tiptap/starter-kit": "^3.16.0",
     "highlight.js": "^11.11.1",
     "html2canvas": "^1.4.1",
@@ -28,6 +39,7 @@
     "xterm-addon-fit": "^0.8.0"
   },
   "devDependencies": {
+    "@iconify-json/material-icon-theme": "^1.2.78",
     "@sveltejs/adapter-static": "^3.0.10",
     "@sveltejs/kit": "^2.9.0",
     "@sveltejs/vite-plugin-svelte": "^5.0.0",

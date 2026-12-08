@@ -38,34 +38,6 @@ export function isInsidePath(child: string, parent: string): boolean {
   return normalizePath(child).startsWith(normalizePath(parent) + '\\');
 }
 
-const detailedIcons: Record<string, string> = {
-  'txt': '📄', 'md': '📝', 'pdf': '📕',
-  'doc': '📘', 'docx': '📘', 'xls': '📗', 'xlsx': '📗',
-  'jpg': '🖼️', 'jpeg': '🖼️', 'png': '🖼️', 'gif': '🖼️', 'webp': '🖼️', 'svg': '🖼️',
-  'mp4': '🎬', 'mkv': '🎬', 'avi': '🎬', 'mov': '🎬', 'webm': '🎬',
-  'mp3': '🎵', 'wav': '🎵', 'flac': '🎵', 'ogg': '🎵',
-  'zip': '📦', 'rar': '📦', '7z': '📦', 'tar': '📦', 'gz': '📦',
-  'js': '📜', 'ts': '📜', 'py': '🐍', 'rs': '🦀', 'go': '🔵',
-  'html': '🌐', 'css': '🎨', 'json': '📋', 'xml': '📋', 'yaml': '📋',
-  'exe': '⚙️', 'msi': '⚙️', 'dll': '⚙️',
-};
-
-export type IconTheme = 'material' | 'minimal' | 'none';
-
-/**
- * Icon for a file or folder, following the "Icon Theme" setting:
- * - material: a different icon per file type
- * - minimal:  just a folder or a page
- * - none:     no icon
- */
-export function getFileIcon(file: { name: string; is_dir: boolean }, theme: IconTheme): string {
-  if (theme === 'none') return '';
-  if (file.is_dir) return '📁';
-  if (theme === 'minimal') return '📄';
-  const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  return detailedIcons[ext] || '📄';
-}
-
 /**
  * Name to show for a file, following the "Show File Extensions" setting.
  * Folders and dot-files (like ".gitignore") always show their full name.

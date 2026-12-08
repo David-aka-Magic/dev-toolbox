@@ -24,6 +24,7 @@
   let cacheSize = $state('Calculating...');
   let isClearingCache = $state(false);
   let showFolderPicker = $state(false);
+  let showVaultPicker = $state(false);
 
   const themeOptions = [
     { value: 'dark', label: 'Dark (Default)' },
@@ -245,6 +246,14 @@
 
   function close() { $isSettingsOpen = false; }
 </script>
+
+{#if showVaultPicker}
+  <FolderPickerModal
+    initialPath={$settings.vaultPath || 'C:\\'}
+    on:select={(e) => { $settings.vaultPath = e.detail; showVaultPicker = false; }}
+    on:cancel={() => showVaultPicker = false}
+  />
+{/if}
 
 {#if showFolderPicker}
   <FolderPickerModal 
@@ -878,6 +887,34 @@
             max="60"
             disabled={!$settings.plannerNotificationsEnabled}
           />
+        </div>
+      </section>
+
+      <hr class="divider" />
+
+      <!-- VAULT -->
+      <section id="section-vault">
+        <div class="section-header">
+          <h3>Vault</h3>
+          <p>Where your linked notes are kept.</p>
+        </div>
+
+        <div class="form-group">
+          <label for="settings-vault-path">Vault folder</label>
+          <div class="path-input-group">
+            <input id="settings-vault-path"
+              type="text"
+              class="text-input"
+              value={$settings.vaultPath}
+              readonly
+              placeholder="The Vault folder in Documents"
+            />
+            <button class="browse-btn" onclick={() => showVaultPicker = true} title="Browse for folder">📁</button>
+            {#if $settings.vaultPath}
+              <button class="browse-btn" onclick={() => $settings.vaultPath = ''} title="Go back to the Vault folder in Documents">✕</button>
+            {/if}
+          </div>
+          <p class="hint">Changing this opens the folder you pick. Notes already in the old folder stay there.</p>
         </div>
       </section>
 

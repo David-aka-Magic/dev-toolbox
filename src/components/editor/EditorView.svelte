@@ -12,9 +12,12 @@
   import html from 'highlight.js/lib/languages/xml';
   import json from 'highlight.js/lib/languages/json';
   import 'highlight.js/styles/vs2015.css';
+  import { Fragment, Slice } from '@tiptap/pm/model';
   import { invoke } from '@tauri-apps/api/core';
-  import { editorTabs, activeEditorTabId } from '$lib/stores/editorStore';
+  import { editorTabs, activeEditorTabId, openFileInEditor } from '$lib/stores/editorStore';
+  import { editorTextToFileText, PRESERVE_WHITESPACE } from '$lib/utils/editorText';
   import { settings } from '$lib/stores/settingsStore';
+  import { currentView } from '$lib/stores/viewStore';
   import { recentFiles } from '$lib/stores/recentFileStore';
   import FilePickerModal from './FilePickerModal.svelte';
   import EditorSidebar from './EditorSideBar.svelte';
@@ -59,9 +62,26 @@
         }),
       ],
       content: activeTab?.content || '',
+      parseOptions: PRESERVE_WHITESPACE,
       editorProps: {
         attributes: {
           class: 'editor-content',
+        },
+        // Default pasting drops blank lines, and reads HTML from the clipboard as formatting.
+        handlePaste: (view, event) => {
+          const text = event.clipboardData?.getData('text/plain');
+          if (!text) return false;
+          const { state } = view;
+          if (state.selection.$from.parent.type.spec.code) {
+            view.dispatch(state.tr.insertText(text.replace(/\r\n/g, '\n')).scrollIntoView());
+            return true;
+          }
+          const paragraphs = text.split(/\r?\n/).map((line) =>
+            state.schema.nodes.paragraph.create(null, line ? state.schema.text(line) : undefined)
+          );
+          const slice = new Slice(Fragment.fromArray(paragraphs), 1, 1);
+          view.dispatch(state.tr.replaceSelection(slice).scrollIntoView());
+          return true;
         },
         handleDOMEvents: {
           dblclick: (view, event) => {
@@ -121,7 +141,8 @@
   $: if (editor && activeTab) {
     const currentContent = editor.getHTML();
     if (currentContent !== activeTab.content) {
-      editor.commands.setContent(activeTab.content);
+      // Showing another tab isn't an edit, so it mustn't mark that tab as changed.
+      editor.commands.setContent(activeTab.content, { emitUpdate: false, parseOptions: PRESERVE_WHITESPACE });
       saveStatus = activeTab.isDirty ? 'unsaved' : 'saved';
     }
   }
@@ -142,6 +163,9 @@
   }
   
   function handleGlobalKeydown(e: KeyboardEvent) {
+    // This listens on the whole window: its shortcuts are only for when the Editor is on screen.
+    if ($currentView !== 'editor') return;
+
     // If editor is focused, let it handle arrow keys and don't let other handlers intercept
     const editorElement = element?.querySelector('.ProseMirror');
     const isEditorFocused = editorElement?.contains(document.activeElement) || document.activeElement === editorElement;
@@ -229,20 +253,8 @@
     const filePath = event.detail;
 
     try {
-      const content = await invoke<string>('read_file', { path: filePath });
-      
       const fileName = filePath.split(/[\\/]/).pop() || 'Untitled';
-      const newTab = {
-        id: crypto.randomUUID(),
-        name: fileName,
-        path: filePath,
-        content: `<p>${content.replace(/\n/g, '</p><p>')}</p>`,
-        isDirty: false
-      };
-      
-      editorTabs.update(tabs => [...tabs, newTab]);
-      activeEditorTabId.set(newTab.id);
-      
+      await openFileInEditor(filePath, fileName);
       recentFiles.addFile(filePath, fileName);
       saveStatus = 'saved';
     } catch (err) {
@@ -254,23 +266,17 @@
     const { path, name } = event.detail;
     
     try {
-      const content = await invoke<string>('read_file', { path });
-      
-      const newTab = {
-        id: crypto.randomUUID(),
-        name,
-        path,
-        content: `<p>${content.replace(/\n/g, '</p><p>')}</p>`,
-        isDirty: false
-      };
-      
-      editorTabs.update(tabs => [...tabs, newTab]);
-      activeEditorTabId.set(newTab.id);
+      await openFileInEditor(path, name);
       recentFiles.addFile(path, name);
       saveStatus = 'saved';
     } catch (err) {
       alert(`Failed to open file: ${err}`);
     }
+  }
+
+  /** The file's text, line for line. Each paragraph in the editor is one line. */
+  function textToSave(): string {
+    return editorTextToFileText(editor?.getText({ blockSeparator: '\n' }) ?? '', activeTab?.lineEnding);
   }
 
   function saveFile() {
@@ -288,8 +294,7 @@
     saveStatus = 'saving';
     
     try {
-      const plainText = editor?.getText() || '';
-      await invoke('write_file', { path: activeTab.path, content: plainText });
+      await invoke('write_file', { path: activeTab.path, content: textToSave() });
       
       editorTabs.update(tabs => 
         tabs.map(tab => 
@@ -316,8 +321,7 @@
     saveStatus = 'saving';
 
     try {
-      const plainText = editor?.getText() || '';
-      await invoke('write_file', { path: filePath, content: plainText });
+      await invoke('write_file', { path: filePath, content: textToSave() });
       
       const fileName = filePath.split(/[\\/]/).pop() || 'Untitled';
       editorTabs.update(tabs => 

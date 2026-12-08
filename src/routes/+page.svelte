@@ -19,6 +19,7 @@
   import DevUtils from '../components/utils/DevUtils.svelte';
   import NoteBoard from '../components/notes/NoteBoard.svelte';
   import SqlView from '../components/sql/SqlView.svelte';
+  import VaultView from '../components/vault/VaultView.svelte';
 </script>
 
 <SettingsModal />
@@ -71,6 +72,10 @@
 
       <div class="view-layer" style:display={$currentView === 'gantt' ? 'block' : 'none'}>
         <GanttView />
+      </div>
+
+      <div class="view-layer" style:display={$currentView === 'vault' ? 'block' : 'none'}>
+        <VaultView active={$currentView === 'vault'} />
       </div>
 
       <div class="view-layer" style:display={$currentView === 'notes' ? 'block' : 'none'}>

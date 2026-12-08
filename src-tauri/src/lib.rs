@@ -9,6 +9,7 @@ mod gantt_commands;
 mod sticky_db;
 mod sticky_commands;
 mod sql_client;
+mod vault;
 mod git;
 mod sysmon;
 mod search;
@@ -286,6 +287,15 @@ pub fn run() {
             gantt_commands::update_gantt_milestone,
             gantt_commands::delete_gantt_milestone,
 
+            vault::vault_default_root,
+            vault::vault_path_kinds,
+            vault::vault_save_attachment,
+            vault::vault_load,
+            vault::vault_write_note,
+            vault::vault_create_note,
+            vault::vault_create_node,
+            vault::vault_move,
+            vault::vault_trash,
             sticky_commands::get_sticky_notes,
             sticky_commands::create_sticky_note,
             sticky_commands::update_sticky_note,

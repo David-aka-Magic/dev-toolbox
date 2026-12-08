@@ -2,6 +2,7 @@
   import { confirmAction } from '$lib/utils/confirmDialog';
   import { recentFiles } from '$lib/stores/recentFileStore';
   import Sidebar from '../ui/SideBar.svelte';
+  import FileIcon from '../ui/FileIcon.svelte';
   import { createEventDispatcher } from 'svelte';
   
   const dispatch = createEventDispatcher();
@@ -45,7 +46,7 @@
           on:click={() => openFile(file.path, file.name)}
           title={file.path}
         >
-          <div class="file-icon">📄</div>
+          <FileIcon name={file.name} />
           <div class="file-info">
             <div class="file-name">{file.name}</div>
             <div class="file-time">{formatDate(file.lastOpened)}</div>
@@ -102,11 +103,6 @@
   
   .file-item:hover {
     background: var(--hover-bg);
-  }
-  
-  .file-icon {
-    font-size: 16px;
-    flex-shrink: 0;
   }
   
   .file-info {

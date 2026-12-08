@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { get } from 'svelte/store';
-import { editorTabs, activeEditorTabId } from '$lib/stores/editorStore';
+import { openFileInEditor } from '$lib/stores/editorStore';
 import { currentView } from '$lib/stores/viewStore';
 import { isImageFile, isVideoFile, joinPath } from './fileUtils';
 import { openMediaInNewWindow } from '$lib/utils/openMediaWindow';
@@ -58,18 +58,7 @@ export function openInPreview(file: any) {
 
 export async function openInEditor(file: any) {
   try {
-    const content = await invoke<string>('read_file', { path: file.path });
-
-    const newTab = {
-      id: crypto.randomUUID(),
-      name: file.name,
-      path: file.path,
-      content: `<p>${content.replace(/\n/g, '</p><p>')}</p>`,
-      isDirty: false
-    };
-
-    editorTabs.update(tabs => [...tabs, newTab]);
-    activeEditorTabId.set(newTab.id);
+    await openFileInEditor(file.path, file.name);
     currentView.set('editor');
     rememberOpened(file);
   } catch (err) {

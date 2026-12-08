@@ -2,7 +2,8 @@
   import { settings } from '$lib/stores/settingsStore';
   import { fileTabs } from '$lib/stores/fileTabStore';
   import { stopDeepSearch, clearSearch, type DeepSearch, type SearchHit } from '$lib/stores/fileSearchStore';
-  import { getFileIcon, getDisplayName } from './hooks/fileUtils';
+  import { getDisplayName } from './hooks/fileUtils';
+  import FileIcon from '../ui/FileIcon.svelte';
   import { openInEditor, openWithDefaultApp } from './hooks/useFileActions';
   import ContextMenu from '../ui/ContextMenu.svelte';
 
@@ -156,7 +157,7 @@
         oncontextmenu={(e) => openMenu(e, hit, i)}
         onkeydown={onKey}
       >
-        <span class="col-icon">{getFileIcon(hit, $settings.fileIconTheme)}</span>
+        <span class="col-icon"><FileIcon name={hit.name} isDir={hit.is_dir} /></span>
         <span class="col-name" title={hit.path}>{getDisplayName(hit, $settings.fileShowExtensions)}</span>
         <button class="col-folder link" title="Show in folder: {hit.folder || rootName}" onclick={(e) => { e.stopPropagation(); onreveal(hit); }}>
           {hit.folder || rootName}

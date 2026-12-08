@@ -9,7 +9,8 @@
     type PreviewOptions,
   } from '../filesystem/hooks/videoPreviewQueue';
   import { thumbnailLoader } from '../filesystem/hooks/useThumbnailLoader';
-  import { isVideoFile, getFileIcon, getDisplayName } from '../filesystem/hooks/fileUtils';
+  import { isVideoFile, getDisplayName } from '../filesystem/hooks/fileUtils';
+  import FileIcon from '../ui/FileIcon.svelte';
   import { settings } from '$lib/stores/settingsStore';
   import GitDot from './GitDot.svelte';
 
@@ -60,7 +61,6 @@
   $: isLoadingThumbnail = $thumbnailLoader.loadingSet.has(file.name);
   $: isVideo = isVideoFile(file.name);
   $: iconSize = $settings.fileGridIconSize;
-  $: iconTheme = $settings.fileIconTheme;
   $: showExtensions = $settings.fileShowExtensions;
   $: showFolderSize = $settings.fileShowFolderSize;
   $: videoPreviewEnabled = $settings.fileEnableVideoPreview;
@@ -263,11 +263,11 @@
   <div class="item-content" class:selected={isSelected}>
     <div 
       class="icon" 
-      style="font-size: {iconSize * 0.67}px; min-width: {iconSize}px; height: {iconSize}px;"
+      style="min-width: {iconSize}px; height: {iconSize}px;"
     >
       <GitDot path={file.path} name={file.name} isDir={file.is_dir} corner />
       {#if file.is_dir}
-        {getFileIcon(file, iconTheme)}
+        <FileIcon name={file.name} isDir={file.is_dir} size={Math.round(iconSize * 0.75)} />
       {:else if isVideo}
         <div
           class="video-container"
@@ -287,7 +287,7 @@
           {:else if isLoadingThumbnail}
             <div class="loading-indicator">⏳</div>
           {:else}
-            {getFileIcon(file, iconTheme)}
+            <FileIcon name={file.name} isDir={file.is_dir} size={Math.round(iconSize * 0.75)} />
           {/if}
           
           <video
@@ -315,7 +315,7 @@
       {:else if isLoadingThumbnail}
         <div class="loading-indicator">⏳</div>
       {:else}
-        {getFileIcon(file, iconTheme)}
+        <FileIcon name={file.name} isDir={file.is_dir} size={Math.round(iconSize * 0.75)} />
       {/if}
     </div>
 

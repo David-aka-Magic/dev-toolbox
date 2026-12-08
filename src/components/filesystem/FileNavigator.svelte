@@ -5,6 +5,7 @@
   import { fileDragDrop } from './hooks/useFileDragDrop';
   import Sidebar from '../ui/SideBar.svelte';
   import FileNode from './FileNode.svelte';
+  import FileIcon from '../ui/FileIcon.svelte';
   import { isSamePath, isInsidePath } from './hooks/fileUtils';
   import { openWithDoubleClickAction } from './hooks/useFileActions';
   import { explorerRecentFiles, type RecentFile } from '$lib/stores/recentFileStore';
@@ -113,13 +114,13 @@
     openWithDoubleClickAction({ path: file.path, name: file.name, is_dir: false });
   }
 
+  // Outlines on the same 16 by 16 grid as the file icons.
   function getDriveIcon(driveType: string): string {
     switch (driveType) {
-      case 'fixed': return '💾';
-      case 'removable': return '🔌';
-      case 'network': return '🌐';
-      case 'cdrom': return '💿';
-      default: return '💽';
+      case 'removable': return '<path d="M5.5 1.5h5v4h-5z"/><rect x="4" y="5.5" width="8" height="9" rx="1.5"/>';
+      case 'network': return '<circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2 2.7 4.2 2.7 6.5s-.7 4.5-2.7 6.5c-2-2-2.7-4.2-2.7-6.5s.7-4.5 2.7-6.5"/>';
+      case 'cdrom': return '<circle cx="8" cy="8" r="6.5"/><circle cx="8" cy="8" r="1.5"/>';
+      default: return '<rect x="1.5" y="4.5" width="13" height="7" rx="1.5"/><path d="M4.5 8h.01M7 8h.01"/>';
     }
   }
 
@@ -281,7 +282,7 @@
                   on:drop={(e) => handleDriveDrop(e, drive)}
                   title={drive.path}
                 >
-                  <span class="drive-icon">{getDriveIcon(drive.drive_type)}</span>
+                  <svg class="drive-icon" viewBox="0 0 16 16" aria-hidden="true">{@html getDriveIcon(drive.drive_type)}</svg>
                   <span class="drive-label">{getDriveLabel(drive)}</span>
                 </button>
               </div>
@@ -329,7 +330,7 @@
                   on:dblclick={() => openRecentFile(file)}
                   title="{file.path}&#10;Click to show in folder, double-click to open"
                 >
-                  <span class="recent-icon">📄</span>
+                  <FileIcon name={file.name} />
                   <div class="recent-info">
                     <div class="recent-name">{file.name}</div>
                     <div class="recent-time">{formatTimestamp(file.lastOpened)}</div>
@@ -501,8 +502,13 @@
   }
 
   .drive-icon {
-    font-size: 16px;
-    flex-shrink: 0;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .drive-label {
@@ -513,7 +519,20 @@
   }
 
   .drive-contents {
+    position: relative;
     padding-left: 8px;
+  }
+
+  /* The line showing what's on this drive */
+  .drive-contents::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 14px;
+    width: 1px;
+    background: color-mix(in srgb, var(--text-muted) 35%, transparent);
+    pointer-events: none;
   }
 
   .file-loading {
@@ -547,11 +566,6 @@
 
   .recent-item:hover {
     background: var(--hover-bg);
-  }
-
-  .recent-icon {
-    font-size: 16px;
-    flex-shrink: 0;
   }
 
   .recent-info {

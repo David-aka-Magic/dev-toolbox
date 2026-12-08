@@ -5,7 +5,8 @@
   import { sortConfig, toggleSort, type SortField } from '$lib/stores/viewModeStore';
   import FileCreationDialog from './FileCreationDialog.svelte';
   import { settings } from '$lib/stores/settingsStore';
-  import { getFileIcon, getDisplayName } from './hooks/fileUtils';
+  import { getDisplayName } from './hooks/fileUtils';
+  import FileIcon from '../ui/FileIcon.svelte';
   import GitDot from './GitDot.svelte';
 
   export let files: any[] = [];
@@ -32,7 +33,6 @@
     { value: 'type', label: 'Type', icon: '📎' }
   ];
 
-  $: iconTheme = $settings.fileIconTheme;
   $: showExtensions = $settings.fileShowExtensions;
 
   function formatSize(bytes: number | undefined): string {
@@ -190,7 +190,7 @@
             {#if $thumbnails.has(file.name)}
               <img src={$thumbnails.get(file.name)} alt="" class="thumbnail" />
             {:else}
-              {getFileIcon(file, iconTheme)}
+              <FileIcon name={file.name} isDir={file.is_dir} size={20} />
             {/if}
           </span>
           

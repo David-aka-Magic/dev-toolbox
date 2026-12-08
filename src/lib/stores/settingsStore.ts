@@ -77,6 +77,9 @@ interface Settings {
   ganttSnapToGrid: boolean;
   ganttRowHeight: 24 | 32 | 36 | 40;
 
+  // Vault. Empty means the Vault folder in Documents.
+  vaultPath: string;
+
   // Sticky Notes
   notesFontFamily: string;
   notesFontSize: number;
@@ -159,6 +162,9 @@ const defaultSettings: Settings = {
   ganttSnapToGrid: true,
   ganttRowHeight: 36,
 
+  // Vault
+  vaultPath: '',
+
   // Sticky Notes
   notesFontFamily: 'Segoe Print',
   notesFontSize: 14,
@@ -173,6 +179,7 @@ const defaultSettings: Settings = {
     { id: 'files', label: 'File Manager', icon: 'folder', visible: true },
     { id: 'editor', label: 'Editor', icon: 'code', visible: true },
     { id: 'planner', label: 'Planner', icon: 'calendar', visible: true },
+    { id: 'vault', label: 'Vault', icon: 'vault', visible: true },
     { id: 'notes', label: 'Sticky Notes', icon: 'notes', visible: true },
     { id: 'gantt', label: 'Gantt Chart', icon: 'gantt', visible: true },
     { id: 'api', label: 'API Tester', icon: 'api', visible: true },

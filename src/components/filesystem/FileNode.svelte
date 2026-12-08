@@ -6,6 +6,7 @@
   import { isSamePath, isInsidePath } from './hooks/fileUtils';
   import { watchFolder } from '$lib/stores/gitDecorationStore';
   import GitDot from './GitDot.svelte';
+  import FileIcon from '../ui/FileIcon.svelte';
 
   export let name: string;
   export let path: string;
@@ -177,18 +178,17 @@
     title="Ctrl+Click to open in file manager"
   >
     {#if isDir}
-      <span class="chevron" class:open={isOpen}>▶</span>
-      <span class="icon">📁</span>
+      <svg class="chevron" class:open={isOpen} viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6 4.5 9.5" /></svg>
     {:else}
       <span class="chevron-placeholder"></span>
-      <span class="icon">📄</span>
     {/if}
+    <FileIcon {name} {isDir} open={isOpen} />
     <span class="name">{name}</span>
     <GitDot {path} {name} {isDir} />
   </button>
 
   {#if isDir && isOpen}
-    <div class="children">
+    <div class="children" style="--guide-x: {depth * 12 + 14}px">
       {#if loading}
         <div class="loading" style="padding-left: {(depth + 1) * 12 + 8}px">Loading...</div>
       {:else}
@@ -214,7 +214,7 @@
   .node-row {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     padding: 4px 8px;
     cursor: pointer;
     border: none;
@@ -249,10 +249,15 @@
   }
 
   .chevron {
-    font-size: 8px;
+    flex: none;
     width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: var(--text-muted);
+    stroke-width: 1.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
     transition: transform 0.15s;
-    color: var(--text-muted);
   }
 
   .chevron.open {
@@ -260,11 +265,8 @@
   }
 
   .chevron-placeholder {
+    flex: none;
     width: 12px;
-  }
-
-  .icon {
-    font-size: 14px;
   }
 
   .name {
@@ -274,8 +276,21 @@
   }
 
   .children {
+    position: relative;
     display: flex;
     flex-direction: column;
+  }
+
+  /* The line showing what's in this folder */
+  .children::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--guide-x);
+    width: 1px;
+    background: color-mix(in srgb, var(--text-muted) 35%, transparent);
+    pointer-events: none;
   }
 
   .loading {

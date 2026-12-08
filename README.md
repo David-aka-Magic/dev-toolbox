@@ -9,9 +9,10 @@ An all-in-one desktop app for everyday development work, with a terminal, file m
 | Tool | What it does |
 | --- | --- |
 | **Terminal** | Tabbed terminal with PowerShell, Command Prompt and Git Bash |
-| **File Manager** | Browse files in grid, list or details view, with search, thumbnails and Git status |
+| **File Manager** | Browse files in grid, list or details view, with search, thumbnails, Git status and a folder tree with file type icons and guide lines |
 | **Editor** | Tabbed text editor with syntax highlighting and a command palette |
 | **Media Viewer** | View images and play videos |
+| **Vault** | Linked notes in plain Markdown that render as you type, organized into folders called nodes, with colored text, clickable task lists, tables, pictures you can paste in, and tags. Link with `[[Note name]]` or to files and folders on your computer. Work in tabs and two side-by-side panes, with an outline, backlinks and tags on the side, and a top-down graph of how your notes link together. The ? button lists the Markdown and shortcuts. Kept in `Documents\Vault` |
 | **Planner** | Calendar with day and week views, events, tasks and time blocks |
 | **Sticky Notes** | Arrange small, medium or large notes on a board, or drag them off it to float on top of anything on your screen. Wrap code in ``` to highlight it, and send command blocks, even multi-line scripts, to a new terminal tab |
 | **Gantt Chart** | Create projects and lay out their tasks on a timeline |
@@ -95,3 +96,5 @@ src-tauri/      Rust backend and Tauri configuration
 ## License
 
 MIT
+
+File and folder icons are from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT).
