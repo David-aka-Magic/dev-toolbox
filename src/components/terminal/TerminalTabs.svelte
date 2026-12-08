@@ -102,6 +102,7 @@
           <span 
               class="close-btn" 
               on:click={(e) => close(e, term.id)} 
+              on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); close(e, term.id); } }}
               role="button" 
               tabindex="0"
           >×</span>

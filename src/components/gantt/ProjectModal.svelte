@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { confirmAction } from '$lib/utils/confirmDialog';
+  import { get } from 'svelte/store';
+  import { settings } from '$lib/stores/settingsStore';
   import Modal from '../ui/Modal.svelte';
   import {
     createProject, updateProject, deleteProject,
@@ -45,6 +48,10 @@
         name: name.trim(),
         description: description.trim() || null,
         start_date: startDate,
+        // Keep an existing project's look; new projects start at the default zoom from Settings.
+        // (Leaving these out makes the backend reset them to its own defaults.)
+        color_scheme: project?.color_scheme ?? null,
+        zoom_level: project?.zoom_level ?? get(settings).ganttDefaultZoom,
       };
       const saved = project
         ? await updateProject(project.id, input)
@@ -60,7 +67,7 @@
 
   async function remove() {
     if (!project) return;
-    if (!confirm(`Delete project "${project.name}" and all its tasks?`)) return;
+    if (!(await confirmAction(`Delete project "${project.name}" and all its tasks?`, { title: 'Delete', danger: true }))) return;
     saving = true;
     try {
       await deleteProject(project.id);
@@ -92,6 +99,7 @@
 
     <label>
       <span>Name</span>
+      <!-- svelte-ignore a11y_autofocus -->
       <input
         type="text"
         bind:value={name}

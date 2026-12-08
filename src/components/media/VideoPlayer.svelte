@@ -329,6 +329,7 @@
   class:locked={isLocked}
   class:hide-cursor={!showControls && !paused}
   bind:this={container}
+  role="presentation"
   on:mousedown={onMouseDown}
   on:wheel|nonpassive={onWheel}
 >
@@ -350,7 +351,7 @@
       on:click|stopPropagation={togglePlay}
       class:fit-width={fitMode === 'width'}
       class:fit-height={fitMode === 'height'}
-    ></video>
+    ><track kind="captions" /></video>
   </div>
 
   {#if showSnapshotMessage}
@@ -370,7 +371,7 @@
     {/if}
   </div>
 
-  <div class="hud bottom" class:hidden={!showControls} on:mousedown|stopPropagation>
+  <div class="hud bottom" class:hidden={!showControls} role="presentation" on:mousedown|stopPropagation>
     
     <div class="scrubber-track">
       {#if isLooping && duration > 0}
@@ -395,7 +396,7 @@
 
     <div class="controls-row">
       <div class="group">
-        <button class="icon-btn" on:click={togglePlay}>
+        <button class="icon-btn" on:click={togglePlay} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'}>
           {#if paused}
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           {:else}
@@ -419,6 +420,7 @@
         <div 
           class="volume-control"
           class:expanded={showVolumeSlider}
+          role="presentation"
           on:mouseenter={handleVolumeMouseEnter}
           on:mouseleave={handleVolumeMouseLeave}
         >

@@ -1,4 +1,7 @@
 import { writable, get } from 'svelte/store';
+import { invoke } from '@tauri-apps/api/core';
+import { settings } from '$lib/stores/settingsStore';
+import { commandInput, shellKind } from '$lib/utils/terminalInput';
 
 export type Terminal = {
   id: string;
@@ -49,6 +52,8 @@ export function createTerminal(profile: string = 'pwsh') {
 }
 
 export function closeTerminal(id: string) {
+  waitingInput.delete(id);
+  invoke('close_terminal', { id });
   terminals.update(all => {
     // FIX: Allow closing the last terminal
     const remaining = all.filter(t => t.id !== id);
@@ -64,6 +69,53 @@ export function closeTerminal(id: string) {
     
     return remaining;
   });
+}
+
+// Input for a terminal that can't take it yet. Nothing can be written before its shell
+// has been started. PowerShell and Command Prompt then hold on to what's typed until
+// they're ready, but Bash runs any lines that reach it before its prompt is up. It
+// announces its prompt by turning on bracketed paste, so it's given until then, or
+// until the limit if it has that turned off.
+const waitingInput = new Map<string, string>();
+const BASH_PROMPT_UP = '\x1b[?2004h';
+const BASH_START_LIMIT_MS = 5000;
+
+function isBash(id: string): boolean {
+  return shellOf(get(terminals).find((t) => t.id === id)?.profile ?? 'pwsh') === 'bash';
+}
+
+function shellOf(profile: string) {
+  return shellKind(profile === 'default' ? get(settings).termShellPath : profile);
+}
+
+function writeWaitingInput(id: string) {
+  const waiting = waitingInput.get(id);
+  if (waiting) {
+    waitingInput.delete(id);
+    invoke('write_to_terminal', { id, data: waiting });
+  }
+}
+
+export function markTerminalReady(id: string) {
+  if (isBash(id)) setTimeout(() => writeWaitingInput(id), BASH_START_LIMIT_MS);
+  else writeWaitingInput(id);
+}
+
+export function noteTerminalOutput(id: string, output: string) {
+  if (output.includes(BASH_PROMPT_UP)) writeWaitingInput(id);
+}
+
+/**
+ * Type a command into a new terminal tab, running the same shell as the tab in use, so
+ * that it can't land in a program another tab is running. However many lines it has,
+ * nothing runs before Enter is pressed.
+ */
+export function sendCommandToTerminal(command: string, pressEnter: boolean) {
+  const profile = get(terminals).find((t) => t.id === get(activeTabId))?.profile ?? 'pwsh';
+  createTerminal(profile);
+  const data = commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : '');
+
+  waitingInput.set(get(activeTabId), data);
 }
 
 export function renameTerminal(id: string, newTitle: string) {

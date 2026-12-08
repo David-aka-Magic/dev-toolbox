@@ -5,25 +5,55 @@ import { currentView } from '$lib/stores/viewStore';
 import { isImageFile, isVideoFile, joinPath } from './fileUtils';
 import { openMediaInNewWindow } from '$lib/utils/openMediaWindow';
 import { directoryCache } from '$lib/stores/directoryCacheStore';
+import { explorerRecentFiles } from '$lib/stores/recentFileStore';
+import { settings } from '$lib/stores/settingsStore';
+import { markSeen } from '$lib/stores/gitDecorationStore';
+import { openPath } from '@tauri-apps/plugin-opener';
+/** Add a file to the Explorer side bar's Recent list, and clear its Git dot (you've seen it). */
+export function rememberOpened(file: { path: string; name: string }) {
+  explorerRecentFiles.addFile(file.path, file.name);
+  markSeen([file.path]);
+}
+
+/** Open a file the way double-click does, based on the "Double-click Action" setting. */
+export async function openWithDoubleClickAction(file: any) {
+  switch (get(settings).fileDoubleClickAction) {
+    case 'preview':
+      openInPreview(file);
+      break;
+    case 'editor':
+      await openInEditor(file);
+      break;
+    case 'open':
+    default:
+      openFile(file);
+      break;
+  }
+}
+
+export async function openWithDefaultApp(file: { path: string; name: string }) {
+  try {
+    await openPath(file.path);
+    rememberOpened(file);
+  } catch (e) {
+    console.error('Failed to open with default app:', e);
+  }
+}
 
 export function openFile(file: any) {
   if (isImageFile(file.name)) {
     openMediaInNewWindow(file.path, file.name, 'image');
+    rememberOpened(file);
   } else if (isVideoFile(file.name)) {
     openMediaInNewWindow(file.path, file.name, 'video');
+    rememberOpened(file);
   } else {
     openInEditor(file);
   }
 }
 
 export function openInPreview(file: any) {
-  if (isImageFile(file.name)) {
-    openMediaInNewWindow(file.path, file.name, 'image');
-  } else if (isVideoFile(file.name)) {
-    openMediaInNewWindow(file.path, file.name, 'video');
-  } else {
-    openInEditor(file);
-  }
+  openFile(file);
 }
 
 export async function openInEditor(file: any) {
@@ -41,6 +71,7 @@ export async function openInEditor(file: any) {
     editorTabs.update(tabs => [...tabs, newTab]);
     activeEditorTabId.set(newTab.id);
     currentView.set('editor');
+    rememberOpened(file);
   } catch (err) {
     alert(`Failed to open file: ${err}`);
   }
@@ -49,27 +80,29 @@ export async function openInEditor(file: any) {
 export async function deleteFiles(
   filesToDelete: string[],
   currentPath: string,
-  confirmDelete: boolean,
   reloadFn: (path: string, target: string | null, force: boolean) => Promise<void>
 ) {
   if (filesToDelete.length === 0) return;
 
-  if (confirmDelete) {
-    const msg = filesToDelete.length === 1
-      ? `Delete "${filesToDelete[0]}"?`
-      : `Delete ${filesToDelete.length} items?`;
-    if (!confirm(msg)) return;
+  // No confirmation: items go to the Recycle Bin (see delete_item in files.rs),
+  // so a mistake can be undone from there.
+
+  // Delete each item on its own so one failure doesn't stop the rest,
+  // and always refresh afterwards so the view matches what's on disk.
+  const failures: string[] = [];
+  for (const fileName of filesToDelete) {
+    try {
+      await invoke('delete_item', { path: joinPath(currentPath, fileName) });
+    } catch (err) {
+      failures.push(`${fileName}: ${err}`);
+    }
   }
 
-  try {
-    for (const fileName of filesToDelete) {
-      const deletePath = joinPath(currentPath, fileName);
-      await invoke('delete_item', { path: deletePath });
-    }
-    directoryCache.invalidate(currentPath);
-    reloadFn(currentPath, null, true);
-  } catch (err) {
-    alert('Error deleting: ' + err);
+  directoryCache.invalidate(currentPath);
+  await reloadFn(currentPath, null, true);
+
+  if (failures.length > 0) {
+    alert('Could not delete:\n' + failures.join('\n'));
   }
 }
 
@@ -98,12 +131,12 @@ export async function createItem(
       }
     }
 
-    const finalPath = joinPath(currentPath, finalName);
-
+    // The Rust commands take the parent folder and the new name separately
+    // (see create_directory / create_file in files.rs).
     if (type === 'folder') {
-      await invoke('create_directory', { path: finalPath });
+      await invoke('create_directory', { path: currentPath, name: finalName });
     } else {
-      await invoke('create_file', { path: finalPath });
+      await invoke('create_file', { path: currentPath, name: finalName });
     }
 
     directoryCache.invalidate(currentPath);

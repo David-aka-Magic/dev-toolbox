@@ -173,7 +173,7 @@
   function closeModal() { showModal = false; editEvent = null; }
 </script>
 
-<svelte:window on:mouseup={onWindowMouseUp} />
+<svelte:window onmouseup={onWindowMouseUp} />
 
 <EventModal
   open={showModal}
@@ -206,10 +206,10 @@
           class:is-today={day.isToday}
           class:is-selected={$selectedDate === day.dateStr}
           class:in-drag={inDragRange(day.dateStr)}
-          on:mousedown={() => onCellMouseDown(day.dateStr)}
-          on:mouseenter={() => onCellMouseEnter(day.dateStr)}
-          on:click={() => onCellClick(day.dateStr)}
-          on:dblclick={() => onCellDblClick(day.dateStr)}
+          onmousedown={() => onCellMouseDown(day.dateStr)}
+          onmouseenter={() => onCellMouseEnter(day.dateStr)}
+          onclick={() => onCellClick(day.dateStr)}
+          ondblclick={() => onCellDblClick(day.dateStr)}
         >
           <!-- Date number -->
           <div class="day-num-row">
@@ -224,7 +224,7 @@
               <div
                 class="event-bar"
                 style:--evt-color={evt.color}
-                on:click={(e) => openEditModal(evt, e)}
+                onclick={(e) => openEditModal(evt, e)}
                 title={evt.title}
               >
                 {evt.title}
@@ -248,14 +248,14 @@
         <div class="panel-actions">
           <button
             class="panel-add"
-            on:click={() => openNewModal($selectedDate!, $selectedDate!)}
+            onclick={() => openNewModal($selectedDate!, $selectedDate!)}
             title="New event"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
           </button>
-          <button class="panel-close" on:click={() => ($selectedDate = null)} title="Close">
+          <button class="panel-close" onclick={() => ($selectedDate = null)} title="Close">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
@@ -270,7 +270,7 @@
           {#each eventsForDay($selectedDate) as evt (evt.id)}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="panel-event" on:click={(e) => openEditModal(evt, e)}>
+            <div class="panel-event" onclick={(e) => openEditModal(evt, e)}>
               <div class="panel-dot" style:background={evt.color}></div>
               <div class="panel-info">
                 <span class="panel-title">{evt.title}</span>

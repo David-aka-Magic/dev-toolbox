@@ -8,7 +8,25 @@ export interface MenuOption {
   shortcut?: string;
 }
 
+/**
+ * `hasGitDot`: whether the right-clicked item (or, on empty space, anything in the
+ * folder) has a Git dot. Adds the "mark as seen" option only then.
+ */
 export function getMenuOptions(
+  menuTargetFile: string | null,
+  files: any[],
+  hasGitDot = false
+): MenuOption[] {
+  const options = baseMenuOptions(menuTargetFile, files);
+  if (hasGitDot) {
+    const label = menuTargetFile ? 'Mark Changes as Seen' : 'Mark All Changes Here as Seen';
+    const action = menuTargetFile ? 'mark_seen' : 'mark_all_seen';
+    options.push({ label: 'SEPARATOR', action: '' }, { label, action });
+  }
+  return options;
+}
+
+function baseMenuOptions(
   menuTargetFile: string | null,
   files: any[]
 ): MenuOption[] {

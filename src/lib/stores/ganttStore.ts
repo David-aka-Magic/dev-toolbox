@@ -1,5 +1,6 @@
 import { writable, derived, get } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
+import { settings } from './settingsStore';
 
 // ─── TypeScript interfaces ────────────────────────────────────────────────────
 
@@ -110,7 +111,8 @@ export const currentProject = writable<GanttProject | null>(null);
 export const tasks = writable<GanttTask[]>([]);
 export const dependencies = writable<GanttDependency[]>([]);
 export const milestones = writable<GanttMilestone[]>([]);
-export const zoomLevel = writable<'days' | 'weeks' | 'months'>('weeks');
+// Starts at the "Default Zoom Level" setting; opening a project switches to that project's own zoom.
+export const zoomLevel = writable<'days' | 'weeks' | 'months'>(get(settings).ganttDefaultZoom ?? 'weeks');
 export const selectedTaskId = writable<string | null>(null);
 export const viewportStartDate = writable<Date>(new Date());
 

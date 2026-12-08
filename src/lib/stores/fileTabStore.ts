@@ -1,4 +1,5 @@
 import { writable, derived, get } from 'svelte/store';
+import { settings } from './settingsStore';
 
 interface FileTab {
     id: string;
@@ -18,12 +19,21 @@ function saveLastPath(path: string) {
     localStorage.setItem('lastFilePath', path);
 }
 
-function loadLastPath(): string {
-    return localStorage.getItem('lastFilePath') || 'C:\\';
+/**
+ * Where the file manager starts (and where new tabs open), from the
+ * "Start Location" settings: the last visited folder, or a fixed default.
+ */
+function getStartPath(): string {
+    const s = get(settings);
+    const fallback = s.fileDefaultStartPath?.trim() || 'C:\\';
+    if (s.fileRememberLastPath) {
+        return localStorage.getItem('lastFilePath') || fallback;
+    }
+    return fallback;
 }
 
 function createFileTabStore() {
-    const initialPath = loadLastPath();
+    const initialPath = getStartPath();
     const initialTab: FileTab = {
         id: crypto.randomUUID(),
         path: initialPath,
@@ -42,7 +52,7 @@ function createFileTabStore() {
         subscribe,
 
         addTab: (path?: string) => update(state => {
-            const newPath = path || loadLastPath();
+            const newPath = path || getStartPath();
             const newTab: FileTab = {
                 id: crypto.randomUUID(),
                 path: newPath,

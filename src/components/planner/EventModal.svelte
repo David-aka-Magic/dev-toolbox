@@ -16,6 +16,8 @@
     initialEndDate?: string;
   } = $props();
 
+  const uid = $props.id();
+
   const dispatch = createEventDispatcher<{ close: void }>();
 
   const PRESET_COLORS = [
@@ -167,30 +169,31 @@
 
     <!-- Title -->
     <div class="field">
-      <label>Title</label>
-      <input class="text-in" type="text" bind:value={title} placeholder="Event title" autofocus />
+      <label for="{uid}-title">Title</label>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input id="{uid}-title" class="text-in" type="text" bind:value={title} placeholder="Event title" autofocus />
     </div>
 
     <!-- Description -->
     <div class="field">
-      <label>Description</label>
-      <textarea class="text-in textarea" bind:value={description} placeholder="Optional description" rows="2"></textarea>
+      <label for="{uid}-desc">Description</label>
+      <textarea id="{uid}-desc" class="text-in textarea" bind:value={description} placeholder="Optional description" rows="2"></textarea>
     </div>
 
     <!-- All day toggle -->
     <div class="field inline">
-      <label>All day</label>
+      <label for="{uid}-allday">All day</label>
       <label class="toggle">
-        <input type="checkbox" bind:checked={allDay} />
+        <input id="{uid}-allday" type="checkbox" bind:checked={allDay} />
         <span class="track"><span class="thumb"></span></span>
       </label>
     </div>
 
     <!-- Dates / Times -->
     <div class="field">
-      <label>Start</label>
+      <label for="{uid}-start">Start</label>
       <div class="dt-row">
-        <input class="text-in date-in" type="date" bind:value={startDate} />
+        <input id="{uid}-start" class="text-in date-in" type="date" bind:value={startDate} />
         {#if !allDay}
           <input class="text-in time-in" type="time" bind:value={startTime} />
         {/if}
@@ -198,9 +201,9 @@
     </div>
 
     <div class="field">
-      <label>End</label>
+      <label for="{uid}-end">End</label>
       <div class="dt-row">
-        <input class="text-in date-in" type="date" bind:value={endDate} />
+        <input id="{uid}-end" class="text-in date-in" type="date" bind:value={endDate} />
         {#if !allDay}
           <input class="text-in time-in" type="time" bind:value={endTime} />
         {/if}
@@ -209,7 +212,7 @@
 
     <!-- Color -->
     <div class="field">
-      <label>Color</label>
+      <span class="field-label">Color</span>
       <div class="swatches">
         {#each PRESET_COLORS as c}
           <button
@@ -225,8 +228,8 @@
 
     <!-- Recurrence -->
     <div class="field">
-      <label>Repeat</label>
-      <select class="text-in select-in" bind:value={recurrenceType}>
+      <label for="{uid}-repeat">Repeat</label>
+      <select id="{uid}-repeat" class="text-in select-in" bind:value={recurrenceType}>
         <option value="none">Does not repeat</option>
         <option value="daily">Daily</option>
         <option value="weekly">Weekly</option>
@@ -237,17 +240,17 @@
 
     {#if recurrenceType !== 'none'}
       <div class="field">
-        <label>Interval</label>
+        <label for="{uid}-interval">Interval</label>
         <div class="interval-row">
           <span class="muted">Every</span>
-          <input class="text-in interval-in" type="number" min="1" max="365" bind:value={recurrenceInterval} />
+          <input id="{uid}-interval" class="text-in interval-in" type="number" min="1" max="365" bind:value={recurrenceInterval} />
           <span class="muted">{intervalLabel()}</span>
         </div>
       </div>
 
       {#if recurrenceType === 'weekly'}
         <div class="field">
-          <label>On days</label>
+          <span class="field-label">On days</span>
           <div class="weekday-row">
             {#each WEEKDAYS as { label, value }}
               <button
@@ -261,8 +264,8 @@
       {/if}
 
       <div class="field">
-        <label>Ends on</label>
-        <input class="text-in date-in" type="date" bind:value={recurrenceEndDate} />
+        <label for="{uid}-until">Ends on</label>
+        <input id="{uid}-until" class="text-in date-in" type="date" bind:value={recurrenceEndDate} />
       </div>
     {/if}
 
@@ -297,7 +300,7 @@
 
   .field { display: flex; flex-direction: column; gap: 6px; }
   .field.inline { flex-direction: row; align-items: center; justify-content: space-between; }
-  .field label { font-size: 0.82rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .field label, .field .field-label { font-size: 0.82rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
 
   .text-in {
     background: var(--bg-main);

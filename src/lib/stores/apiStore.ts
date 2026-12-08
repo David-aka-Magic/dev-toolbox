@@ -46,6 +46,19 @@ function generateId(): string {
   return Math.random().toString(36).substring(2, 15);
 }
 
+/** Body type for new requests, from the "Default Content-Type" setting. */
+function getDefaultBodyType(): ApiRequest['bodyType'] {
+  try {
+    const stored = browser ? localStorage.getItem('app-settings') : null;
+    const contentType = stored ? JSON.parse(stored).apiDefaultContentType : undefined;
+    if (contentType === 'text/plain') return 'text';
+    if (contentType === 'application/x-www-form-urlencoded') return 'form';
+  } catch {
+    // fall through to JSON
+  }
+  return 'json';
+}
+
 function createDefaultRequest(): ApiRequest {
   return {
     id: generateId(),
@@ -55,7 +68,7 @@ function createDefaultRequest(): ApiRequest {
     params: [{ key: '', value: '', enabled: true }],
     headers: [{ key: '', value: '', enabled: true }],
     body: '',
-    bodyType: 'json',
+    bodyType: getDefaultBodyType(),
   };
 }
 

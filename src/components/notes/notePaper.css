@@ -1,0 +1,44 @@
+/*
+ * The paper of a sticky note, shared by notes and the New Note preview. Anything
+ * here that takes up room decides how much text a note holds, so both must use it.
+ */
+.note-paper {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 8px;
+  color: #2b2418;
+  box-shadow:
+    0 1px 1px rgba(0, 0, 0, 0.25),
+    2px 6px 10px rgba(0, 0, 0, 0.3);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0) 30%, rgba(0, 0, 0, 0.05));
+}
+
+.note-paper-tools {
+  flex: 0 0 auto;
+  height: 18px;
+}
+
+.note-paper-text {
+  flex: 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  margin-top: 2px;
+  padding: 2px;
+  overflow: hidden;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  /* Both set from Settings by src/routes/+layout.svelte. */
+  font-family: var(--note-font);
+  font-size: var(--note-font-size);
+  line-height: 1.35;
+  resize: none;
+}
+
+.note-paper-text::placeholder {
+  color: rgba(43, 36, 24, 0.45);
+}

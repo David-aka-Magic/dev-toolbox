@@ -5,6 +5,9 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 use tauri::command;
 use base64::{Engine as _, engine::general_purpose};
+use std::sync::{Mutex, OnceLock};
+use tokio::sync::Semaphore;
+use crate::file_settings::{get_cache_dir, get_preview_cache_dir};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -26,33 +29,50 @@ pub struct DriveInfo {
     drive_type: String,
 }
 
+/// Default for the "skip folder size if more than N files" setting.
 const MAX_FILES_FOR_SIZE_CALC: usize = 1000;
 
-fn calculate_dir_size(path: &Path) -> Option<u64> {
+/// Total size of a folder, or None if it holds more than `max_files` entries
+/// (so huge folders don't freeze the file manager) or can't be opened at all
+/// (e.g. "Application Data" or "System Volume Information"). Unreadable
+/// subfolders are skipped, as Explorer does. Symlinks and junctions are not
+/// followed, so linked folders aren't counted twice and can't loop.
+fn calculate_dir_size(path: &Path, max_files: usize) -> Option<u64> {
     let mut total_size: u64 = 0;
     let mut file_count: usize = 0;
-    
+
     fn calc_recursive(path: &Path, total_size: &mut u64, file_count: &mut usize, max_files: usize) -> bool {
-        if let Ok(entries) = fs::read_dir(path) {
-            for entry in entries.flatten() {
-                *file_count += 1;
-                if *file_count > max_files {
+        let Ok(entries) = fs::read_dir(path) else {
+            return true; // no access: skip this subfolder
+        };
+        for entry in entries.flatten() {
+            *file_count += 1;
+            if *file_count > max_files {
+                return false;
+            }
+            // file_type() comes from the directory listing (no extra disk call) and,
+            // unlike Path::is_dir(), doesn't follow links.
+            let Ok(file_type) = entry.file_type() else { continue };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                if !calc_recursive(&entry.path(), total_size, file_count, max_files) {
                     return false;
                 }
-                let entry_path = entry.path();
-                if entry_path.is_dir() {
-                    if !calc_recursive(&entry_path, total_size, file_count, max_files) {
-                        return false;
-                    }
-                } else if let Ok(metadata) = entry.metadata() {
-                    *total_size += metadata.len();
-                }
+            } else if let Ok(metadata) = entry.metadata() {
+                *total_size += metadata.len();
             }
         }
         true
     }
-    
-    if calc_recursive(path, &mut total_size, &mut file_count, MAX_FILES_FOR_SIZE_CALC) {
+
+    // A folder we can't open isn't empty; report it as unknown rather than 0 B.
+    if fs::read_dir(path).is_err() {
+        return None;
+    }
+
+    if calc_recursive(path, &mut total_size, &mut file_count, max_files) {
         Some(total_size)
     } else {
         None
@@ -79,7 +99,13 @@ fn get_unique_path(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Location of ffmpeg, looked up once and remembered (the lookup itself starts a process).
 fn find_ffmpeg() -> Result<String, String> {
+    static FFMPEG: OnceLock<Result<String, String>> = OnceLock::new();
+    FFMPEG.get_or_init(locate_ffmpeg).clone()
+}
+
+fn locate_ffmpeg() -> Result<String, String> {
     let mut check_cmd = Command::new("ffmpeg");
     check_cmd.arg("-version")
         .stderr(std::process::Stdio::null())
@@ -253,13 +279,13 @@ pub async fn read_directory(path: String) -> Result<Vec<FileEntry>, String> {
 }
 
 #[command]
-pub async fn get_directory_size(path: String) -> Result<Option<u64>, String> {
+pub async fn get_directory_size(path: String, max_files: Option<usize>) -> Result<Option<u64>, String> {
     tokio::task::spawn_blocking(move || {
         let p = Path::new(&path);
         if !p.is_dir() {
             return Err("Path is not a directory".to_string());
         }
-        Ok(calculate_dir_size(p))
+        Ok(calculate_dir_size(p, max_files.unwrap_or(MAX_FILES_FOR_SIZE_CALC)))
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
@@ -273,7 +299,7 @@ pub async fn get_directory_sizes(paths: Vec<String>) -> Result<Vec<(String, Opti
             .map(|path| {
                 let p = Path::new(&path);
                 let size = if p.is_dir() {
-                    calculate_dir_size(p)
+                    calculate_dir_size(p, MAX_FILES_FOR_SIZE_CALC)
                 } else {
                     None
                 };
@@ -288,13 +314,10 @@ pub async fn get_directory_sizes(paths: Vec<String>) -> Result<Vec<(String, Opti
 
 #[command]
 pub async fn delete_item(path: String) -> Result<(), String> {
+    // Send to the Recycle Bin instead of deleting permanently, so it can be restored.
+    // Works for both files and folders.
     tokio::task::spawn_blocking(move || {
-        let p = Path::new(&path);
-        if p.is_dir() {
-            fs::remove_dir_all(&path).map_err(|e| e.to_string())
-        } else {
-            fs::remove_file(&path).map_err(|e| e.to_string())
-        }
+        trash::delete(&path).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
@@ -336,10 +359,12 @@ pub async fn create_file(path: String, name: String) -> Result<(), String> {
 }
 
 #[command]
-pub async fn move_item(source: String, destination: String) -> Result<(), String> {
+// Parameter names must match the keys the frontend sends: invoke('move_item', { src, dest }).
+// `dest` is the destination folder; the item keeps its name.
+pub async fn move_item(src: String, dest: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        let src_path = Path::new(&source);
-        let dest_folder = Path::new(&destination);
+        let src_path = Path::new(&src);
+        let dest_folder = Path::new(&dest);
         
         if !src_path.exists() || !dest_folder.is_dir() {
             return Err("Invalid source or destination".to_string());
@@ -349,17 +374,18 @@ pub async fn move_item(source: String, destination: String) -> Result<(), String
         let dest_path = dest_folder.join(file_name);
         let final_dest = get_unique_path(dest_path);
 
-        fs::rename(&source, final_dest).map_err(|e| e.to_string())
+        fs::rename(&src, final_dest).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[command]
-pub async fn copy_item(source: String, destination: String, new_name: Option<String>) -> Result<(), String> {
+// Called as invoke('copy_item', { src, dest, newName? }); `dest` is the destination folder.
+pub async fn copy_item(src: String, dest: String, new_name: Option<String>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        let src_path = Path::new(&source);
-        let dest_folder = Path::new(&destination);
+        let src_path = Path::new(&src);
+        let dest_folder = Path::new(&dest);
         
         if !src_path.exists() || !dest_folder.is_dir() {
             return Err("Invalid source or destination".to_string());
@@ -431,86 +457,183 @@ pub async fn read_file_base64(path: String) -> Result<String, String> {
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+// ─── Video thumbnails & previews ─────────────────────────────────────────────
+//
+// Both are made once with ffmpeg and saved in the app's cache folder
+// (%LOCALAPPDATA%\com.devtoolkit.app\{thumbnails,video_previews}), which the
+// "Thumbnail Cache" settings measure, limit and clear. The file name is a hash of
+// the video's path, size and modified time, so an edited video gets a fresh one.
+
+/// Stable 64-bit FNV-1a hash (std's DefaultHasher may change between Rust versions,
+/// which would throw the whole cache away).
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in bytes {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Cache file name stem for a video plus the settings that affect the output.
+fn cache_key(video: &Path, variant: &str) -> Result<String, String> {
+    let meta = fs::metadata(video).map_err(|e| format!("Cannot read video: {}", e))?;
+    let modified = meta.modified().ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let id = format!("{}|{}|{}|{}", video.to_string_lossy().to_lowercase(), meta.len(), modified, variant);
+    Ok(format!("{:016x}", fnv1a(id.as_bytes())))
+}
+
+/// Run ffmpeg into a temporary file, then move it into place, so a half-written
+/// file is never picked up from the cache.
+fn ffmpeg_to_cache(ffmpeg: &str, args: &[String], final_path: &Path) -> Result<(), String> {
+    let part = final_path.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
+    let mut full_args = args.to_vec();
+    full_args.push("-y".into());
+    full_args.push(part.to_string_lossy().to_string());
+
+    let status = create_ffmpeg_command(ffmpeg)
+        .args(&full_args)
+        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("FFmpeg execution failed: {}", e))?;
+
+    if !status.success() {
+        let _ = fs::remove_file(&part);
+        return Err("FFmpeg failed".to_string());
+    }
+    if fs::rename(&part, final_path).is_err() {
+        // Another request finished the same file first; keep theirs.
+        let _ = fs::remove_file(&part);
+    }
+    Ok(())
+}
+
 #[command]
 pub async fn extract_video_thumbnail(path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        let ffmpeg_path = find_ffmpeg()?;
-        
-        let temp_dir = std::env::temp_dir().join("dev-toolkit-thumbs");
-        fs::create_dir_all(&temp_dir).map_err(|e| format!("Failed to create temp dir: {}", e))?;
-        
-        let temp_output = temp_dir.join(format!("thumb_{}.png", uuid::Uuid::new_v4()));
-        
-        let output = create_ffmpeg_command(&ffmpeg_path)
-            .args([
+        let video = Path::new(&path);
+        let cached = get_cache_dir()?.join(format!("{}.png", cache_key(video, "thumb128")?));
+
+        if !cached.exists() {
+            let ffmpeg = find_ffmpeg()?;
+            let args: Vec<String> = [
                 "-i", &path,
                 "-vframes", "1",
                 "-vf", "scale=128:128:force_original_aspect_ratio=decrease,pad=128:128:(ow-iw)/2:(oh-ih)/2",
-                "-y",
-                temp_output.to_str().unwrap()
-            ])
-            .stderr(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("FFmpeg execution failed: {}", e))?;
-
-        if !output.status.success() {
-            return Err("FFmpeg failed to extract thumbnail".to_string());
+                "-f", "image2", "-c:v", "png",
+            ].iter().map(|s| s.to_string()).collect();
+            ffmpeg_to_cache(&ffmpeg, &args, &cached)
+                .map_err(|_| "FFmpeg failed to extract thumbnail".to_string())?;
         }
 
-        let bytes = fs::read(&temp_output).map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&temp_output);
-        
+        let bytes = fs::read(&cached).map_err(|e| e.to_string())?;
         Ok(general_purpose::STANDARD.encode(&bytes))
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+/// At most this many previews are encoded at the same time (the rest wait),
+/// so opening a folder full of videos can't flood the CPU with ffmpeg processes.
+const MAX_PREVIEW_ENCODES: usize = 2;
+
+fn preview_slots() -> &'static Semaphore {
+    static SLOTS: OnceLock<Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| Semaphore::new(MAX_PREVIEW_ENCODES))
+}
+
+/// GPU video decoders to try, best first. Decoding the source (often 1080p/4K)
+/// is the expensive part, so moving it to the GPU saves the most CPU.
+const GPU_DECODERS: [&str; 2] = ["cuda", "d3d11va"];
+
+/// Which GPU decoder works on this machine: not yet known, none, or one of GPU_DECODERS.
+static WORKING_DECODER: Mutex<Option<Option<&'static str>>> = Mutex::new(None);
+
+fn preview_args(video: &str, decoder: Option<&str>, max_duration: u32, resolution: u32, fps: u32) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(d) = decoder {
+        args.extend(["-hwaccel".into(), d.into()]);
+    }
+    args.extend([
+        "-i".into(), video.into(),
+        "-t".into(), max_duration.to_string(),
+        // -2 keeps the height even, which H.264 requires
+        "-vf".into(), format!("scale={}:-2,fps={}", resolution, fps),
+        "-an".into(),
+        // H.264 at this tiny size is quick on the CPU (a GPU encoder's start-up costs more
+        // than it saves), and WebView2 plays H.264 on the GPU. Two threads keeps it light.
+        "-c:v".into(), "libx264".into(),
+        "-preset".into(), "veryfast".into(),
+        "-crf".into(), "30".into(),
+        "-threads".into(), "2".into(),
+        "-pix_fmt".into(), "yuv420p".into(),
+        "-movflags".into(), "+faststart".into(),
+        "-f".into(), "mp4".into(),
+    ]);
+    args
+}
+
 #[command]
 pub async fn generate_video_preview(
-    path: String, 
-    max_duration: u32, 
-    resolution: u32, 
+    path: String,
+    max_duration: u32,
+    resolution: u32,
     fps: u32,
     use_hardware_accel: bool
 ) -> Result<String, String> {
+    let variant = format!("prev-{}s-{}px-{}fps", max_duration, resolution, fps);
+    let cached = get_preview_cache_dir()?.join(format!("{}.mp4", cache_key(Path::new(&path), &variant)?));
+    if cached.exists() {
+        return Ok(cached.to_string_lossy().to_string());
+    }
+
+    // Wait for a free encoding slot.
+    let _slot = preview_slots().acquire().await.map_err(|e| e.to_string())?;
+
     tokio::task::spawn_blocking(move || {
-        let ffmpeg_path = find_ffmpeg()?;
-        
-        let temp_dir = std::env::temp_dir().join("dev-toolkit-previews");
-        fs::create_dir_all(&temp_dir).map_err(|e| format!("Failed to create temp dir: {}", e))?;
-        
-        let output_path = temp_dir.join(format!("preview_{}.webm", uuid::Uuid::new_v4()));
-        
-        let mut args = vec![
-            "-i".to_string(), path,
-            "-t".to_string(), max_duration.to_string(),
-            "-vf".to_string(), format!("scale={}:-1,fps={}", resolution, fps),
-            "-an".to_string(),
-            "-c:v".to_string(), "libvpx-vp9".to_string(),
-            "-b:v".to_string(), "200k".to_string(),
-            "-y".to_string(),
-            output_path.to_string_lossy().to_string()
-        ];
-        
-        if use_hardware_accel {
-            args.insert(0, "-hwaccel".to_string());
-            args.insert(1, "auto".to_string());
+        // It may have been made while we were waiting.
+        if cached.exists() {
+            return Ok(cached.to_string_lossy().to_string());
         }
-        
-        let output = create_ffmpeg_command(&ffmpeg_path)
-            .args(&args)
-            .stderr(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("FFmpeg execution failed: {}", e))?;
+        let ffmpeg = find_ffmpeg()?;
+        let encode = |decoder: Option<&str>| {
+            ffmpeg_to_cache(&ffmpeg, &preview_args(&path, decoder, max_duration, resolution, fps), &cached)
+        };
 
-        if !output.status.success() {
-            return Err("FFmpeg failed to generate preview".to_string());
+        if !use_hardware_accel {
+            encode(None).map_err(|_| "FFmpeg failed to generate preview".to_string())?;
+            return Ok(cached.to_string_lossy().to_string());
         }
 
-        Ok(output_path.to_string_lossy().to_string())
+        let known = *WORKING_DECODER.lock().unwrap();
+        match known {
+            // Already know which GPU decoder works: use it, falling back to the CPU
+            // for files it can't handle.
+            Some(Some(decoder)) => {
+                if encode(Some(decoder)).is_err() {
+                    encode(None).map_err(|_| "FFmpeg failed to generate preview".to_string())?;
+                }
+            }
+            // Already know there's no working GPU decoder.
+            Some(None) => {
+                encode(None).map_err(|_| "FFmpeg failed to generate preview".to_string())?;
+            }
+            // First preview: find a GPU decoder that works.
+            None => {
+                let found = GPU_DECODERS.iter().copied().find(|d| encode(Some(d)).is_ok());
+                if found.is_none() {
+                    // Only conclude "no GPU decoder" if the CPU can do this file;
+                    // otherwise the file itself is the problem.
+                    encode(None).map_err(|_| "FFmpeg failed to generate preview".to_string())?;
+                }
+                *WORKING_DECODER.lock().unwrap() = Some(found);
+            }
+        }
+        Ok(cached.to_string_lossy().to_string())
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
@@ -645,7 +768,7 @@ pub async fn get_file_info(path: String) -> Result<FileInfoResult, String> {
         let is_dir = meta.is_dir();
 
         let size = if is_dir {
-            calculate_dir_size(&p)
+            calculate_dir_size(&p, MAX_FILES_FOR_SIZE_CALC)
         } else {
             Some(meta.len())
         };

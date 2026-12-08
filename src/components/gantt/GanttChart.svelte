@@ -13,6 +13,7 @@
   import TaskModal    from './TaskModal.svelte';
   import html2canvas from 'html2canvas';
   import { save, open as openDialog } from '@tauri-apps/plugin-dialog';
+  import { confirmAction } from '$lib/utils/confirmDialog';
   import { invoke } from '@tauri-apps/api/core';
 
   // ─── Constants ───────────────────────────────────────────────────────────────
@@ -168,7 +169,9 @@
   let editingName     = $state(false);
   let nameInput       = $state('');
 
-  let timelineEl:  HTMLElement;
+  let timelineEl = $state<HTMLElement>();
+  const uid = $props.id();
+  const timelineBodyId = `gantt-timeline-${uid}`;
   let leftEl:      HTMLElement;
   let headerInner: HTMLElement;
 
@@ -586,7 +589,7 @@
   async function ctxDelete() {
     const taskId = contextMenu?.taskId; if (!taskId) return;
     contextMenu = null;
-    if (confirm('Delete this task?')) await deleteTask(taskId);
+    if (await confirmAction('Delete this task?', { title: 'Delete', danger: true })) await deleteTask(taskId);
   }
 
   function taskToInput(t: GanttTask, overrides: Partial<GanttTaskInput> = {}): GanttTaskInput {
@@ -888,7 +891,11 @@
         if ($selectedTaskId) {
           e.preventDefault();
           const t = $tasks.find(t => t.id === $selectedTaskId);
-          if (t && confirm(`Delete "${t.title}"?`)) { void deleteTask($selectedTaskId); }
+          const id = $selectedTaskId;
+          if (t) {
+            void confirmAction(`Delete "${t.title}"?`, { title: 'Delete', danger: true })
+              .then(ok => { if (ok) return deleteTask(id); });
+          }
         }
         break;
       case 'Enter':
@@ -1223,6 +1230,7 @@
     </button>
 
     {#if editingName}
+      <!-- svelte-ignore a11y_autofocus -->
       <input
         class="name-input"
         bind:value={nameInput}
@@ -1312,7 +1320,7 @@
     </button>
 
     <!-- Export dropdown -->
-    <div class="export-wrapper" onclick={(e) => e.stopPropagation()}>
+    <div class="export-wrapper" role="presentation" onclick={(e) => e.stopPropagation()}>
       <button
         class="tb-btn export-btn"
         class:active={exportDropdownOpen}
@@ -1456,7 +1464,7 @@
     </div>
 
     <!-- Resize handle -->
-    <div class="resize-handle" onmousedown={onResizeMouseDown} role="separator" aria-orientation="vertical" tabindex="-1"></div>
+    <div class="resize-handle" onmousedown={onResizeMouseDown} role="presentation" tabindex="-1"></div>
 
     <!-- RIGHT PANEL -->
     <div class="right-panel">
@@ -1478,7 +1486,7 @@
       </div>
 
       <!-- Scrollable timeline -->
-      <div class="timeline-body" bind:this={timelineEl} onscroll={onTimelineScroll} onmousemove={onTimelineBodyMouseMove} onwheel={onTimelineWheel}>
+      <div class="timeline-body" id={timelineBodyId} role="presentation" bind:this={timelineEl} onscroll={onTimelineScroll} onmousemove={onTimelineBodyMouseMove} onwheel={onTimelineWheel}>
         <div
           class="grid-bg"
           style:width="{columns.length * colW}px"
@@ -1599,6 +1607,7 @@
                 stroke="transparent"
                 stroke-width="12"
                 style="pointer-events: stroke; cursor: pointer"
+                role="presentation"
                 onmouseenter={() => (hoveredDepId = a.dep.id)}
                 onmouseleave={() => (hoveredDepId = null)}
                 oncontextmenu={(e) => onDepContextMenu(e, a.dep)}
@@ -1733,6 +1742,7 @@
             e.preventDefault();
           }}
           role="scrollbar"
+          aria-controls={timelineBodyId}
           aria-orientation="horizontal"
           tabindex="-1"
           aria-valuenow={timelineScrollLeft}
@@ -1745,9 +1755,8 @@
 
   <!-- ── Auto-schedule confirm ── -->
   {#if autoScheduleConfirm}
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div class="autosched-overlay" onclick={() => (autoScheduleConfirm = null)}>
-      <div class="autosched-popover" onclick={(e) => e.stopPropagation()}>
+    <div class="autosched-overlay" role="presentation" onclick={() => (autoScheduleConfirm = null)}>
+      <div class="autosched-popover" role="presentation" onclick={(e) => e.stopPropagation()}>
         <p class="autosched-msg">
           This will shift <strong>{autoScheduleConfirm.affectedIds.length}</strong> dependent
           task{autoScheduleConfirm.affectedIds.length > 1 ? 's' : ''} forward by
@@ -1763,8 +1772,7 @@
 
   <!-- ── Context menu (fixed) ── -->
   {#if contextMenu}
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div class="ctx-menu" style:left="{contextMenu.x}px" style:top="{contextMenu.y}px" onclick={(e) => e.stopPropagation()}>
+    <div class="ctx-menu" role="presentation" style:left="{contextMenu.x}px" style:top="{contextMenu.y}px" onclick={(e) => e.stopPropagation()}>
 
       {#if contextMenu.page === 'main'}
         <button class="ctx-item" onclick={ctxEdit}>
@@ -1823,8 +1831,7 @@
 
   <!-- ── Dep context menu (fixed) ── -->
   {#if depCtxMenu}
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div class="ctx-menu" style:left="{depCtxMenu.x}px" style:top="{depCtxMenu.y}px" onclick={(e) => e.stopPropagation()}>
+    <div class="ctx-menu" role="presentation" style:left="{depCtxMenu.x}px" style:top="{depCtxMenu.y}px" onclick={(e) => e.stopPropagation()}>
 
       {#if depCtxMenu.page === 'main'}
         {@const fromTask = $tasks.find(t => t.id === depCtxMenu!.dep.from_task_id)}

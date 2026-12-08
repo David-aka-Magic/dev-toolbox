@@ -8,7 +8,8 @@
   
   // Stores
   import { currentPath } from "$lib/stores/path";
-  import { activeTabId } from '$lib/stores/terminalStore';
+  import { activeTabId, markTerminalReady, noteTerminalOutput } from '$lib/stores/terminalStore';
+  import { currentView } from '$lib/stores/viewStore';
   import { settings } from '$lib/stores/settingsStore';
   import { theme } from '$lib/stores/theme';
 
@@ -67,7 +68,7 @@
   }
 
   // 2. REACTIVE TAB SWITCHING
-  $: if ($activeTabId === terminalId && term && fitAddon) {
+  $: if ($activeTabId === terminalId && $currentView === 'terminal' && term && fitAddon) {
     setTimeout(() => {
       fitAndResize();
       term.focus();
@@ -95,7 +96,8 @@
 
     term = new Terminal({
       cursorBlink: true,
-      fontFamily: '"Fira Code", monospace',
+      // Cascadia Mono ships with Windows 11; Consolas is the fallback on older Windows.
+      fontFamily: '"Cascadia Mono", Consolas, monospace',
       // Load initial settings
       fontSize: $settings.termFontSize,
       cursorStyle: $settings.termCursorStyle,
@@ -141,6 +143,12 @@
       setTimeout(() => fitAndResize(), 100);
     }
 
+    unlisten = await listen<string>(`terminal-output-${terminalId}`, (event) => {
+      term.write(event.payload);
+      detectPathChange(event.payload);
+      noteTerminalOutput(terminalId, event.payload);
+    });
+
     try {
       // 4. SHELL PATH LOGIC
       // If profile is 'default', load the path from settings. 
@@ -151,6 +159,7 @@
       }
 
       await invoke("spawn_terminal", { id: terminalId, profile: profileToLaunch });
+      markTerminalReady(terminalId);
     } catch (err) {
       console.error("Failed to spawn terminal:", err);
       term.write(`\r\n\x1b[31mError: ${err}\x1b[0m\r\n`);
@@ -158,11 +167,6 @@
 
     resizeObserver = new ResizeObserver(() => requestAnimationFrame(() => fitAndResize()));
     if (terminalContainer?.parentElement) resizeObserver.observe(terminalContainer.parentElement);
-    
-    unlisten = await listen<string>(`terminal-output-${terminalId}`, (event) => {
-      term.write(event.payload);
-      detectPathChange(event.payload);
-    });
     
     term.onData((data) => {
       invoke("write_to_terminal", { id: terminalId, data });

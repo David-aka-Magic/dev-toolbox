@@ -8,17 +8,23 @@ export interface RecentFile {
 
 const MAX_RECENT_FILES = 20;
 
-function createRecentFilesStore() {
-  const stored = typeof localStorage !== 'undefined' 
-    ? localStorage.getItem('recent-files') 
-    : null;
-  
-  const initial: RecentFile[] = stored ? JSON.parse(stored) : [];
+function createRecentFilesStore(storageKey: string) {
+  let initial: RecentFile[] = [];
+  try {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
+    const parsed = stored ? JSON.parse(stored) : [];
+    // Ignore entries saved in an older format (e.g. without lastOpened).
+    initial = Array.isArray(parsed)
+      ? parsed.filter(f => f && typeof f.path === 'string' && typeof f.lastOpened === 'number')
+      : [];
+  } catch {
+    initial = [];
+  }
   const { subscribe, update, set } = writable<RecentFile[]>(initial);
 
   subscribe(val => {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('recent-files', JSON.stringify(val));
+      localStorage.setItem(storageKey, JSON.stringify(val));
     }
   });
 
@@ -49,4 +55,8 @@ function createRecentFilesStore() {
   };
 }
 
-export const recentFiles = createRecentFilesStore();
+/** Files opened in the text editor (shown in the editor's side bar). */
+export const recentFiles = createRecentFilesStore('recent-files');
+
+/** Files opened from the file manager (shown in the Explorer side bar). */
+export const explorerRecentFiles = createRecentFilesStore('explorer-recent-files');

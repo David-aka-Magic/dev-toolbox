@@ -1,30 +1,78 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { tick, onDestroy } from "svelte";
   import { fileTabs } from "$lib/stores/fileTabStore";
   import { fileDragDrop } from './hooks/useFileDragDrop';
+  import { isSamePath, isInsidePath } from './hooks/fileUtils';
+  import { watchFolder } from '$lib/stores/gitDecorationStore';
+  import GitDot from './GitDot.svelte';
 
   export let name: string;
   export let path: string;
   export let isDir: boolean;
   export let depth: number = 0;
   export let isRoot: boolean = false;
+  /**
+   * The folder this tree should follow (the file manager's folder, or the terminal's).
+   * Folders on the way to it open automatically and it gets highlighted and scrolled to.
+   */
+  export let trackPath: string = '';
 
   let isOpen = isRoot;
   let children: any[] = [];
   let loading = false;
   let isDragOver = false;
-  let isActive = false;
+  let rowEl: HTMLButtonElement;
+  // True when this folder was opened by tracking (not by the user clicking it),
+  // so it can be closed again when the tracked folder moves elsewhere.
+  let autoOpened = false;
 
-  $: currentPath = $fileTabs.tabs.find(t => t.id === $fileTabs.activeId)?.path || '';
-  
-  $: {
-    const normCurrent = currentPath.toLowerCase().replace(/\//g, '\\');
-    const normThis = path.toLowerCase().replace(/\//g, '\\');
-    isActive = normCurrent === normThis || (isDir && normCurrent.startsWith(normThis + '\\'));
+  // Git dots for this folder's children, only while it's open.
+  let unwatchGit: (() => void) | null = null;
+  $: if (isDir && isOpen && !unwatchGit) {
+    unwatchGit = watchFolder(path);
+  } else if (!(isDir && isOpen) && unwatchGit) {
+    unwatchGit();
+    unwatchGit = null;
+  }
+  onDestroy(() => unwatchGit?.());
+
+  $: isCurrent = isSamePath(trackPath, path);
+  $: isActive = isCurrent || (isDir && isInsidePath(trackPath, path));
+
+  // Re-run whenever the tracked folder changes.
+  $: syncWithTrackPath(trackPath);
+
+  // Bring the current folder into view once it's rendered.
+  $: if (isCurrent && rowEl) {
+    tick().then(() => rowEl?.scrollIntoView({ block: 'nearest' }));
   }
 
   $: if (isRoot && children.length === 0 && !loading) {
     loadChildren();
+  }
+
+  async function syncWithTrackPath(target: string) {
+    if (!isDir || !target) return;
+
+    if (isInsidePath(target, path)) {
+      // The tracked folder is somewhere below this one: open it.
+      if (!isOpen) {
+        isOpen = true;
+        autoOpened = true;
+      }
+      // Load children if we haven't yet, or reload if the next folder on the way
+      // isn't in our list (e.g. it was created after we last loaded).
+      const hasNextStep = children.some(c => c.is_dir && (isSamePath(target, c.path) || isInsidePath(target, c.path)));
+      if (!loading && (children.length === 0 || !hasNextStep)) {
+        await loadChildren();
+      }
+    } else if (autoOpened && !isSamePath(target, path)) {
+      // We only opened to show the way to the tracked folder, and it's no longer
+      // below us: close again so the tree keeps mirroring where you are.
+      isOpen = false;
+      autoOpened = false;
+    }
   }
 
   async function loadChildren() {
@@ -56,6 +104,8 @@
 
     if (isDir) {
       isOpen = !isOpen;
+      // A manual toggle wins: tracking won't close this folder on its own.
+      autoOpened = false;
       if (isOpen && children.length === 0) {
         await loadChildren();
       }
@@ -112,9 +162,11 @@
 </script>
 
 <div class="file-node">
-  <button 
+  <button
+    bind:this={rowEl}
     class="node-row"
     class:active={isActive}
+    class:current={isCurrent}
     class:drag-over={isDragOver}
     style="padding-left: {depth * 12 + 8}px"
     on:click={handleClick}
@@ -132,6 +184,7 @@
       <span class="icon">📄</span>
     {/if}
     <span class="name">{name}</span>
+    <GitDot {path} {name} {isDir} />
   </button>
 
   {#if isDir && isOpen}
@@ -145,6 +198,7 @@
             path={child.path} 
             isDir={child.is_dir}
             depth={depth + 1}
+            {trackPath}
           />
         {/each}
       {/if}
@@ -181,6 +235,12 @@
   .node-row.active {
     background-color: var(--selection);
     color: var(--text-main);
+  }
+
+  /* The folder you're actually in (not just a parent on the way to it) */
+  .node-row.current {
+    box-shadow: inset 2px 0 0 var(--border-focus);
+    font-weight: 600;
   }
 
   .node-row.drag-over {

@@ -133,12 +133,14 @@ button {
 }
 
 /*
-  Apply the global font to all UI elements.
-  Excludes: terminal (.xterm), code blocks (pre, code), and monospace inputs (.url-input).
-  These keep their monospace fonts intentionally.
+  The global font is set on <body> and inherited everywhere else.
+  Do NOT target div/span here: xterm.js measures glyph widths in a hidden
+  <div><span> appended to <body>, and forcing a proportional font onto it
+  breaks the terminal's character spacing.
+  Form controls don't inherit fonts by default, so opt them in (zero specificity).
 */
-:where(div, span, p, h1, h2, h3, h4, h5, h6, label, input, select, textarea, a, li, ul, ol, table, th, td, section, nav, header, footer, aside, main) {
-  font-family: var(--font-global);
+:where(input, select, textarea) {
+  font-family: inherit;
 }
 
 /* Preserve monospace for code elements */

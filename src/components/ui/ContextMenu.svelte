@@ -16,12 +16,6 @@
   // Capture targetFile at mount time so it can't be changed
   let capturedTargetFile: string | null = null;
 
-  console.log('ContextMenu script init, targetFile prop:', targetFile);
-
-  $: {
-    console.log('ContextMenu reactive: targetFile prop changed to:', targetFile);
-  }
-
   function handleClickOutside(event: MouseEvent) {
     if (!isReady) return;
     
@@ -40,14 +34,11 @@
     event.preventDefault();
     
     if (disabled) return;
-    
-    console.log('ContextMenu handleMenuClick - action:', action, 'capturedTargetFile:', capturedTargetFile);
     onclick?.(action, capturedTargetFile);
   }
 
   onMount(() => {
     capturedTargetFile = targetFile;
-    console.log('ContextMenu onMount - captured targetFile:', capturedTargetFile);
     
     if (menuElement) {
       const rect = menuElement.getBoundingClientRect();
@@ -75,6 +66,7 @@
   bind:this={menuElement}
   transition:fade={{ duration: 100 }}
   role="menu"
+  tabindex="-1"
   on:click|stopPropagation
   on:keydown|stopPropagation
 >

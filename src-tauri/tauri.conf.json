@@ -42,7 +42,7 @@
       "capabilities": [
         {
           "identifier": "main-capability",
-          "windows": ["main", "media-viewer-*"],
+          "windows": ["main", "media-viewer-*", "system-monitor", "sticky-note-*"],
           "permissions": [
             "core:default",
             "core:window:allow-close",
@@ -58,9 +58,15 @@
             "core:app:default",
             "core:window:allow-hide",
             "core:window:allow-show",
+            "core:window:allow-set-always-on-top",
+            "core:window:allow-set-focus",
+            "core:window:allow-unminimize",
             "opener:default",
             "dialog:allow-open",
             "dialog:allow-save",
+            "dialog:allow-ask",
+            "dialog:allow-confirm",
+            "dialog:allow-message",
             "notification:default",
             "log:default"
           ]

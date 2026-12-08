@@ -57,7 +57,7 @@
     border: none;
     color: var(--text-muted);
     width: 26px;
-    height: 22px;
+    height: 18px;
     border-radius: 3px;
     cursor: pointer;
     display: flex;

@@ -4,14 +4,16 @@
 
   // Options can be passed as an array of objects
   export let options: { value: string | number; label: string }[] = [];
+
+  const id = `select-${Math.random().toString(36).slice(2, 10)}`;
 </script>
 
 <div class="form-group">
   {#if label}
-    <label>{label}</label>
+    <label for={id}>{label}</label>
   {/if}
 
-  <select bind:value on:change>
+  <select {id} bind:value on:change>
     {#each options as option}
       <option value={option.value}>{option.label}</option>
     {/each}

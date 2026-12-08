@@ -44,9 +44,10 @@
 </script>
 
 {#if open}
-  <div class="backdrop" on:click={close}>
-    <div class="palette" on:click|stopPropagation on:keydown={handleKeydown}>
+  <div class="backdrop" on:click={close} role="presentation">
+    <div class="palette" on:click|stopPropagation on:keydown={handleKeydown} role="dialog" aria-modal="true" aria-label="Command palette" tabindex="-1">
       <div class="search-box">
+        <!-- svelte-ignore a11y_autofocus -->
         <input 
           type="text" 
           placeholder="Type a command or search..." 

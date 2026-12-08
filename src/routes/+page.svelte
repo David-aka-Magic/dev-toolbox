@@ -1,5 +1,6 @@
 <script lang="ts">
   import { currentView } from '$lib/stores/viewStore';
+  import { currentPath as terminalPath } from '$lib/stores/path';
   // Layout Components
   import TitleBar from '../components/layout/TitleBar.svelte';
   import NavBar from '../components/layout/NavBar.svelte';
@@ -7,13 +8,17 @@
   
   // Views
   import TerminalView from '../components/terminal/TerminalView.svelte';
-  import FileTree from '../components/filesystem/FileTree.svelte';
   import FileManager from '../components/filesystem/FileManager.svelte';
   import FileNavigator from '../components/filesystem/FileNavigator.svelte';
   import EditorView from '../components/editor/EditorView.svelte';
   import ApiTester from '../components/apitester/ApiTester.svelte';
   import PlannerView from '../components/planner/PlannerView.svelte';
   import GanttView from '../components/gantt/GanttView.svelte';
+  import GitView from '../components/git/GitView.svelte';
+  import SystemMonitor from '../components/system/SystemMonitor.svelte';
+  import DevUtils from '../components/utils/DevUtils.svelte';
+  import NoteBoard from '../components/notes/NoteBoard.svelte';
+  import SqlView from '../components/sql/SqlView.svelte';
 </script>
 
 <SettingsModal />
@@ -36,7 +41,8 @@
           <TerminalView />
         </div>
         <div class="sidebar-panel">
-           <FileTree />
+           <!-- Same drive tree as the file manager, but following the terminal's folder -->
+           <FileNavigator trackPath={$terminalPath} showRecent={false} />
         </div>
       </div>
 
@@ -55,12 +61,32 @@
          <ApiTester />
       </div>
 
+      <div class="view-layer" style:display={$currentView === 'sql' ? 'block' : 'none'}>
+        <SqlView />
+      </div>
+
       <div class="view-layer" style:display={$currentView === 'planner' ? 'block' : 'none'}>
         <PlannerView />
       </div>
 
       <div class="view-layer" style:display={$currentView === 'gantt' ? 'block' : 'none'}>
         <GanttView />
+      </div>
+
+      <div class="view-layer" style:display={$currentView === 'notes' ? 'block' : 'none'}>
+        <NoteBoard active={$currentView === 'notes'} />
+      </div>
+
+      <div class="view-layer" style:display={$currentView === 'git' ? 'block' : 'none'}>
+        <GitView />
+      </div>
+
+      <div class="view-layer" style:display={$currentView === 'system' ? 'block' : 'none'}>
+        <SystemMonitor active={$currentView === 'system'} />
+      </div>
+
+      <div class="view-layer" style:display={$currentView === 'utils' ? 'block' : 'none'}>
+        <DevUtils />
       </div>
     </div>
   </div>

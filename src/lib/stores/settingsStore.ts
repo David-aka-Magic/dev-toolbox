@@ -20,17 +20,14 @@ interface Settings {
   
   // Editor Settings
   editorFontSize: number;
-  editorFontFamily: string;
   editorTabSize: string;
   editorWordWrap: 'off' | 'on' | 'wordWrapColumn';
   editorShowLineNumbers: boolean;
-  editorShowMinimap: boolean;
   editorAutoSave: boolean;
   editorAutoSaveInterval: number;
   
   // File Manager Settings
   fileShowHidden: boolean;
-  fileConfirmDelete: boolean;
   fileDefaultView: ViewMode;
   fileDefaultSortField: SortField;
   fileDefaultSortDirection: SortDirection;
@@ -39,10 +36,10 @@ interface Settings {
   fileIconTheme: 'material' | 'minimal' | 'none';
   fileGridIconSize: number;
   fileShowFolderSize: boolean;
+  fileShowGitStatus: boolean;
   fileFolderSizeThreshold: number;
   fileDefaultStartPath: string;
   fileRememberLastPath: boolean;
-  fileLastPath: string;
   
   // Thumbnails & Previews
   fileThumbnailSize: number;
@@ -51,12 +48,13 @@ interface Settings {
   fileVideoPreviewDuration: number;
   fileVideoPreviewResolution: number;
   fileUseHardwareAccel: boolean;
+  fileVideoAutoplay: boolean;
+  fileVideoMaxPlaying: number;
   fileThumbnailCacheSize: number;
 
   // API Tester Settings
   apiDefaultTimeout: number;
   apiFollowRedirects: boolean;
-  apiValidateSSL: boolean;
   apiDefaultContentType: 'application/json' | 'text/plain' | 'application/x-www-form-urlencoded';
   apiMaxHistoryItems: number;
   apiAutoFormatJson: boolean;
@@ -79,6 +77,15 @@ interface Settings {
   ganttSnapToGrid: boolean;
   ganttRowHeight: 24 | 32 | 36 | 40;
 
+  // Sticky Notes
+  notesFontFamily: string;
+  notesFontSize: number;
+  notesDefaultSize: 'small' | 'medium' | 'large';
+  /** A note color, or 'rotate' to go through them in turn. */
+  notesDefaultColor: string;
+  notesTilt: boolean;
+  notesPressEnter: boolean;
+
   // Toolbar / Navigation
   navItems: NavItem[];
 }
@@ -95,17 +102,14 @@ const defaultSettings: Settings = {
   
   // Editor
   editorFontSize: 14,
-  editorFontFamily: "'Fira Code', Consolas, monospace",
   editorTabSize: '2',
   editorWordWrap: 'off',
   editorShowLineNumbers: true,
-  editorShowMinimap: true,
   editorAutoSave: true,
   editorAutoSaveInterval: 3,
   
   // File Manager
   fileShowHidden: false,
-  fileConfirmDelete: true,
   fileDefaultView: 'grid',
   fileDefaultSortField: 'name',
   fileDefaultSortDirection: 'asc',
@@ -114,10 +118,10 @@ const defaultSettings: Settings = {
   fileIconTheme: 'material',
   fileGridIconSize: 48,
   fileShowFolderSize: false,
+  fileShowGitStatus: true,
   fileFolderSizeThreshold: 1000,
   fileDefaultStartPath: 'C:\\',
   fileRememberLastPath: true,
-  fileLastPath: 'C:\\',
   
   // Thumbnails & Previews
   fileThumbnailSize: 48,
@@ -126,12 +130,13 @@ const defaultSettings: Settings = {
   fileVideoPreviewDuration: 3,
   fileVideoPreviewResolution: 160,
   fileUseHardwareAccel: true,
+  fileVideoAutoplay: false,
+  fileVideoMaxPlaying: 30,
   fileThumbnailCacheSize: 500,
 
   // API Tester
   apiDefaultTimeout: 30000,
   apiFollowRedirects: true,
-  apiValidateSSL: true,
   apiDefaultContentType: 'application/json',
   apiMaxHistoryItems: 50,
   apiAutoFormatJson: true,
@@ -154,14 +159,27 @@ const defaultSettings: Settings = {
   ganttSnapToGrid: true,
   ganttRowHeight: 36,
 
+  // Sticky Notes
+  notesFontFamily: 'Segoe Print',
+  notesFontSize: 14,
+  notesDefaultSize: 'small',
+  notesDefaultColor: 'rotate',
+  notesTilt: true,
+  notesPressEnter: false,
+
   // Toolbar / Navigation
   navItems: [
     { id: 'terminal', label: 'Terminal', icon: 'terminal', visible: true },
     { id: 'files', label: 'File Manager', icon: 'folder', visible: true },
     { id: 'editor', label: 'Editor', icon: 'code', visible: true },
     { id: 'planner', label: 'Planner', icon: 'calendar', visible: true },
+    { id: 'notes', label: 'Sticky Notes', icon: 'notes', visible: true },
     { id: 'gantt', label: 'Gantt Chart', icon: 'gantt', visible: true },
     { id: 'api', label: 'API Tester', icon: 'api', visible: true },
+    { id: 'sql', label: 'SQL', icon: 'sql', visible: true },
+    { id: 'git', label: 'Git', icon: 'git', visible: true },
+    { id: 'system', label: 'System Monitor', icon: 'system', visible: true },
+    { id: 'utils', label: 'Dev Utilities', icon: 'utils', visible: true },
   ],
 };
 
@@ -186,6 +204,10 @@ settings.subscribe((val) => {
   }
 });
 
-export function updateLastPath(path: string) {
-  settings.update(s => ({ ...s, fileLastPath: path }));
+// Settings are changed in the main window, and pop-out windows should follow along.
+// This fires only for changes made by other windows, so it can't set off a loop.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'app-settings' && e.newValue) settings.set(JSON.parse(e.newValue));
+  });
 }

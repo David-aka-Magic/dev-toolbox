@@ -1,7 +1,7 @@
 <script lang="ts">
   import RequestPanel from './RequestPanel.svelte';
   import ResponsePanel from './ResponsePanel.svelte';
-  import CollectionsSidebar from './CollectionsSidebar.svelte';
+  import CollectionsSidebar from './CollectionsSideBar.svelte';
   import { apiStore } from '$lib/stores/apiStore';
 
   let showSidebar = $state(true);

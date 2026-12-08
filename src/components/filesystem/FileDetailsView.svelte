@@ -4,6 +4,9 @@
   import { thumbnails } from './hooks/useThumbnailLoader';
   import { sortConfig, toggleSort, type SortField } from '$lib/stores/viewModeStore';
   import FileCreationDialog from './FileCreationDialog.svelte';
+  import { settings } from '$lib/stores/settingsStore';
+  import { getFileIcon, getDisplayName } from './hooks/fileUtils';
+  import GitDot from './GitDot.svelte';
 
   export let files: any[] = [];
   export let isLoading: boolean = false;
@@ -23,23 +26,8 @@
   let renameInput: HTMLInputElement;
   let renameValue = '';
 
-  // Get file icon
-  function getIcon(file: any): string {
-    if (file.is_dir) return '📁';
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    const iconMap: Record<string, string> = {
-      'txt': '📄', 'md': '📝', 'pdf': '📕',
-      'doc': '📘', 'docx': '📘', 'xls': '📗', 'xlsx': '📗',
-      'jpg': '🖼️', 'jpeg': '🖼️', 'png': '🖼️', 'gif': '🖼️', 'webp': '🖼️', 'svg': '🖼️',
-      'mp4': '🎬', 'mkv': '🎬', 'avi': '🎬', 'mov': '🎬', 'webm': '🎬',
-      'mp3': '🎵', 'wav': '🎵', 'flac': '🎵', 'ogg': '🎵',
-      'zip': '📦', 'rar': '📦', '7z': '📦', 'tar': '📦', 'gz': '📦',
-      'js': '📜', 'ts': '📜', 'py': '🐍', 'rs': '🦀', 'go': '🔵',
-      'html': '🌐', 'css': '🎨', 'json': '📋', 'xml': '📋', 'yaml': '📋',
-      'exe': '⚙️', 'msi': '⚙️', 'dll': '⚙️',
-    };
-    return iconMap[ext] || '📄';
-  }
+  $: iconTheme = $settings.fileIconTheme;
+  $: showExtensions = $settings.fileShowExtensions;
 
   // Get file type description
   function getFileType(file: any): string {
@@ -100,6 +88,18 @@
   function handleItemDblClick(file: any) {
     if (renamingFile || creationType) return;
     onitemdblclick?.({ file });
+  }
+
+  function handleItemKeyDown(event: KeyboardEvent, index: number, file: any) {
+    // Mirrors FileGrid: Enter opens, Space toggles selection. Ignore keys bubbling from the rename input.
+    if (event.target !== event.currentTarget) return;
+    if (event.key === 'Enter') {
+      if ($selectedFiles.size > 0) handleItemDblClick(file);
+    }
+    if (event.key === ' ') {
+      event.preventDefault();
+      fileSelection.handleClick(new MouseEvent('click'), index, file.name, files);
+    }
   }
 
   function handleItemContextMenu(event: MouseEvent, fileName: string) {
@@ -207,6 +207,7 @@
           draggable={true}
           on:click={(e) => handleItemClick(e, i, file.name)}
           on:dblclick={() => handleItemDblClick(file)}
+          on:keydown={(e) => handleItemKeyDown(e, i, file)}
           on:contextmenu={(e) => handleItemContextMenu(e, file.name)}
           on:dragstart={(e) => handleDragStart(e, file)}
           on:dragend={handleDragEnd}
@@ -218,10 +219,10 @@
           tabindex="0"
         >
           <span class="col-icon">
-            {#if $thumbnails.has(file.path)}
-              <img src={$thumbnails.get(file.path)} alt="" class="thumbnail" />
+            {#if $thumbnails.has(file.name)}
+              <img src={$thumbnails.get(file.name)} alt="" class="thumbnail" />
             {:else}
-              {getIcon(file)}
+              {getFileIcon(file, iconTheme)}
             {/if}
           </span>
           
@@ -237,7 +238,8 @@
                 on:click|stopPropagation
               />
             {:else}
-              <span class="name-text" title={file.name}>{file.name}</span>
+              <span class="name-text" title={file.name}>{getDisplayName(file, showExtensions)}</span>
+            <GitDot path={file.path} name={file.name} isDir={file.is_dir} />
             {/if}
           </span>
           

@@ -14,6 +14,7 @@
   let listEl: HTMLUListElement;
   let wrapperEl: HTMLDivElement;
   let loading = true;
+  const inputId = `font-picker-${Math.random().toString(36).slice(2, 10)}`;
 
   onMount(async () => {
     try {
@@ -112,12 +113,13 @@
 
 <div class="form-group font-picker" bind:this={wrapperEl}>
   {#if label}
-    <label>{label}</label>
+    <label for={inputId}>{label}</label>
   {/if}
 
   <div class="input-wrapper">
     <input
       bind:this={inputEl}
+      id={inputId}
       type="text"
       bind:value={query}
       on:input={handleInput}
@@ -131,6 +133,8 @@
     <button
       class="toggle-btn"
       tabindex="-1"
+      aria-label="Toggle font list"
+      title="Toggle font list"
       on:click={() => { isOpen = !isOpen; if (isOpen) { updateFiltered(); inputEl?.focus(); } }}
       type="button"
     >
@@ -141,10 +145,13 @@
   </div>
 
   {#if isOpen && filtered.length > 0}
-    <ul class="dropdown" bind:this={listEl}>
+    <ul class="dropdown" role="listbox" bind:this={listEl}>
       {#each filtered as font, i}
         <li
           class:highlighted={i === highlightedIndex}
+          role="option"
+          aria-selected={i === highlightedIndex}
+          tabindex="-1"
           on:mousedown|preventDefault={() => selectFont(font)}
           on:mouseenter={() => highlightedIndex = i}
         >

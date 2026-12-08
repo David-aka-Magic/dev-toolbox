@@ -4,7 +4,10 @@
 
   export let open: boolean = false;
   export let filePath: string = '';
+  // Passed by FileManager but not rendered here (details come from get_file_info).
+  // svelte-ignore export_let_unused
   export let fileName: string = '';
+  // svelte-ignore export_let_unused
   export let isDir: boolean = false;
   export let onclose: (() => void) | undefined = undefined;
 
@@ -26,18 +29,26 @@
   let error: string | null = null;
 
   $: if (open && filePath) {
-    loadFileInfo();
+    loadFileInfo(filePath);
   }
 
-  async function loadFileInfo() {
+  // Each load gets a number; only the newest one may write its result. Otherwise a
+  // slow answer for an earlier file (e.g. a big folder still being sized) could land
+  // after, and overwrite, the details of the file opened since.
+  let loadId = 0;
+
+  async function loadFileInfo(path: string) {
+    const id = ++loadId;
     isLoading = true;
     error = null;
+    fileInfo = null; // don't show the previous file's details while loading
     try {
-      fileInfo = await invoke<FileInfo>('get_file_info', { path: filePath });
+      const info = await invoke<FileInfo>('get_file_info', { path });
+      if (id === loadId) fileInfo = info;
     } catch (err) {
-      error = String(err);
+      if (id === loadId) error = String(err);
     } finally {
-      isLoading = false;
+      if (id === loadId) isLoading = false;
     }
   }
 
@@ -118,16 +129,18 @@
   <div
     class="backdrop"
     on:click={close}
+    role="presentation"
     transition:fade={{ duration: 150 }}
   >
     <div
       class="modal"
       on:click|stopPropagation
+      role="presentation"
       transition:scale={{ duration: 150, start: 0.95 }}
     >
       <header>
         <h2>Properties</h2>
-        <button class="close-btn" on:click={close}>
+        <button class="close-btn" on:click={close} aria-label="Close">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>

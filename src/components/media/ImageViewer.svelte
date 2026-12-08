@@ -184,6 +184,7 @@
 <div 
   class="viewer-container" 
   bind:this={container}
+  role="presentation"
   on:wheel|nonpassive={onWheel}
   on:mousedown={onMouseDown}
 >

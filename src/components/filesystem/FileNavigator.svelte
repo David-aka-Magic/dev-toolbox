@@ -5,18 +5,22 @@
   import { fileDragDrop } from './hooks/useFileDragDrop';
   import Sidebar from '../ui/SideBar.svelte';
   import FileNode from './FileNode.svelte';
+  import { isSamePath, isInsidePath } from './hooks/fileUtils';
+  import { openWithDoubleClickAction } from './hooks/useFileActions';
+  import { explorerRecentFiles, type RecentFile } from '$lib/stores/recentFileStore';
+
+  /**
+   * The folder the tree should follow. Leave unset to follow the file manager's
+   * active tab; the terminal side bar passes the terminal's current folder.
+   */
+  export let trackPath: string | null = null;
+  export let showRecent: boolean = true;
 
   interface DriveInfo {
     letter: string;
     path: string;
     label: string | null;
     drive_type: string;
-  }
-
-  interface RecentFile {
-    path: string;
-    name: string;
-    timestamp: number;
   }
 
   interface FileEntry {
@@ -26,63 +30,50 @@
   }
 
   let drives: DriveInfo[] = [];
-  let recentFiles: RecentFile[] = [];
   let loading = true;
   let expandedDrives: Set<string> = new Set();
   let driveContents: Map<string, FileEntry[]> = new Map();
   let dragOverDrive: string | null = null;
 
-  $: currentPath = $fileTabs.tabs.find(t => t.id === $fileTabs.activeId)?.path || '';
-  
-  function isPathActive(checkPath: string): boolean {
-    if (!currentPath) return false;
-    const normCurrent = currentPath.toLowerCase().replace(/\//g, '\\');
-    const normCheck = checkPath.toLowerCase().replace(/\//g, '\\');
-    return normCurrent === normCheck || normCurrent.startsWith(normCheck + '\\');
+  $: fileManagerPath = $fileTabs.tabs.find(t => t.id === $fileTabs.activeId)?.path || '';
+  $: currentPath = trackPath ?? fileManagerPath;
+
+  // Drives opened by tracking (not by the user), so they can close again.
+  let autoExpandedDrives: Set<string> = new Set();
+
+  // Open the drive that contains the tracked folder, and close drives
+  // that were only opened for an earlier folder.
+  $: syncDrives(currentPath, drives);
+
+  async function syncDrives(target: string, driveList: DriveInfo[]) {
+    if (!target) return;
+    for (const drive of driveList) {
+      const contains = isInsidePath(target, drive.path);
+      if (contains && !expandedDrives.has(drive.path)) {
+        autoExpandedDrives.add(drive.path);
+        await toggleDrive(drive.path);
+      } else if (!contains && autoExpandedDrives.has(drive.path) && expandedDrives.has(drive.path)) {
+        autoExpandedDrives.delete(drive.path);
+        await toggleDrive(drive.path);
+      }
+    }
+  }
+
+  function handleDriveToggleClick(drivePath: string) {
+    // A manual toggle wins: tracking won't close this drive on its own.
+    autoExpandedDrives.delete(drivePath);
+    toggleDrive(drivePath);
   }
 
   onMount(async () => {
     try {
       drives = await invoke<DriveInfo[]>('get_available_drives');
-      loadRecentFiles();
     } catch (err) {
       console.error('Failed to get drives:', err);
     } finally {
       loading = false;
     }
   });
-
-  function loadRecentFiles() {
-    const stored = localStorage.getItem('recent-files');
-    if (stored) {
-      recentFiles = JSON.parse(stored);
-    }
-  }
-
-  function saveRecentFiles() {
-    localStorage.setItem('recent-files', JSON.stringify(recentFiles));
-  }
-
-  export function addRecentFile(path: string) {
-    const name = path.split(/[\\/]/).pop() || path;
-    const existing = recentFiles.findIndex(f => f.path === path);
-    
-    if (existing !== -1) {
-      recentFiles.splice(existing, 1);
-    }
-    
-    recentFiles.unshift({
-      path,
-      name,
-      timestamp: Date.now()
-    });
-    
-    if (recentFiles.length > 10) {
-      recentFiles = recentFiles.slice(0, 10);
-    }
-    
-    saveRecentFiles();
-  }
 
   async function toggleDrive(drivePath: string) {
     if (expandedDrives.has(drivePath)) {
@@ -108,14 +99,18 @@
     fileTabs.updateActivePath(drive.path);
   }
 
-  function openRecentFile(file: RecentFile) {
-    const isDirectory = file.path.endsWith('\\') || file.path.endsWith('/');
-    if (isDirectory) {
-      fileTabs.updateActivePath(file.path);
-    } else {
-      const parentPath = file.path.split(/[\\/]/).slice(0, -1).join('\\');
-      fileTabs.updateActivePath(parentPath);
+  // Single click: go to the folder the file is in.
+  function showRecentFileFolder(file: RecentFile) {
+    const parentPath = file.path.split(/[\\/]/).slice(0, -1).join('\\');
+    if (parentPath) {
+      // "C:" on its own means the current folder on C:, so make it the drive root.
+      fileTabs.updateActivePath(parentPath.endsWith(':') ? parentPath + '\\' : parentPath);
     }
+  }
+
+  // Double click: open the file, same as double-clicking it in the file manager.
+  function openRecentFile(file: RecentFile) {
+    openWithDoubleClickAction({ path: file.path, name: file.name, is_dir: false });
   }
 
   function getDriveIcon(driveType: string): string {
@@ -251,17 +246,19 @@
   {#if loading}
     <div class="loading">Loading...</div>
   {:else}
-    <div class="navigator-content">
+    <!-- With Recent shown (file manager), the side bar is split 75% tree / 25% recent,
+         and each part scrolls on its own. Without it (terminal), the tree fills the side bar. -->
+    <div class="navigator-content" class:split={showRecent}>
       <!-- Drives Section -->
-      <div class="section">
+      <div class="section drives-section">
         <div class="section-header">DRIVES</div>
-        <div class="drives-list">
+        <div class="drives-list scroll-area">
           {#each drives as drive}
             <div class="drive-container">
               <div class="drive-header">
                 <button 
                   class="expand-btn"
-                  on:click={() => toggleDrive(drive.path)}
+                  on:click={() => handleDriveToggleClick(drive.path)}
                 >
                   {#if expandedDrives.has(drive.path)}
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -276,7 +273,7 @@
                 <button 
                   class="drive-item"
                   class:drag-over={dragOverDrive === drive.path}
-                  class:active={isPathActive(drive.path)}
+                  class:active={isSamePath(currentPath, drive.path) || isInsidePath(currentPath, drive.path)}
                   on:click={() => navigateToDrive(drive)}
                   on:dragenter={(e) => handleDriveDragEnter(e, drive)}
                   on:dragover={(e) => handleDriveDragOver(e, drive)}
@@ -296,8 +293,9 @@
                       <FileNode 
                         name={child.name} 
                         path={child.path} 
-                        isDir={child.is_dir} 
+                        isDir={child.is_dir}
                         depth={0}
+                        trackPath={currentPath}
                       />
                     {/each}
                   {:else}
@@ -311,28 +309,38 @@
       </div>
 
       <!-- Recent Files Section -->
-      <div class="section">
-        <div class="section-header">RECENT</div>
-        {#if recentFiles.length === 0}
-          <div class="empty-message">No recent files</div>
-        {:else}
-          <div class="recent-list">
-            {#each recentFiles as file}
-              <button 
-                class="recent-item"
-                on:click={() => openRecentFile(file)}
-                title={file.path}
-              >
-                <span class="recent-icon">📄</span>
-                <div class="recent-info">
-                  <div class="recent-name">{file.name}</div>
-                  <div class="recent-time">{formatTimestamp(file.timestamp)}</div>
-                </div>
-              </button>
-            {/each}
-          </div>
-        {/if}
+      {#if showRecent}
+      <div class="section recent-section">
+        <div class="section-header">
+          <span>RECENT</span>
+          {#if $explorerRecentFiles.length > 0}
+            <button class="clear-btn" on:click={() => explorerRecentFiles.clear()} title="Clear recent files">Clear</button>
+          {/if}
+        </div>
+        <div class="scroll-area">
+          {#if $explorerRecentFiles.length === 0}
+            <div class="empty-message">No recent files</div>
+          {:else}
+            <div class="recent-list">
+              {#each $explorerRecentFiles as file (file.path)}
+                <button
+                  class="recent-item"
+                  on:click={() => showRecentFileFolder(file)}
+                  on:dblclick={() => openRecentFile(file)}
+                  title="{file.path}&#10;Click to show in folder, double-click to open"
+                >
+                  <span class="recent-icon">📄</span>
+                  <div class="recent-info">
+                    <div class="recent-name">{file.name}</div>
+                    <div class="recent-time">{formatTimestamp(file.lastOpened)}</div>
+                  </div>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
+      {/if}
     </div>
   {/if}
 </Sidebar>
@@ -356,7 +364,65 @@
     flex-direction: column;
   }
 
+  /* --- Split layout (file manager side bar only) --- */
+  .navigator-content.split {
+    height: 100%;
+    box-sizing: border-box;
+    padding: 0;
+    gap: 0;
+  }
+
+  /* flex-basis 0 + grow 3:1 gives a fixed 75% / 25% split,
+     no matter how much is inside each part. */
+  .split .drives-section {
+    flex: 3 1 0;
+    min-height: 0;
+    padding-top: 8px;
+  }
+
+  .split .recent-section {
+    flex: 1 1 0;
+    min-height: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Each part scrolls on its own; the section header stays put. */
+  .split .scroll-area {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .scroll-area::-webkit-scrollbar { width: 8px; }
+  .scroll-area::-webkit-scrollbar-thumb {
+    background-color: var(--border);
+    border-radius: 4px;
+    border: 2px solid var(--bg-panel);
+  }
+  .scroll-area::-webkit-scrollbar-thumb:hover { background-color: var(--text-muted); }
+
+  .clear-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-size: 10px;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 3px;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  .clear-btn:hover {
+    background: var(--hover-bg);
+    color: var(--text-main);
+  }
+
   .section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
     padding: 8px 12px;
     font-size: 10px;
     font-weight: 600;

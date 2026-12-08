@@ -6,13 +6,29 @@ mod planner_db;
 mod planner_commands;
 mod gantt_db;
 mod gantt_commands;
+mod sticky_db;
+mod sticky_commands;
+mod sql_client;
+mod git;
+mod sysmon;
+mod search;
+mod eyedropper;
 
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::image::Image;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
+
+/// Bring the main window back from the tray (or from minimized) and focus it.
+fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
 
 /// Global flag the frontend can flip via the `set_close_to_tray` command.
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
@@ -26,6 +42,7 @@ fn set_close_to_tray(enabled: bool) {
 pub fn run() {
     tauri::Builder::default()
         .manage(terminal::TerminalState::default())
+        .manage(sql_client::SqlState::default())
         .plugin(
             tauri_plugin_log::Builder::new()
                 .targets([
@@ -39,6 +56,14 @@ pub fn run() {
         )
         .setup(|app| {
             info!("setup: starting");
+
+            // Older builds wrote video previews and thumbnails to %TEMP% and never
+            // cleaned them up. They now live in the app's cache folder, so drop the old ones.
+            std::thread::spawn(|| {
+                for name in ["dev-toolkit-previews", "dev-toolkit-thumbs"] {
+                    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(name));
+                }
+            });
 
             let data_dir = app
                 .path()
@@ -65,6 +90,19 @@ pub fn run() {
             app.manage(gantt_db::GanttDb(std::sync::Mutex::new(gconn)));
             info!("setup: gantt DB initialized");
 
+            let sticky_path = data_dir.join("sticky_notes.db");
+            debug!("setup: initializing sticky notes DB at {:?}", sticky_path);
+            let sconn = sticky_db::initialize(&sticky_path)
+                .map_err(|e| { error!("setup: sticky_db::initialize failed: {e}"); e })?;
+            app.manage(sticky_db::StickyDb(std::sync::Mutex::new(sconn)));
+            info!("setup: sticky notes DB initialized");
+
+            // Notes that were floating when the app closed go back on screen. A problem
+            // here shouldn't stop the app from starting.
+            if let Err(e) = sticky_commands::restore_windows(app.handle()) {
+                error!("setup: could not reopen sticky notes: {e}");
+            }
+
             // ── System tray ──────────────────────────────────────────────
             let show_item = MenuItemBuilder::with_id("show", "Show").build(app)?;
             let hide_item = MenuItemBuilder::with_id("hide", "Hide").build(app)?;
@@ -89,13 +127,11 @@ pub fn run() {
                 .icon(tray_icon)
                 .tooltip("Dev Toolkit")
                 .menu(&tray_menu)
+                // Right-click opens the menu; left-click just shows the window. With the
+                // menu on left-click too, the menu and the window fought over focus.
+                .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
+                    "show" => show_main_window(app),
                     "hide" => {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.hide();
@@ -107,11 +143,17 @@ pub fn run() {
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
-                    if let tauri::tray::TrayIconEvent::Click { .. } = event {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                    // Only a left click, and only when the button comes back up. A Click
+                    // event fires for every button, on press and on release; reacting
+                    // to the right button stole focus from the menu Windows was opening,
+                    // so the menu flashed shut or the window popped up instead.
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
@@ -124,6 +166,10 @@ pub fn run() {
                     if CLOSE_TO_TRAY.load(Ordering::Relaxed) {
                         api.prevent_close();
                         let _ = window_clone.hide();
+                    } else {
+                        // Closing the main window quits the whole app, including any
+                        // open media viewer windows (otherwise those keep it running).
+                        window_clone.app_handle().exit(0);
                     }
                 }
             });
@@ -138,7 +184,34 @@ pub fn run() {
 
             terminal::spawn_terminal,
             terminal::write_to_terminal,
+            terminal::close_terminal,
+            sql_client::sql_test_connection,
+            sql_client::sql_connect,
+            sql_client::sql_disconnect,
+            sql_client::sql_save_password,
+            sql_client::sql_forget_password,
+            sql_client::sql_list_databases,
+            sql_client::sql_list_tables,
+            sql_client::sql_table_columns,
+            sql_client::sql_fetch_rows,
+            sql_client::sql_count_rows,
+            sql_client::sql_apply_changes,
+            sql_client::sql_run_query,
+            sql_client::sql_cancel_query,
             terminal::resize_terminal,
+
+            git::git_status,
+            git::git_diff,
+            git::git_decorations,
+            git::git_mark_seen,
+
+            sysmon::sysmon_subscribe,
+            sysmon::sysmon_unsubscribe,
+            sysmon::sysmon_kill,
+            search::rank_file_names,
+            search::file_search_start,
+            search::file_search_cancel,
+            eyedropper::eyedropper_pick,
 
             files::read_directory,
             files::delete_item,
@@ -212,6 +285,15 @@ pub fn run() {
             gantt_commands::create_gantt_milestone,
             gantt_commands::update_gantt_milestone,
             gantt_commands::delete_gantt_milestone,
+
+            sticky_commands::get_sticky_notes,
+            sticky_commands::create_sticky_note,
+            sticky_commands::update_sticky_note,
+            sticky_commands::delete_sticky_note,
+            sticky_commands::pop_out_sticky_note,
+            sticky_commands::start_sticky_note_drag,
+            sticky_commands::return_sticky_note,
+            sticky_commands::show_floating_sticky_notes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

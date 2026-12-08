@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// Get the thumbnail cache directory path using app data directory
-fn get_cache_dir() -> Result<PathBuf, String> {
+pub(crate) fn get_cache_dir() -> Result<PathBuf, String> {
     // Use platform-specific cache directory
     let cache_dir = dirs::cache_dir()
         .ok_or_else(|| "Failed to get cache directory".to_string())?;
@@ -22,7 +22,7 @@ fn get_cache_dir() -> Result<PathBuf, String> {
 }
 
 /// Get the video preview cache directory path
-fn get_preview_cache_dir() -> Result<PathBuf, String> {
+pub(crate) fn get_preview_cache_dir() -> Result<PathBuf, String> {
     let cache_dir = dirs::cache_dir()
         .ok_or_else(|| "Failed to get cache directory".to_string())?;
     

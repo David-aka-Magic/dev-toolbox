@@ -1,17 +1,30 @@
+<script module lang="ts">
+  /** Every section of the settings page, in page order. */
+  export const SETTINGS_SECTIONS = [
+    { id: 'general', label: 'General' },
+    { id: 'toolbar', label: 'Toolbar' },
+    { id: 'terminal', label: 'Terminal' },
+    { id: 'files', label: 'File Manager' },
+    { id: 'editor', label: 'Editor' },
+    { id: 'api', label: 'API Tester' },
+    { id: 'planner', label: 'Planner' },
+    { id: 'notes', label: 'Sticky Notes' },
+    { id: 'gantt', label: 'Gantt Chart' },
+  ];
+</script>
+
 <script lang="ts">
-  export let onSelect: (id: string) => void = () => {}; 
+  export let onSelect: (id: string) => void = () => {};
   export let activeSection: string = 'general';
 
-  const sections = [
-    { id: 'general', label: 'General', icon: 'settings' },
-    { id: 'toolbar', label: 'Toolbar', icon: 'toolbar' },
-    { id: 'terminal', label: 'Terminal', icon: 'terminal' },
-    { id: 'files', label: 'Filesystem', icon: 'folder' },
-    { id: 'editor', label: 'Editor', icon: 'code' },
-    { id: 'api', label: 'API Tester', icon: 'api' },
-    { id: 'planner', label: 'Planner', icon: 'calendar' },
-    { id: 'gantt', label: 'Gantt Chart', icon: 'gantt' },
-  ];
+  /** Scrolling through the settings shouldn't leave the highlighted section out of view. */
+  function keepInView(node: HTMLElement, active: boolean) {
+    const update = (isActive: boolean) => {
+      if (isActive) node.scrollIntoView({ block: 'nearest' });
+    };
+    update(active);
+    return { update };
+  }
 
   function handleClick(id: string) {
     activeSection = id;
@@ -20,9 +33,10 @@
 </script>
 
 <div class="sidebar">
-  {#each sections as section}
+  {#each SETTINGS_SECTIONS as section}
     <button 
-      class:active={activeSection === section.id} 
+      class:active={activeSection === section.id}
+      use:keepInView={activeSection === section.id}
       on:click={() => handleClick(section.id)}
     >
       <span class="label">{section.label}</span>
@@ -32,9 +46,10 @@
 
 <style>
   .sidebar {
+    box-sizing: border-box;
     width: 100%;
-    height: 100%;
     padding: 10px 0;
+    user-select: none;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -44,10 +59,11 @@
     background: transparent;
     border: none;
     text-align: left;
-    padding: 10px 20px;
+    flex-shrink: 0;
+    padding: 9px 18px;
     cursor: pointer;
     color: var(--text-muted);
-    font-size: 0.95rem;
+    font-size: 0.9rem;
     border-left: 3px solid transparent;
     transition: all 0.2s;
   }

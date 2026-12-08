@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 use std::io::{Read, Write};
 use std::collections::HashMap;
 use tauri::{AppHandle, Emitter, State};
-use std::path::Path;
 
 pub struct TerminalSession {
     pub pty_master: Box<dyn MasterPty + Send>,
@@ -42,7 +41,7 @@ fn command_exists(cmd: &str) -> bool {
 pub fn spawn_terminal(id: String, profile: String, app: AppHandle, state: State<'_, TerminalState>) -> Result<(), String> {
     let pty_system = native_pty_system();
 
-    let mut cmd = if cfg!(target_os = "windows") {
+    let cmd = if cfg!(target_os = "windows") {
             match profile.as_str() {
                 "pwsh" => {
                     if command_exists("pwsh.exe") {
@@ -107,6 +106,14 @@ pub fn write_to_terminal(id: String, data: String, state: State<'_, TerminalStat
             let _ = write!(session.writer, "{}", data);
         }
     }
+}
+
+/// Ends a terminal's shell and whatever it's running, such as a server.
+#[tauri::command]
+pub fn close_terminal(id: String, state: State<'_, TerminalState>) {
+    let session = state.sessions.lock().ok().and_then(|mut sessions| sessions.remove(&id));
+    // Closing the console can take a moment, and this runs on the UI thread.
+    std::thread::spawn(move || drop(session));
 }
 
 #[tauri::command]

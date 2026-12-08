@@ -60,8 +60,7 @@
 <div
   class="grid-item selected creating"
   on:click={handleClick}
-  role="button"
-  tabindex="0"
+  role="presentation"
 >
   <div class="icon">
     {type === 'folder' ? '📁' : '📄'}

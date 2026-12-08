@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from '$lib/utils/confirmDialog';
   import { recentFiles } from '$lib/stores/recentFileStore';
   import Sidebar from '../ui/SideBar.svelte';
   import { createEventDispatcher } from 'svelte';
@@ -9,8 +10,8 @@
     dispatch('openfile', { path, name });
   }
   
-  function clearHistory() {
-    if (confirm('Clear all recent files?')) {
+  async function clearHistory() {
+    if (await confirmAction('Clear all recent files?')) {
       recentFiles.clear();
     }
   }
