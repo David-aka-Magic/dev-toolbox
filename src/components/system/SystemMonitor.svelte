@@ -3,6 +3,7 @@
   import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow';
   import { untrack } from 'svelte';
   import Sparkline from './Sparkline.svelte';
+  import StorageBreakdown from './StorageBreakdown.svelte';
   import { confirmAction } from '$lib/utils/confirmDialog';
 
   /**
@@ -280,13 +281,19 @@
     localStorage.setItem(LAYOUT_KEY, JSON.stringify(l));
   }
 
+  /** Built into the CPU: it has next to no memory of its own, and Windows is all that reports on it. */
+  const INTEGRATED_MEMORY_LIMIT = 1024 ** 3;
+  const isIntegrated = (g: Gpu) => g.source === 'windows' && (g.mem_total ?? 0) < INTEGRATED_MEMORY_LIMIT;
+
   /** Every tile this machine can show, in the default order. */
   let available = $derived.by((): Tile[] => {
     if (!latest) return [];
+    // A graphics card makes the CPU's own graphics not worth a tile. Its use is still in Processes.
+    const gpus = latest.gpus.some((g) => !isIntegrated(g)) ? latest.gpus.filter((g) => !isIntegrated(g)) : latest.gpus;
     return [
       { id: 'cpu', label: 'CPU' },
       { id: 'mem', label: 'Memory' },
-      ...latest.gpus.map((g) => ({ id: `gpu:${g.id}`, label: g.name, gpu: g })),
+      ...gpus.map((g) => ({ id: `gpu:${g.id}`, label: g.name, gpu: g })),
       { id: 'net', label: 'Network' },
       { id: 'disk', label: 'Disks' },
       { id: 'processes', label: 'Processes' },
@@ -381,7 +388,8 @@
       minWidth: 300,
       minHeight: 300,
       resizable: true,
-      decorations: true,
+      // It draws its own title bar, in the app's theme.
+      decorations: false,
     });
   }
 
@@ -399,6 +407,15 @@
   }
   const rate = (n: number) => `${bytes(n)}/s`;
   const pct = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${Math.round(n)}%`);
+
+  // Drives whose storage breakdown is showing, remembered between visits.
+  const STORAGE_OPEN_KEY = 'sysmon-storage-open';
+  let storageOpen = $state<string[]>(JSON.parse(localStorage.getItem(STORAGE_OPEN_KEY) ?? '[]'));
+
+  function toggleStorage(mount: string) {
+    storageOpen = storageOpen.includes(mount) ? storageOpen.filter((m) => m !== mount) : [...storageOpen, mount];
+    localStorage.setItem(STORAGE_OPEN_KEY, JSON.stringify(storageOpen));
+  }
 
   function uptime(s: number) {
     const d = Math.floor(s / 86400);
@@ -477,6 +494,7 @@
           <section
             class="card"
             class:processes={t.id === 'processes'}
+            class:wide={t.id === 'disk' && latest.disks.some((d) => storageOpen.includes(d.mount))}
             class:off={layout.hidden.includes(t.id)}
             class:dragging={dragId === t.id}
             data-tile={t.id}
@@ -606,10 +624,22 @@
             <div class="disk">
               <div class="row-between">
                 <span><strong>{d.mount}</strong> <span class="muted small">{d.name || ''} {d.kind !== 'Unknown(-1)' ? d.kind : ''}{d.removable ? ' · removable' : ''}</span></span>
-                <span class="muted small">{bytes(d.available)} free of {bytes(d.total, 0)}</span>
+                <span class="disk-right">
+                  <span class="muted small">{bytes(d.available)} free of {bytes(d.total, 0)}</span>
+                  <button
+                    class="btn storage-btn"
+                    class:primary={storageOpen.includes(d.mount)}
+                    onclick={() => toggleStorage(d.mount)}
+                    aria-expanded={storageOpen.includes(d.mount)}
+                    title={storageOpen.includes(d.mount) ? 'Hide the storage breakdown' : `See what the space on ${d.mount} is used for`}
+                  >Storage</button>
+                </span>
               </div>
               <div class="bar"><div style="width: {d.total ? ((d.total - d.available) / d.total) * 100 : 0}%; background: {d.total && d.available / d.total < 0.1 ? '#f85149' : '#58a6ff'}"></div></div>
               <div class="muted small mono">Read {rate(d.read_bps)} · Write {rate(d.write_bps)}</div>
+              {#if storageOpen.includes(d.mount)}
+                <StorageBreakdown mount={d.mount} {popout} />
+              {/if}
             </div>
           {/each}
             {:else if t.id === 'processes'}
@@ -892,6 +922,15 @@
     flex-direction: column;
     gap: 4px;
   }
+  .disk-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .storage-btn {
+    padding: 1px 8px;
+    font-size: 11px;
+  }
   .disk + .disk {
     margin-top: 6px;
   }
@@ -920,7 +959,8 @@
   }
 
   /* Processes */
-  .processes {
+  .processes,
+  .wide {
     grid-column: 1 / -1;
   }
   .edit-bar {

@@ -5,7 +5,12 @@
   import TitleBar from '../components/layout/TitleBar.svelte';
   import NavBar from '../components/layout/NavBar.svelte';
   import SettingsModal from '../components/layout/SettingsModal.svelte';
-  
+  import CommandPalette from '../components/layout/CommandPalette.svelte';
+  import ScreenshotShortcut from '../components/layout/ScreenshotShortcut.svelte';
+
+  // The part of the window the tools fill; Ctrl+Alt+S takes a picture of it.
+  let viewport = $state<HTMLElement>();
+
   // Views
   import TerminalView from '../components/terminal/TerminalView.svelte';
   import FileManager from '../components/filesystem/FileManager.svelte';
@@ -23,6 +28,8 @@
 </script>
 
 <SettingsModal />
+<CommandPalette />
+<ScreenshotShortcut area={viewport} />
 
 <div class="app-container">
   
@@ -36,7 +43,7 @@
       <NavBar />
     </div>
 
-    <div class="main-viewport">
+    <div class="main-viewport" bind:this={viewport}>
       <div class="view-layer terminal-layout" style:display={$currentView === 'terminal' ? 'flex' : 'none'}>
         <div class="terminal-area">
           <TerminalView />

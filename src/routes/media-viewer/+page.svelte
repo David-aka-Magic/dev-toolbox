@@ -5,6 +5,7 @@
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
   import ImageViewer from '../../components/media/ImageViewer.svelte';
   import VideoPlayer from '../../components/media/VideoPlayer.svelte';
+  import WindowTitleBar from '../../components/layout/WindowTitleBar.svelte';
 
   let filePath = '';
   let fileName = '';
@@ -61,6 +62,8 @@
 <svelte:window on:keydown={handleKeydown} />
 
 <div class="media-window">
+  <WindowTitleBar title={fileName} />
+  <div class="media-area">
   {#if fileType === 'image'}
     {#if mediaSrc}
       <ImageViewer 
@@ -88,13 +91,22 @@
       />
     {/if}
   {/if}
+  </div>
 </div>
 
 <style>
   .media-window {
     width: 100vw;
     height: 100vh;
+    display: flex;
+    flex-direction: column;
     background: #000;
+  }
+
+  .media-area {
+    flex: 1;
+    min-height: 0;
+    position: relative;
   }
 
   .loading-container {

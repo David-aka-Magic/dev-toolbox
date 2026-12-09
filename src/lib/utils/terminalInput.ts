@@ -24,6 +24,32 @@ export function shellKind(profile: string): ShellKind {
   return 'powershell';
 }
 
+const SHELL_LANGUAGES: Record<string, ShellKind> = {
+  bash: 'bash', sh: 'bash', zsh: 'bash',
+  powershell: 'powershell', pwsh: 'powershell', ps: 'powershell', ps1: 'powershell',
+  cmd: 'cmd', bat: 'cmd', batch: 'cmd', dos: 'cmd',
+};
+/** Code labeled these could be for any shell, so it goes to the one in use. */
+const ANY_SHELL_LANGUAGES = new Set(['shell', 'console', 'terminal']);
+
+/** These can't be typed at a prompt, so they're saved as a script and that gets run. */
+const SCRIPT_LANGUAGES = new Set(['python', 'py', 'python3', 'lua']);
+
+export function isScriptLanguage(language: string): boolean {
+  return SCRIPT_LANGUAGES.has(language.toLowerCase());
+}
+
+/** Is code in this language something to run in a terminal? */
+export function isCommandLanguage(language: string): boolean {
+  const name = language.toLowerCase();
+  return name in SHELL_LANGUAGES || ANY_SHELL_LANGUAGES.has(name) || SCRIPT_LANGUAGES.has(name);
+}
+
+/** The shell a code block's language asks for, or null if any will do. */
+export function languageShell(language: string): ShellKind | null {
+  return SHELL_LANGUAGES[language.toLowerCase()] ?? null;
+}
+
 /** What to send a shell to type `command` without running it. */
 export function commandInput(command: string, shell: ShellKind): string {
   // A pasted Enter or stray control key must not act on its own: only tabs and line breaks stay.

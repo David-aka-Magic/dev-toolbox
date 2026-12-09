@@ -2,9 +2,11 @@
   import { tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   
-  import { isSettingsOpen, settings } from '$lib/stores/settingsStore';
-  import { currentView } from '$lib/stores/viewStore';
-  import { theme } from '$lib/stores/theme';
+  import { isSettingsOpen, settings, settingsSection } from '$lib/stores/settingsStore';
+import { currentView } from '$lib/stores/viewStore';
+  import { theme, themeOptions } from '$lib/stores/theme';
+  import ThemeBuilder from './ThemeBuilder.svelte';
+  import VaultColors from '../vault/VaultColors.svelte';
   import { viewMode, sortConfig } from '$lib/stores/viewModeStore';
 
   import Modal from '../ui/Modal.svelte';
@@ -13,6 +15,7 @@
   import Select from '../ui/forms/Select.svelte';
   import Checkbox from '../ui/forms/Checkbox.svelte';
   import FolderPickerModal from '../editor/FolderPickerModal.svelte';
+  import { backUpVault, backingUp, backupError, backupStatus, refreshBackupStatus } from '$lib/services/vaultBackupService';
   import FontPicker from '../ui/forms/FontPicker.svelte';
   import Range from '../ui/forms/Range.svelte';
   import { NOTE_COLORS, NOTE_COLOR_NAMES, NOTE_SIZES } from '$lib/stores/stickyNoteStore';
@@ -25,13 +28,32 @@
   let isClearingCache = $state(false);
   let showFolderPicker = $state(false);
   let showVaultPicker = $state(false);
+  let showBackupPicker = $state(false);
 
-  const themeOptions = [
-    { value: 'dark', label: 'Dark (Default)' },
-    { value: 'light', label: 'Light' },
-    { value: 'dracula', label: 'Dracula' },
-    { value: 'monokai', label: 'Monokai' }
-  ];
+  // The newest backup, found again when the backups folder changes.
+  $effect(() => {
+    void $settings.vaultBackupPath;
+    void $settings.vaultPath;
+    refreshBackupStatus();
+  });
+
+  function backupSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  const backupWhen = (made: number) =>
+    new Date(made).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  async function openBackupsFolder() {
+    try {
+      await invoke('vault_backup_open_folder', { folder: $settings.vaultBackupPath });
+    } catch (error) {
+      $backupError = String(error);
+    }
+  }
+
   
   const cursorOptions = [
     { value: 'block', label: 'Block █' },
@@ -117,10 +139,21 @@
       else if ($currentView === 'planner') startSection = 'planner';
       else if ($currentView === 'gantt') startSection = 'gantt';
       else if ($currentView === 'notes') startSection = 'notes';
+      else if ($currentView === 'vault') startSection = 'vault';
       
       activeSection = startSection;
       scrollToSection(startSection);
       loadCacheSize();
+    }
+  });
+
+  // Asked for by name, such as from the command palette. This comes after the effect above,
+  // so it has the last word on where Settings opens.
+  $effect(() => {
+    const requested = $settingsSection;
+    if (requested && $isSettingsOpen) {
+      $settingsSection = null;
+      handleSidebarSelect(requested);
     }
   });
 
@@ -247,6 +280,14 @@
   function close() { $isSettingsOpen = false; }
 </script>
 
+{#if showBackupPicker}
+  <FolderPickerModal
+    initialPath={$settings.vaultBackupPath || $backupStatus?.folder || 'C:\\'}
+    on:select={(e) => { $settings.vaultBackupPath = e.detail; showBackupPicker = false; }}
+    on:cancel={() => showBackupPicker = false}
+  />
+{/if}
+
 {#if showVaultPicker}
   <FolderPickerModal
     initialPath={$settings.vaultPath || 'C:\\'}
@@ -293,7 +334,7 @@
 
         <Select 
           label="Color Theme" 
-          options={themeOptions} 
+          options={$themeOptions} 
           bind:value={$theme} 
         />
 
@@ -317,11 +358,22 @@
 
       <hr class="divider" />
 
+      <!-- THEMES -->
+      <section id="section-themes">
+        <div class="section-header">
+          <h3>Themes</h3>
+          <p>Make your own color theme. Colors can follow a palette from Dev Utilities.</p>
+        </div>
+        <ThemeBuilder />
+      </section>
+
+      <hr class="divider" />
+
       <!-- TOOLBAR -->
       <section id="section-toolbar">
         <div class="section-header">
           <h3>Toolbar</h3>
-          <p>Customize which tools appear in the navigation bar and their order.</p>
+          <p>Customize which tools appear in the navigation bar and their order. You can also hold a button in the bar and drag it up or down.</p>
         </div>
 
         {#each $settings.navItems as item, i}
@@ -916,6 +968,76 @@
           </div>
           <p class="hint">Changing this opens the folder you pick. Notes already in the old folder stay there.</p>
         </div>
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Text colors</h4>
+        <VaultColors />
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Code blocks</h4>
+        <Checkbox label="Run commands right away" bind:checked={$settings.vaultRunPressEnter} />
+        <p class="hint">
+          {#if $settings.vaultRunPressEnter}
+            The Run button on a shell, Python or Lua code block runs it in a new terminal tab as soon as you click.
+          {:else}
+            The Terminal button on a shell, Python or Lua code block sets it up in a new terminal tab and waits for you to press Enter.
+          {/if}
+        </p>
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Backups</h4>
+        <Checkbox label="Back up the vault every day" bind:checked={$settings.vaultBackups} />
+        <p class="hint">
+          While the app is open, the whole vault is zipped into the backups folder once a day, if anything in it has
+          changed. To get notes back, open the folder and unzip the day you want.
+        </p>
+
+        <div class="form-group">
+          <label for="settings-vault-backup-days">Keep backups for (days)</label>
+          <input id="settings-vault-backup-days"
+            type="number"
+            class="number-input"
+            bind:value={$settings.vaultBackupDays}
+            min="0"
+            max="3650"
+          />
+          <p class="hint">Older backups are deleted, but the newest one is always kept. 0 keeps them all.</p>
+        </div>
+
+        <div class="form-group">
+          <label for="settings-vault-backup-path">Backups folder</label>
+          <div class="path-input-group">
+            <input id="settings-vault-backup-path"
+              type="text"
+              class="text-input"
+              value={$settings.vaultBackupPath}
+              readonly
+              placeholder="The Vault Backups folder in Documents"
+            />
+            <button class="browse-btn" onclick={() => showBackupPicker = true} title="Browse for folder">📁</button>
+            {#if $settings.vaultBackupPath}
+              <button class="browse-btn" onclick={() => $settings.vaultBackupPath = ''} title="Go back to the Vault Backups folder in Documents">✕</button>
+            {/if}
+          </div>
+          <p class="hint">Not inside the vault itself. Another drive or a synced folder keeps them safe if this one fails.</p>
+        </div>
+
+        <div class="backup-actions">
+          <button class="btn-plain" onclick={() => backUpVault(true)} disabled={$backingUp}>
+            {$backingUp ? 'Backing up…' : 'Back up now'}
+          </button>
+          <button class="btn-plain" onclick={openBackupsFolder}>Open backups folder</button>
+        </div>
+        {#if $backupError}
+          <p class="hint backup-error">The last backup didn't work: {$backupError}</p>
+        {:else if $backupStatus?.latest}
+          <p class="hint">
+            Last backup {backupWhen($backupStatus.latest.made)}, {backupSize($backupStatus.latest.bytes)}.
+            {$backupStatus.count} {$backupStatus.count === 1 ? 'backup' : 'backups'} kept.
+          </p>
+        {:else}
+          <p class="hint">No backups yet.</p>
+        {/if}
       </section>
 
       <hr class="divider" />
@@ -1135,7 +1257,7 @@
   }
   
   button { padding: 8px 16px; border-radius: 4px; cursor: pointer; font-weight: 500; border: none; font-size: 0.9rem; }
-  .btn-save { background: var(--border-focus); color: white; }
+  .btn-save { background: var(--border-focus); color: var(--accent-text); }
 
   .note-sample { width: 240px; height: auto; min-height: 90px; }
   .note-sample .note-paper-text { overflow: visible; }
@@ -1214,6 +1336,17 @@
     color: var(--text-main);
     font-family: monospace;
   }
+
+  .backup-actions { display: flex; gap: 8px; margin-top: 4px; }
+  .btn-plain {
+    background: var(--bg-input);
+    color: var(--text-main);
+    border: 1px solid var(--border);
+    font-size: 0.85rem;
+  }
+  .btn-plain:hover:not(:disabled) { border-color: var(--border-focus); }
+  .btn-plain:disabled { opacity: 0.6; cursor: default; }
+  .backup-error { color: #f85149; }
 
   .btn-danger {
     background: #dc2626;

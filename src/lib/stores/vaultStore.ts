@@ -1,19 +1,41 @@
 import { derived, get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { settings } from '$lib/stores/settingsStore';
+import { stickyNotes, updateStickyNote } from '$lib/stores/stickyNoteStore';
 import { detectLineEnding, editorTextToFileText } from '$lib/utils/editorText';
-import { noteName, parentOf, rewriteLinks, type TextNote } from '$lib/utils/vaultLinks';
+import {
+  noteName,
+  parentOf,
+  parseVaultColors,
+  renameColorInText,
+  rewriteLinks,
+  setVaultTextColors,
+  vaultColorsFile,
+  type TextNote,
+  type VaultColor,
+} from '$lib/utils/vaultLinks';
 
-type VaultContents = { root: string; nodes: string[]; notes: TextNote[]; images: string[] };
+type VaultContents = { root: string; nodes: string[]; notes: TextNote[]; images: string[]; colors: string | null };
+
+const COLORS_FILE = '.vault-colors.json';
 
 export const vaultRoot = writable('');
 export const vaultNodes = writable<string[]>([]);
 export const vaultNotes = writable<TextNote[]>([]);
 export const vaultImages = writable<string[]>([]);
+/** This vault's own named text colors. */
+export const vaultColors = writable<VaultColor[]>([]);
 /** Goes up when a note's text was changed by something other than typing. */
 export const openNoteVersion = writable(0);
 /** A line for the editor showing that note to go to. */
 export const pendingLine = writable<{ path: string; line: number } | null>(null);
+
+/**
+ * A picture waiting to be moved to another note, while the note to move it to is picked.
+ * remove() takes it out of the note it's in, and says whether it could.
+ */
+export type PictureMove = { note: string; text: string; remove: () => boolean };
+export const pictureToMove = writable<PictureMove | null>(null);
 
 // ── Tabs and panes ───────────────────────────────────────────────────────────
 // Each tab has its own Back and Forward. A note is only ever open in one tab, so that two
@@ -227,7 +249,8 @@ async function flushEditors() {
   await Promise.all([...editorFlushes].map((flush) => flush()));
 }
 
-async function chooseRoot(): Promise<string> {
+/** The folder the Vault is in, whether or not it has been read yet. */
+export async function vaultFolder(): Promise<string> {
   return get(settings).vaultPath || (await invoke<string>('vault_default_root'));
 }
 
@@ -237,7 +260,7 @@ let rememberingLayout = false;
 /** Reads the vault again, picking up changes made outside the app. */
 export async function loadVault() {
   await flushEditors();
-  const root = await chooseRoot();
+  const root = await vaultFolder();
   const contents = await invoke<VaultContents>('vault_load', { root });
 
   const oldNotes = get(vaultNotes);
@@ -248,6 +271,7 @@ export async function loadVault() {
   vaultNodes.set(contents.nodes);
   vaultNotes.set(contents.notes);
   vaultImages.set(contents.images);
+  showColors(parseVaultColors(contents.colors));
 
   if (restoredFor !== root) {
     restoredFor = root;
@@ -263,6 +287,61 @@ export async function loadVault() {
     (note) => openPaths.has(note.path) && oldNotes.find((old) => old.path === note.path)?.content !== note.content,
   );
   if (changed) openNoteVersion.update((version) => version + 1);
+}
+
+/** Reads the vault if it hasn't been yet, for when it's needed without the Vault tool open. */
+export async function ensureVaultLoaded() {
+  if (get(vaultRoot) !== (await vaultFolder())) await loadVault();
+}
+
+function showColors(colors: VaultColor[]) {
+  setVaultTextColors(colors);
+  vaultColors.set(colors);
+}
+
+async function saveColors(colors: VaultColor[]) {
+  await invoke('vault_write_note', { root: get(vaultRoot), path: COLORS_FILE, content: vaultColorsFile(colors) });
+  showColors(colors);
+}
+
+export async function addVaultColors(colors: VaultColor[]) {
+  if (colors.length) await saveColors([...get(vaultColors), ...colors]);
+}
+
+export async function recolorVaultColor(name: string, value: string) {
+  await saveColors(get(vaultColors).map((color) => (color.name === name ? { ...color, value } : color)));
+}
+
+export async function deleteVaultColor(name: string) {
+  await saveColors(get(vaultColors).filter((color) => color.name !== name));
+}
+
+/**
+ * Renames a color, and updates every note that uses it, as notes refer to colors by name.
+ * Returns how many notes changed.
+ */
+export async function renameVaultColor(name: string, newName: string): Promise<number> {
+  if (get(vaultColors).some((color) => color.name === newName)) throw new Error(`You already have a color called ${newName}.`);
+  await flushEditors();
+  const root = get(vaultRoot);
+  const failures: string[] = [];
+  let changed = 0;
+  for (const note of get(vaultNotes)) {
+    if (note.content === null) continue;
+    const updated = renameColorInText(note.content, name, newName);
+    if (updated === note.content) continue;
+    try {
+      await invoke('vault_write_note', { root, path: note.path, content: updated });
+      changed += 1;
+    } catch {
+      failures.push(noteName(note.path));
+    }
+  }
+  await saveColors(get(vaultColors).map((color) => (color.name === name ? { ...color, name: newName } : color)));
+  await loadVault();
+  openNoteVersion.update((version) => version + 1);
+  if (failures.length) throw new Error(`Renamed, but these notes couldn't be updated: ${failures.join(', ')}`);
+  return changed;
 }
 
 export function noteText(path: string): string | null {
@@ -283,6 +362,20 @@ export async function saveAttachment(name: string, data: string): Promise<string
   const path = await invoke<string>('vault_save_attachment', { root: get(vaultRoot), name, data });
   vaultImages.update((images) => [...images, path]);
   return path;
+}
+
+/**
+ * Adds a line to the end of a note, keeping its line endings. Open editors save first and
+ * then pick up the new text, so nothing typed is lost.
+ */
+export async function appendToNote(path: string, line: string) {
+  await flushEditors();
+  const old = noteText(path);
+  if (old === null) throw new Error(`${noteName(path)} isn't in the vault any more.`);
+  const eol = detectLineEnding(old);
+  const start = old === '' || old.endsWith('\n') ? old : old + eol;
+  await invoke('vault_write_note', { root: get(vaultRoot), path, content: start + line + eol });
+  await loadVault();
 }
 
 /** Opens a note, or the graph. If it's already in a tab, that tab comes to the front. */
@@ -392,6 +485,17 @@ export async function moveEntry(path: string, parent: string, name: string): Pro
       await invoke('vault_write_note', { root, path: moved(note.path), content: updated });
     } catch {
       failures.push(noteName(note.path));
+    }
+  }
+
+  // Sticky notes aren't in any node, so their links are read from the top of the vault.
+  for (const sticky of get(stickyNotes)) {
+    const updated = rewriteLinks(sticky.text, '', '', oldPaths, newPaths, moves);
+    if (updated === sticky.text) continue;
+    try {
+      await updateStickyNote(sticky.id, { text: updated });
+    } catch {
+      failures.push('a sticky note');
     }
   }
 

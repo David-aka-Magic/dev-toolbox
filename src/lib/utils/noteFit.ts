@@ -7,10 +7,12 @@ export function overflows(el: HTMLElement) {
 
 /**
  * Call after an edit, with the text from before it. If the edit went too far, keeps
- * as much of what was just typed or pasted as fits and takes back the rest.
+ * as much of what was just typed or pasted as fits and takes back the rest. Returns
+ * what was taken back, so the note can say it's full and offer to carry it over to a
+ * new note, or null if everything fit.
  */
-export function trimToFit(el: HTMLTextAreaElement, previous: string) {
-  if (!overflows(el)) return;
+export function trimToFit(el: HTMLTextAreaElement, previous: string): string | null {
+  if (!overflows(el)) return null;
 
   const attempted = el.value;
   const caret = el.selectionStart;
@@ -34,6 +36,52 @@ export function trimToFit(el: HTMLTextAreaElement, previous: string) {
 
   el.value = before + added.slice(0, low) + after;
   el.setSelectionRange(start + low, start + low);
+  return added.slice(low);
+}
+
+/**
+ * "Note is full" for a moment, each time typing is cut off. Call show() when trimToFit
+ * says it took something back; the flag goes back to false on its own.
+ */
+export function fullNotice(onchange: (showing: boolean) => void, ms = 1600) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    show() {
+      onchange(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => onchange(false), ms);
+    },
+    stop() {
+      clearTimeout(timer);
+    },
+  };
+}
+
+/**
+ * The first of these sizes that holds the text, or the last if none does. For a note
+ * that isn't on screen yet, measured on a hidden one drawn the same way.
+ */
+export function sizeThatFits<Name extends string>(text: string, sizes: { name: Name; width: number; height: number }[]): Name {
+  const paper = document.createElement('div');
+  paper.className = 'note-paper';
+  paper.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden';
+  const tools = document.createElement('div');
+  tools.className = 'note-paper-tools';
+  const box = document.createElement('textarea');
+  box.className = 'note-paper-text';
+  box.value = text;
+  paper.append(tools, box);
+  document.body.append(paper);
+  try {
+    for (const { name, width, height } of sizes) {
+      paper.style.width = `${width}px`;
+      paper.style.height = `${height}px`;
+      if (!overflows(box)) return name;
+    }
+    return sizes[sizes.length - 1].name;
+  } finally {
+    paper.remove();
+  }
 }
 
 /** Would the text box's text fit on a note of these dimensions? Measured before anything is drawn. */

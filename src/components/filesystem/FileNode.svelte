@@ -18,6 +18,12 @@
    * Folders on the way to it open automatically and it gets highlighted and scrolled to.
    */
   export let trackPath: string = '';
+  /**
+   * Also open the tracked folder itself, so its files show (the terminal's tree:
+   * cd into a folder and see what's in it without ls). The file manager leaves
+   * it closed, since its main view already shows those files.
+   */
+  export let openTracked: boolean = false;
 
   let isOpen = isRoot;
   let children: any[] = [];
@@ -45,8 +51,21 @@
   $: syncWithTrackPath(trackPath);
 
   // Bring the current folder into view once it's rendered.
+  // When the folder is opened too (terminal), put it at the top of the side bar
+  // so its files show below it; otherwise just scroll it into view.
   $: if (isCurrent && rowEl) {
-    tick().then(() => rowEl?.scrollIntoView({ block: 'nearest' }));
+    tick().then(() => (openTracked ? scrollToTop() : rowEl?.scrollIntoView({ block: 'nearest' })));
+  }
+
+  /** Scroll the side bar (not the whole page) so this row sits at its top. */
+  function scrollToTop() {
+    let box = rowEl?.parentElement;
+    while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) {
+      box = box.parentElement;
+    }
+    if (!box || !rowEl) return;
+    const offset = rowEl.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    box.scrollTop += offset - 4;
   }
 
   $: if (isRoot && children.length === 0 && !loading) {
@@ -68,6 +87,16 @@
       if (!loading && (children.length === 0 || !hasNextStep)) {
         await loadChildren();
       }
+    } else if (openTracked && isSamePath(target, path)) {
+      // This is the tracked folder: open it and show what's in it now.
+      if (!isOpen) {
+        isOpen = true;
+        autoOpened = true;
+      }
+      if (!loading) await loadChildren();
+      // Its files are in now, so there's room to bring it to the top.
+      await tick();
+      if (isSamePath(trackPath, path)) scrollToTop();
     } else if (autoOpened && !isSamePath(target, path)) {
       // We only opened to show the way to the tracked folder, and it's no longer
       // below us: close again so the tree keeps mirroring where you are.
@@ -199,6 +228,7 @@
             isDir={child.is_dir}
             depth={depth + 1}
             {trackPath}
+            {openTracked}
           />
         {/each}
       {/if}

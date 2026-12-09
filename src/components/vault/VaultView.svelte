@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
+  import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import Modal from '../ui/Modal.svelte';
@@ -8,9 +10,11 @@
   import VaultSidePanel from './VaultSidePanel.svelte';
   import VaultFinder from './VaultFinder.svelte';
   import VaultHelp from './VaultHelp.svelte';
-  import FileIcon from '../ui/FileIcon.svelte';
+  import { registerToolCommands } from '$lib/stores/commandStore';
+import FileIcon from '../ui/FileIcon.svelte';
   import {
-    GRAPH_TAB, activeTab, closeTab, createNode, createNote, cycleTab, loadVault, moveEntry, openNote, openNotePath,
+    GRAPH_TAB, activeTab, appendToNote, closeTab, createNode, createNote, cycleTab, ensureVaultLoaded, loadVault, moveEntry, openNote,
+    openNotePath, pictureToMove,
     splitPane, stepHistory, trashEntry, unsplitPane, vaultLayout, vaultNodes, vaultNotes, vaultRoot,
   } from '$lib/stores/vaultStore';
   import { settings } from '$lib/stores/settingsStore';
@@ -19,6 +23,7 @@
   import { filePathFromUrl, pathName } from '$lib/utils/fileLinks';
   import { openWithDoubleClickAction } from '../filesystem/hooks/useFileActions';
   import { confirmAction } from '$lib/utils/confirmDialog';
+  import { putFocusedSelectionOnStickyNote, showStickyNote, stickyIdFromUrl } from '$lib/stores/vaultStickyLinks';
   import { noteName, parentOf, resolveLink } from '$lib/utils/vaultLinks';
 
   type TreeEntry = { path: string; name: string; isNode: boolean; children: TreeEntry[] };
@@ -263,7 +268,35 @@
     }
   }
 
+  /**
+   * A link followed from a sticky note. Unlike a link in a note, one that doesn't lead
+   * anywhere doesn't make a note: it may be meant for a vault that isn't the open one.
+   */
+  async function openFromSticky(target: string) {
+    $currentView = 'vault';
+    const win = getCurrentWebviewWindow();
+    Promise.all([win.show(), win.unminimize(), win.setFocus()]).catch((e) => console.error('Could not show the Vault:', e));
+    await attempt(async () => {
+      await ensureVaultLoaded();
+      const result = resolveLink(target, '', $vaultNotes.map((note) => note.path));
+      if (result.status === 'ok') await openNote(result.path, null, 'tab');
+      else finder = { mode: 'switch', query: noteName(target) };
+    });
+  }
+
+  onMount(() => {
+    const listening = listen<string>('sticky-notes://open-vault-link', (e) => openFromSticky(e.payload));
+    return () => {
+      listening.then((stop) => stop());
+    };
+  });
+
   function followUrl(url: string) {
+    const stickyId = stickyIdFromUrl(url);
+    if (stickyId) {
+      attempt(() => showStickyNote(stickyId));
+      return;
+    }
     const path = filePathFromUrl(url);
     if (path) {
       attempt(() => openLinkedPath(path));
@@ -303,7 +336,38 @@
 
   function pickFromFinder(path: string, line: number | null) {
     finder = null;
+    const moving = $pictureToMove;
+    if (moving) {
+      pictureToMove.set(null);
+      attempt(() => movePictureTo(moving, path));
+      return;
+    }
     attempt(() => openNote(path, line, 'tab'));
+  }
+
+  // "Move to note…" on a picture: pick the note, and it goes on the end of that one.
+  $effect(() => {
+    if ($pictureToMove) untrack(() => (finder = { mode: 'switch', query: '' }));
+  });
+
+  function closeFinder() {
+    finder = null;
+    pictureToMove.set(null);
+  }
+
+  let notice = $state('');
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function movePictureTo(moving: { note: string; text: string; remove: () => boolean }, target: string) {
+    if (target === moving.note) throw new Error(`The picture is already in ${noteName(target)}.`);
+    // Added first, so it's never in neither note if something goes wrong.
+    await appendToNote(target, moving.text);
+    if (!moving.remove()) {
+      throw new Error(`The picture was added to ${noteName(target)}, but couldn't be taken out of ${noteName(moving.note)}. Delete it there by hand.`);
+    }
+    notice = `Picture moved to ${noteName(target)}`;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ''), 4000);
   }
 
   function closeCurrentTab() {
@@ -351,8 +415,21 @@
     }
   }
 
+  $effect(() =>
+    registerToolCommands('vault', [
+      { id: 'vault:new-note', title: 'New note', group: 'Vault', shortcut: 'Ctrl+N', run: () => newNote() },
+      { id: 'vault:go-to', title: 'Go to a note', group: 'Vault', keywords: 'find open switch', shortcut: 'Ctrl+O', run: () => { finder = { mode: 'switch', query: '' }; } },
+      { id: 'vault:search', title: 'Search notes', group: 'Vault', keywords: 'find text', shortcut: 'Ctrl+Shift+F', run: () => { finder = { mode: 'search', query: '' }; } },
+      { id: 'vault:graph', title: 'Graph view', group: 'Vault', keywords: 'map links', shortcut: 'Ctrl+G', run: () => attempt(() => openNote(GRAPH_TAB, null, 'tab')) },
+      { id: 'vault:split', title: 'Split or unsplit panes', group: 'Vault', keywords: 'side by side', shortcut: 'Ctrl+\\', run: () => attempt($vaultLayout.panes.length > 1 ? unsplitPane : splitPane) },
+      { id: 'vault:close-tab', title: 'Close tab', group: 'Vault', shortcut: 'Ctrl+W', run: () => closeCurrentTab() },
+      { id: 'vault:to-sticky', title: 'Put selection on a sticky note', group: 'Vault', keywords: 'code command block copy', run: () => putFocusedSelectionOnStickyNote() },
+      { id: 'vault:help', title: 'Vault help', group: 'Vault', keywords: 'markdown', run: () => { showHelp = true; } },
+    ]),
+  );
+
   // Waits for the name box to exist before putting the cursor in it.
-  function focusOnMount(input: HTMLInputElement) {
+function focusOnMount(input: HTMLInputElement) {
     tick().then(() => {
       input.focus();
       input.select();
@@ -436,6 +513,7 @@
 
   <main>
     {#if message}<pre class="message" role="alert">{message}</pre>{/if}
+    {#if notice && !message}<div class="notice" role="status">{notice}</div>{/if}
     <div class="panes" bind:this={panesBox}>
       {#each $vaultLayout.panes as pane, i (pane.id)}
         {#if i > 0}
@@ -469,8 +547,9 @@
     <VaultFinder
       mode={finder.mode}
       initialQuery={finder.query}
+      placeholder={$pictureToMove ? 'Move the picture to…' : ''}
       onpick={pickFromFinder}
-      onclose={() => (finder = null)}
+      onclose={closeFinder}
     />
   {/if}
 </div>
@@ -589,6 +668,12 @@
   .empty { padding: 10px 12px; margin: 0; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .notice {
+    padding: 8px 14px;
+    background: rgba(34, 197, 94, 0.12);
+    color: #4ade80;
+    font-size: 12px;
+  }
   .message {
     margin: 0;
     padding: 8px 14px;
@@ -624,5 +709,5 @@
     border-radius: 4px;
     font-size: 13px;
   }
-  .form-buttons .primary { background: var(--border-focus); border-color: var(--border-focus); color: #fff; }
+  .form-buttons .primary { background: var(--border-focus); border-color: var(--border-focus); color: var(--accent-text); }
 </style>

@@ -305,7 +305,7 @@
     background: var(--border-focus);
     border: none;
     border-radius: 4px;
-    color: white;
+    color: var(--accent-text);
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
@@ -372,7 +372,7 @@
     background: var(--border-focus);
     border-radius: 10px;
     font-size: 10px;
-    color: white;
+    color: var(--accent-text);
   }
 
   .tab-content {

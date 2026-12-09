@@ -58,16 +58,17 @@ fn primary_button_down() -> bool {
     false
 }
 
-/// Is `main` what you would see at (x, y) if `note` weren't there? A note let go
-/// over a window that merely covers the main window must not land on the board.
+/// Is `under` what you would see at (x, y) if `note` weren't there? A note let go
+/// over a window that merely covers the main window, or another note, must not land
+/// on it.
 #[cfg(windows)]
-fn main_is_directly_under(note: &WebviewWindow, main: &WebviewWindow, x: i32, y: i32) -> bool {
+fn is_directly_under(note: &WebviewWindow, under: &WebviewWindow, x: i32, y: i32) -> bool {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindow, GetWindowLongW, GetWindowRect, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TRANSPARENT,
     };
 
-    let (Ok(note), Ok(main)) = (note.hwnd(), main.hwnd()) else {
+    let (Ok(note), Ok(main)) = (note.hwnd(), under.hwnd()) else {
         return false;
     };
     let main = HWND(main.0);
@@ -100,7 +101,7 @@ fn main_is_directly_under(note: &WebviewWindow, main: &WebviewWindow, x: i32, y:
 }
 
 #[cfg(not(windows))]
-fn main_is_directly_under(_note: &WebviewWindow, _main: &WebviewWindow, _x: i32, _y: i32) -> bool {
+fn is_directly_under(_note: &WebviewWindow, _under: &WebviewWindow, _x: i32, _y: i32) -> bool {
     true
 }
 
@@ -169,9 +170,50 @@ fn build_window(app: &AppHandle, note: &StickyNote) -> Result<WebviewWindow, Str
     Ok(window)
 }
 
-fn send_to_board(app: &AppHandle, id: &str, position: Option<(f64, f64)>) -> Result<(), String> {
-    with_db(app, |c| sticky_db::set_on_board(c, id, position))?;
+/// The window a floating note shows in: its own, or for a note floating in a stack, the
+/// stack's. A floating stack is one window, named after one of its notes, showing its top.
+fn floating_window(app: &AppHandle, id: &str) -> Option<WebviewWindow> {
     if let Some(window) = app.get_webview_window(&label_for(id)) {
+        return Some(window);
+    }
+    let mates = with_db(app, |c| sticky_db::floating_stack_mates(c, id)).ok()?;
+    mates.iter().find_map(|mate| app.get_webview_window(&label_for(&mate.id)))
+}
+
+/// A window for a floating note, just to the right of another, or near the mouse if
+/// that's off screen.
+fn open_window_beside(app: &AppHandle, note: &StickyNote, beside: &WebviewWindow) -> Result<(), String> {
+    let window = build_window(app, note)?;
+    let scale = beside.scale_factor().unwrap_or(1.0);
+    let spot = match (beside.outer_position(), beside.outer_size()) {
+        (Ok(at), Ok(size)) => Some(PhysicalPosition::new(at.x + size.width as i32 + (16.0 * scale) as i32, at.y)),
+        _ => None,
+    };
+    let position = match spot {
+        Some(spot) if is_on_a_monitor(app, spot.x, spot.y) => spot,
+        _ => resting_position(app, note),
+    };
+    window.set_position(position).map_err(|e| e.to_string())?;
+    window.show().map_err(|e| e.to_string())?;
+    with_db(app, |c| sticky_db::set_window_position(c, &note.id, position.x, position.y))
+}
+
+/// The same window again for another note, where the old one was. For when the note a
+/// floating stack's window is named after leaves the stack.
+fn reopen_window_for(app: &AppHandle, note: &StickyNote, old: &WebviewWindow) -> Result<(), String> {
+    let position = old.outer_position().ok();
+    let window = build_window(app, note)?;
+    if let Some(position) = position {
+        window.set_position(position).map_err(|e| e.to_string())?;
+    }
+    window.show().map_err(|e| e.to_string())
+}
+
+fn send_to_board(app: &AppHandle, id: &str, position: Option<(f64, f64)>) -> Result<(), String> {
+    // Found first: once on the board, it's no longer floating with the rest of its stack.
+    let window = floating_window(app, id);
+    with_db(app, |c| sticky_db::set_on_board(c, id, position))?;
+    if let Some(window) = window {
         window.destroy().map_err(|e| e.to_string())?;
     }
     notify_changed(app);
@@ -230,10 +272,61 @@ fn follow_mouse(app: AppHandle, window: WebviewWindow, id: String, grab_x: f64, 
             }
         }
         if !report_drop_on_main(&app, &window, &id, grab_x, grab_y) {
-            let _ = window.set_focus();
+            match stack_on_note_under(&app, &window, &id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = window.set_focus();
+                }
+                Err(e) => log::error!("sticky note: could not stack {id}: {e}"),
+            }
         }
         notify_changed(&app);
     });
+}
+
+/// If a floating note, or stack, was let go over another floating note, they stack: the
+/// one let go goes on top, in that note's window. Returns whether it was over one.
+fn stack_on_note_under(app: &AppHandle, window: &WebviewWindow, id: &str) -> Result<bool, String> {
+    let Ok(cursor) = app.cursor_position() else { return Ok(false) };
+    let (x, y) = (cursor.x as i32, cursor.y as i32);
+    let target = app.webview_windows().into_iter().find_map(|(label, other)| {
+        let target_id = label.strip_prefix(LABEL_PREFIX)?;
+        if label == window.label() || !other.is_visible().unwrap_or(false) {
+            return None;
+        }
+        let (at, size) = (other.outer_position().ok()?, other.outer_size().ok()?);
+        let over = x >= at.x && y >= at.y && x < at.x + size.width as i32 && y < at.y + size.height as i32;
+        (over && is_directly_under(window, &other, x, y)).then(|| (target_id.to_string(), other))
+    });
+    let Some((target_id, target_window)) = target else { return Ok(false) };
+
+    let target = find_note(app, &target_id)?;
+    let mut moving = with_db(app, |c| sticky_db::floating_stack_mates(c, id))?;
+    moving.push(find_note(app, id)?);
+    moving.sort_by_key(|n| n.z);
+
+    // Onto its stack, or a new one if it's on its own or set aside from one.
+    let (stack, mut pos) = match (&target.stack, target.spread) {
+        (Some(stack), false) => {
+            let mates = with_db(app, |c| sticky_db::floating_stack_mates(c, &target_id))?;
+            (stack.clone(), mates.iter().chain([&target]).map(|n| n.stack_pos).max().unwrap_or(0) + 1)
+        }
+        _ => {
+            let stack = Uuid::new_v4().to_string();
+            with_db(app, |c| sticky_db::join_floating_stack(c, &target_id, &stack, 0))?;
+            (stack, 1)
+        }
+    };
+    for note in &moving {
+        with_db(app, |c| sticky_db::join_floating_stack(c, &note.id, &stack, pos))?;
+        pos += 1;
+    }
+    if let Ok(at) = target_window.outer_position() {
+        with_db(app, |c| sticky_db::set_window_position(c, &target_id, at.x, at.y))?;
+    }
+    window.destroy().map_err(|e| e.to_string())?;
+    let _ = target_window.set_focus();
+    Ok(true)
 }
 
 /// If the note was let go over the main window, tell that window, which knows
@@ -250,7 +343,7 @@ fn report_drop_on_main(app: &AppHandle, note: &WebviewWindow, id: &str, grab_x: 
     };
     let (x, y) = (cursor.x - origin.x as f64, cursor.y - origin.y as f64);
     let inside = x >= 0.0 && y >= 0.0 && x < size.width as f64 && y < size.height as f64;
-    if !inside || !main_is_directly_under(note, &main, cursor.x as i32, cursor.y as i32) {
+    if !inside || !is_directly_under(note, &main, cursor.x as i32, cursor.y as i32) {
         return false;
     }
     let dropped = DroppedOnMain { id: id.to_string(), x: x / scale, y: y / scale, grab_x, grab_y };
@@ -258,9 +351,16 @@ fn report_drop_on_main(app: &AppHandle, note: &WebviewWindow, id: &str, grab_x: 
     true
 }
 
-/// Reopen the windows of notes that were floating when the app last closed.
+/// Reopen the windows of notes that were floating when the app last closed: one for
+/// each note, and one for each stack.
 pub fn restore_windows(app: &AppHandle) -> Result<(), String> {
+    let mut stacks = std::collections::HashSet::new();
     for note in with_db(app, sticky_db::list)?.iter().filter(|n| n.popped_out) {
+        if let Some(stack) = &note.stack {
+            if !stacks.insert(stack.clone()) {
+                continue;
+            }
+        }
         let window = build_window(app, note)?;
         window.set_position(resting_position(app, note)).map_err(|e| e.to_string())?;
         window.show().map_err(|e| e.to_string())?;
@@ -299,10 +399,13 @@ pub fn update_sticky_note(app: AppHandle, id: String, patch: StickyNotePatch) ->
         None => None,
     };
     with_db(&app, |c| sticky_db::update(c, &id, &patch))?;
-    if let Some(window) = app.get_webview_window(&label_for(&id)) {
-        if let Some(on_top) = patch.on_top {
+    if let Some(on_top) = patch.on_top {
+        // A note floating in a stack shows in the stack's window.
+        if let Some(window) = floating_window(&app, &id) {
             window.set_always_on_top(on_top).map_err(|e| e.to_string())?;
         }
+    }
+    if let Some(window) = app.get_webview_window(&label_for(&id)) {
         if let Some((width, height)) = dimensions {
             window.set_size(LogicalSize::new(width, height)).map_err(|e| e.to_string())?;
         }
@@ -314,22 +417,78 @@ pub fn update_sticky_note(app: AppHandle, id: String, patch: StickyNotePatch) ->
 // Window-creating commands must be async: a synchronous one deadlocks WebView2.
 #[tauri::command]
 pub async fn delete_sticky_note(app: AppHandle, id: String) -> Result<(), String> {
+    let mates = with_db(&app, |c| sticky_db::floating_stack_mates(c, &id))?;
     with_db(&app, |c| sticky_db::delete(c, &id))?;
+    if mates.len() == 1 {
+        // One note left isn't a stack any more.
+        with_db(&app, |c| sticky_db::leave_stack(c, &mates[0].id))?;
+    }
     if let Some(window) = app.get_webview_window(&label_for(&id)) {
+        // The rest of a floating stack stays where it was, in a window of its own.
+        if let Some(next) = mates.first() {
+            reopen_window_for(&app, next, &window)?;
+        }
         window.destroy().map_err(|e| e.to_string())?;
     }
     notify_changed(&app);
     Ok(())
 }
 
+/// Takes a note out of a floating stack, as a floating note of its own beside it, still
+/// tied to the stack so it can be stacked again.
+#[tauri::command]
+pub async fn take_out_of_floating_stack(app: AppHandle, id: String) -> Result<(), String> {
+    let mates = with_db(&app, |c| sticky_db::floating_stack_mates(c, &id))?;
+    let stack_window = floating_window(&app, &id);
+    with_db(&app, |c| sticky_db::set_aside(c, &id))?;
+    if let (Some(next), Some(window)) = (mates.first(), stack_window) {
+        if window.label() == label_for(&id) {
+            // Its window goes with it, and the rest of the stack gets one beside it.
+            open_window_beside(&app, next, &window)?;
+        } else {
+            open_window_beside(&app, &find_note(&app, &id)?, &window)?;
+        }
+    }
+    notify_changed(&app);
+    Ok(())
+}
+
+/// Puts a note's stack back together where the note is, on the board or floating, with
+/// it on top. Floating notes coming back to the board, or into its window, lose theirs.
+#[tauri::command]
+pub async fn stack_notes_again(app: AppHandle, id: String) -> Result<(), String> {
+    let keep = floating_window(&app, &id).map(|w| w.label().to_string());
+    let others = with_db(&app, |c| sticky_db::stack_again(c, &id))?;
+    for other in &others {
+        if let Some(window) = app.get_webview_window(&label_for(&other.id)) {
+            if Some(window.label()) != keep.as_deref() {
+                window.destroy().map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    notify_changed(&app);
+    Ok(())
+}
+
+/// Puts a floating note on top of a floating stack, like one made to continue a full note.
+#[tauri::command]
+pub fn add_to_floating_stack(app: AppHandle, id: String, stack: String, stack_pos: i64) -> Result<(), String> {
+    with_db(&app, |c| sticky_db::join_floating_stack(c, &id, &stack, stack_pos))?;
+    notify_changed(&app);
+    Ok(())
+}
+
 /// Take a note off the board. With a grab point the mouse button is being held
-/// down, so the new window follows the mouse until it is let go.
+/// down, so the new window follows the mouse until it is let go. With a spot on
+/// screen, the window goes there if that's on a monitor.
 #[tauri::command]
 pub async fn pop_out_sticky_note(
     app: AppHandle,
     id: String,
     grab_x: Option<f64>,
     grab_y: Option<f64>,
+    at_x: Option<i32>,
+    at_y: Option<i32>,
 ) -> Result<(), String> {
     let note = find_note(&app, &id)?;
     if app.get_webview_window(&label_for(&id)).is_some() {
@@ -346,7 +505,10 @@ pub async fn pop_out_sticky_note(
             follow_mouse(app.clone(), window, id, grab_x, grab_y);
         }
         _ => {
-            let position = resting_position(&app, &note);
+            let position = match (at_x, at_y) {
+                (Some(x), Some(y)) if is_on_a_monitor(&app, x, y) => PhysicalPosition::new(x, y),
+                _ => resting_position(&app, &note),
+            };
             window.set_position(position).map_err(|e| e.to_string())?;
             window.show().map_err(|e| e.to_string())?;
             window.set_focus().map_err(|e| e.to_string())?;
@@ -371,6 +533,21 @@ pub fn start_sticky_note_drag(app: AppHandle, id: String, grab_x: f64, grab_y: f
 #[tauri::command]
 pub async fn return_sticky_note(app: AppHandle, id: String, x: Option<f64>, y: Option<f64>) -> Result<(), String> {
     send_to_board(&app, &id, x.zip(y))
+}
+
+/// Bring one floating note to the front, moving it if it ended up off screen.
+#[tauri::command]
+pub async fn focus_sticky_note(app: AppHandle, id: String) -> Result<(), String> {
+    let note = find_note(&app, &id)?;
+    let window = floating_window(&app, &id).ok_or_else(|| format!("Sticky note {id} has no window"))?;
+    // In a floating stack, it comes to the top so it's the one showing.
+    if window.label() != label_for(&id) {
+        with_db(&app, |c| sticky_db::raise(c, &id))?;
+        notify_changed(&app);
+    }
+    window.set_position(resting_position(&app, &note)).map_err(|e| e.to_string())?;
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())
 }
 
 /// Bring every floating note to the front, moving any that ended up off screen.

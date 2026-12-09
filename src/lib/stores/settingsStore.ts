@@ -79,6 +79,13 @@ interface Settings {
 
   // Vault. Empty means the Vault folder in Documents.
   vaultPath: string;
+  vaultRunPressEnter: boolean;
+  /** Zip the vault once a day, when it has changed. */
+  vaultBackups: boolean;
+  /** How many days of backups to keep. 0 keeps them all. */
+  vaultBackupDays: number;
+  /** Where backups go. Empty means the Vault Backups folder in Documents. */
+  vaultBackupPath: string;
 
   // Sticky Notes
   notesFontFamily: string;
@@ -164,6 +171,10 @@ const defaultSettings: Settings = {
 
   // Vault
   vaultPath: '',
+  vaultRunPressEnter: false,
+  vaultBackups: true,
+  vaultBackupDays: 30,
+  vaultBackupPath: '',
 
   // Sticky Notes
   notesFontFamily: 'Segoe Print',
@@ -204,6 +215,8 @@ if (stored) {
 
 export const settings = writable<Settings>(initial);
 export const isSettingsOpen = writable(false);
+/** A section of Settings that's been asked for, for it to scroll to. */
+export const settingsSection = writable<string | null>(null);
 
 settings.subscribe((val) => {
   if (typeof window !== 'undefined') {

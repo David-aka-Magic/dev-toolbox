@@ -339,7 +339,7 @@
     background: var(--border-focus);
     border: none;
     border-radius: 3px;
-    color: white;
+    color: var(--accent-text);
     font-size: 11px;
     cursor: pointer;
   }

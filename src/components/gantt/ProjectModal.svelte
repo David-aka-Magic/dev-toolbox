@@ -202,7 +202,7 @@
   }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
 
-  .btn-save   { background: var(--border-focus); color: #fff; }
+  .btn-save   { background: var(--border-focus); color: var(--accent-text); }
   .btn-save:hover:not(:disabled) { opacity: 0.85; }
   .btn-cancel { background: var(--hover-bg); color: var(--text-muted); border: 1px solid var(--border); }
   .btn-cancel:hover:not(:disabled) { color: var(--text-main); }

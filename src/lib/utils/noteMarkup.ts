@@ -2,25 +2,37 @@
 import hljs from 'highlight.js/lib/common';
 import powershell from 'highlight.js/lib/languages/powershell';
 import dos from 'highlight.js/lib/languages/dos';
+import { isCommandLanguage } from '$lib/utils/terminalInput';
+import { findLinks } from '$lib/utils/vaultLinks';
 
 hljs.registerLanguage('powershell', powershell);
 hljs.registerLanguage('dos', dos);
 hljs.registerAliases(['batch'], { languageName: 'dos' });
 hljs.registerAliases(['terminal'], { languageName: 'shell' });
 
-/** Code in these languages is something to run, so it gets a send-to-terminal button. */
-const COMMAND_LANGUAGES = new Set([
-  'bash', 'sh', 'zsh', 'shell', 'console', 'terminal',
-  'powershell', 'pwsh', 'ps', 'ps1',
-  'cmd', 'bat', 'batch', 'dos',
-]);
-
 const FENCE = '```';
 
+/** Words, or a [[link]] to a Vault note and the words it shows. */
+export type NoteTextPart = { text: string; target?: string };
+
 export type NoteSegment =
-  | { kind: 'text'; text: string }
+  | { kind: 'text'; parts: NoteTextPart[] }
   /** `html` comes from highlight.js, which escapes the code, so it is safe to insert. */
-  | { kind: 'code'; code: string; html: string; isCommand: boolean };
+  | { kind: 'code'; code: string; language: string; html: string; isCommand: boolean };
+
+function textParts(text: string): NoteTextPart[] {
+  const parts: NoteTextPart[] = [];
+  let position = 0;
+  for (const link of findLinks(text)) {
+    if (!link.target.trim()) continue;
+    if (link.from > position) parts.push({ text: text.slice(position, link.from) });
+    const inner = text.slice(link.from + 2, link.to - 2);
+    parts.push({ text: inner.slice(inner.indexOf('|') + 1), target: link.target.trim() });
+    position = link.to;
+  }
+  if (position < text.length) parts.push({ text: text.slice(position) });
+  return parts;
+}
 
 function codeSegment(inner: string): NoteSegment {
   // A word alone on the opening line names the language. ```like this``` has none.
@@ -30,8 +42,10 @@ function codeSegment(inner: string): NoteSegment {
   return {
     kind: 'code',
     code,
+    language,
     html: hljs.highlight(code, { language: hljs.getLanguage(language) ? language : 'plaintext', ignoreIllegals: true }).value,
-    isCommand: COMMAND_LANGUAGES.has(language),
+    // Something to run, so it gets a send-to-terminal button.
+    isCommand: isCommandLanguage(language),
   };
 }
 
@@ -43,7 +57,7 @@ export function parseNote(text: string): NoteSegment[] {
   const addText = (part: string) => {
     // The line breaks around a fence are part of the fence, not blank lines to show.
     const trimmed = part.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
-    if (trimmed) segments.push({ kind: 'text', text: trimmed });
+    if (trimmed) segments.push({ kind: 'text', parts: textParts(trimmed) });
   };
 
   while (position < text.length) {

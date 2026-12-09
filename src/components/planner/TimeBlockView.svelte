@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import GanttStrip from './GanttStrip.svelte';
   import {
     tasks, timeBlocks,
     loadTimeBlocks, loadTasks,
@@ -512,6 +513,8 @@
 
   <!-- ── Time grid ── -->
   <div class="grid-area">
+
+    <GanttStrip days={[date]} />
 
     <!-- Scrollable body -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1209,7 +1212,7 @@
   .btn-save {
     background: var(--border-focus);
     border: none;
-    color: #fff;
+    color: var(--accent-text);
     padding: 5px 12px;
     border-radius: 4px;
     font-size: 0.82rem;

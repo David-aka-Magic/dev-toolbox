@@ -22,7 +22,7 @@
   import FilePickerModal from './FilePickerModal.svelte';
   import EditorSidebar from './EditorSideBar.svelte';
   import EditorStatusBar from './EditorStatusBar.svelte';
-  import CommandPalette from './CommandPalette.svelte';
+  import { paletteOpen, registerToolCommands } from '$lib/stores/commandStore';
 
   const lowlight = createLowlight(common);
   
@@ -38,8 +38,7 @@
   let editor: Editor;
   let showOpenDialog = false;
   let showSaveDialog = false;
-  let showCommandPalette = false;
-  let showSidebar = true;
+let showSidebar = true;
   let saveStatus: 'saved' | 'saving' | 'unsaved' = 'saved';
   let autoSaveInterval: number;
   let currentLine = 1;
@@ -126,9 +125,27 @@
     }, $settings.editorAutoSaveInterval * 1000);
     
     document.addEventListener('keydown', handleGlobalKeydown, true);
+    removeCommands = registerToolCommands('editor', [
+      { id: 'editor:save', title: 'Save file', group: 'Editor', shortcut: 'Ctrl+S', run: saveFile },
+      { id: 'editor:open', title: 'Open file', group: 'Editor', shortcut: 'Ctrl+O', run: openFile },
+      { id: 'editor:sidebar', title: 'Toggle sidebar', group: 'Editor', shortcut: 'Ctrl+B', run: () => { showSidebar = !showSidebar; } },
+      { id: 'editor:bold', title: 'Bold', group: 'Editor', run: toggleBold },
+      { id: 'editor:italic', title: 'Italic', group: 'Editor', shortcut: 'Ctrl+I', run: toggleItalic },
+      { id: 'editor:h1', title: 'Big heading', group: 'Editor', keywords: 'h1 title', run: () => toggleHeading(1) },
+      { id: 'editor:h2', title: 'Medium heading', group: 'Editor', keywords: 'h2', run: () => toggleHeading(2) },
+      { id: 'editor:h3', title: 'Small heading', group: 'Editor', keywords: 'h3', run: () => toggleHeading(3) },
+      { id: 'editor:bullets', title: 'Bullet list', group: 'Editor', run: toggleBulletList },
+      { id: 'editor:numbers', title: 'Numbered list', group: 'Editor', keywords: 'ordered', run: toggleOrderedList },
+      { id: 'editor:code', title: 'Code block', group: 'Editor', run: toggleCodeBlock },
+      { id: 'editor:undo', title: 'Undo', group: 'Editor', shortcut: 'Ctrl+Z', run: () => { editor?.chain().focus().undo().run(); } },
+      { id: 'editor:redo', title: 'Redo', group: 'Editor', shortcut: 'Ctrl+Y', run: () => { editor?.chain().focus().redo().run(); } },
+    ]);
   });
 
+  let removeCommands = () => {};
+
   onDestroy(() => {
+    removeCommands();
     if (editor) {
       editor.destroy();
     }
@@ -175,13 +192,7 @@
       return;
     }
     
-    if (e.ctrlKey && e.key === 'k') {
-      e.preventDefault();
-      showCommandPalette = !showCommandPalette;
-      return;
-    }
-    
-    if (e.ctrlKey && e.key === 'b') {
+if (e.ctrlKey && e.key === 'b') {
       e.preventDefault();
       showSidebar = !showSidebar;
       return;
@@ -200,23 +211,7 @@
     }
   }
   
-  function handleCommand(event: CustomEvent) {
-    const { action } = event.detail;
-    
-    switch(action) {
-      case 'save':
-        saveFile();
-        break;
-      case 'open':
-        openFile();
-        break;
-      case 'toggleSidebar':
-        showSidebar = !showSidebar;
-        break;
-    }
-  }
-  
-  function selectWord(event: MouseEvent) {
+function selectWord(event: MouseEvent) {
     if (!editor) return;
     const pos = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
     if (!pos) return;
@@ -395,7 +390,7 @@
       <div class="divider"></div>
       
       <div class="toolbar-section">
-        <button onclick={() => showCommandPalette = true} title="Command Palette (Ctrl+K)">
+        <button onclick={() => $paletteOpen = true} title="Command Palette (Ctrl+K)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="8"/>
             <path d="m21 21-4.35-4.35"/>
@@ -432,7 +427,6 @@
   {/if}
 </div>
 
-<CommandPalette bind:open={showCommandPalette} on:command={handleCommand} />
 
 {#if showOpenDialog}
   <FilePickerModal 

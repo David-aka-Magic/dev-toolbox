@@ -1,7 +1,7 @@
 import { writable, get } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { settings } from '$lib/stores/settingsStore';
-import { commandInput, shellKind } from '$lib/utils/terminalInput';
+import { commandInput, isScriptLanguage, languageShell, shellKind, type ShellKind } from '$lib/utils/terminalInput';
 
 export type Terminal = {
   id: string;
@@ -105,17 +105,34 @@ export function noteTerminalOutput(id: string, output: string) {
   if (output.includes(BASH_PROMPT_UP)) writeWaitingInput(id);
 }
 
+const SHELL_PROFILES: Record<ShellKind, string> = { powershell: 'pwsh', cmd: 'cmd', bash: 'git-bash' };
+
 /**
- * Type a command into a new terminal tab, running the same shell as the tab in use, so
- * that it can't land in a program another tab is running. However many lines it has,
- * nothing runs before Enter is pressed.
+ * Type a command into a new terminal tab, so that it can't land in a program another tab
+ * is running. It runs the shell its language asks for, or else the same one as the tab in
+ * use. However many lines it has, nothing runs before Enter is pressed.
  */
-export function sendCommandToTerminal(command: string, pressEnter: boolean) {
-  const profile = get(terminals).find((t) => t.id === get(activeTabId))?.profile ?? 'pwsh';
+export function sendCommandToTerminal(command: string, pressEnter: boolean, language = '') {
+  const current = get(terminals).find((t) => t.id === get(activeTabId))?.profile ?? 'pwsh';
+  const wanted = languageShell(language);
+  const profile = wanted && shellOf(current) !== wanted ? SHELL_PROFILES[wanted] : current;
   createTerminal(profile);
   const data = commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : '');
 
   waitingInput.set(get(activeTabId), data);
+}
+
+/**
+ * Run a note's code block in a new terminal tab. A script's path is a Windows one, so
+ * it goes to PowerShell whatever the current tab is, since WSL couldn't find it.
+ */
+export async function runCodeInTerminal(code: string, pressEnter: boolean, language: string) {
+  if (!isScriptLanguage(language)) {
+    sendCommandToTerminal(code, pressEnter, language);
+    return;
+  }
+  const command = await invoke<string>('prepare_script', { language: language.toLowerCase(), code });
+  sendCommandToTerminal(command, pressEnter, 'powershell');
 }
 
 export function renameTerminal(id: string, newTitle: string) {

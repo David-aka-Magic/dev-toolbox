@@ -5,7 +5,9 @@
 //! two open views never double the work. With no subscribers it just sleeps.
 //!
 //! Sources:
-//! - `sysinfo` for CPU, memory, disks, network and processes.
+//! - Windows' "% Processor Utility" counters for CPU usage: the same numbers Task
+//!   Manager shows (`sysinfo` elsewhere, or if those counters are missing).
+//! - `sysinfo` for the rest of the CPU details, memory, disks, network and processes.
 //! - NVIDIA's NVML (nvml.dll, installed with the NVIDIA driver) for NVIDIA GPUs:
 //!   usage, temperature, VRAM, power, clocks, fan.
 //! - Windows' own "GPU Engine" performance counters (what Task Manager uses) for
@@ -205,6 +207,8 @@ struct Sampler {
     nvml: Option<nvml_wrapper::Nvml>,
     #[cfg(target_os = "windows")]
     win_gpu: Option<win_gpu::WinGpu>,
+    #[cfg(target_os = "windows")]
+    win_cpu: Option<win_cpu::WinCpu>,
     last: Instant,
     last_processes: Instant,
     tick: u32,
@@ -240,6 +244,8 @@ impl Sampler {
             networks: Networks::new_with_refreshed_list(),
             #[cfg(target_os = "windows")]
             win_gpu: win_gpu::WinGpu::new(nvml.is_some()),
+            #[cfg(target_os = "windows")]
+            win_cpu: win_cpu::WinCpu::new(),
             nvml,
             last: Instant::now(),
             last_processes: Instant::now(),
@@ -262,7 +268,13 @@ impl Sampler {
         let per_sec = |bytes: u64| (bytes as f64 / elapsed) as u64;
 
         // CPU
-        self.sys.refresh_cpu_usage();
+        #[cfg(target_os = "windows")]
+        let utilization = self.win_cpu.as_mut().and_then(|c| c.sample());
+        #[cfg(not(target_os = "windows"))]
+        let utilization: Option<(f32, Vec<f32>)> = None;
+        if utilization.is_none() {
+            self.sys.refresh_cpu_usage();
+        }
         if self.tick % 5 == 0 {
             self.sys.refresh_cpu_frequency();
         }
@@ -272,12 +284,18 @@ impl Sampler {
         } else {
             cpus.iter().map(|c| c.frequency()).sum::<u64>() / cpus.len() as u64
         };
+        let (usage, per_core) = utilization.unwrap_or_else(|| {
+            (
+                self.sys.global_cpu_usage(),
+                cpus.iter().map(|c| c.cpu_usage()).collect(),
+            )
+        });
         let cpu = CpuInfo {
             name: self.cpu_name.clone(),
             physical_cores: self.physical_cores,
             logical_cores: cpus.len(),
-            usage: self.sys.global_cpu_usage(),
-            per_core: cpus.iter().map(|c| c.cpu_usage()).collect(),
+            usage,
+            per_core,
             freq_mhz: freq,
         };
 
@@ -526,6 +544,164 @@ fn sampler_loop(app: AppHandle) {
 }
 
 // ---------------------------------------------------------------------------
+// CPU usage through Windows performance counters
+
+/// Reads "% Processor Utility", the counter behind Task Manager's CPU graph. It counts
+/// work done relative to the CPU's base speed, so boosting makes it higher than the
+/// share of time spent busy.
+///
+/// `sysinfo` is not used for this because it treats a failed counter read as 0% idle,
+/// so one bad read draws a 100% spike. Here a failed read keeps the previous value.
+#[cfg(target_os = "windows")]
+mod win_cpu {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Performance::{
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhOpenQueryW, PDH_HCOUNTER,
+        PDH_HQUERY,
+    };
+
+    /// The latest good value of each counter instance.
+    #[derive(Default)]
+    struct Readings {
+        total: Option<f32>,
+        /// By (processor group, thread), so thread 10 sorts after thread 9.
+        threads: BTreeMap<(u32, u32), f32>,
+    }
+
+    impl Readings {
+        /// Instance names are "_Total", "0,_Total" (one group's total) and "0,5" (a thread).
+        /// Instances that failed this round are absent and keep their last value.
+        fn update(&mut self, items: Vec<(String, f64)>) {
+            for (instance, value) in items {
+                let value = value.clamp(0.0, 100.0) as f32;
+                if instance.eq_ignore_ascii_case("_total") {
+                    self.total = Some(value);
+                } else if let Some((group, thread)) = instance.split_once(',') {
+                    if let (Ok(group), Ok(thread)) = (group.parse(), thread.parse()) {
+                        self.threads.insert((group, thread), value);
+                    }
+                }
+            }
+        }
+
+        fn current(&self) -> Option<(f32, Vec<f32>)> {
+            Some((self.total?, self.threads.values().copied().collect()))
+        }
+    }
+
+    pub struct WinCpu {
+        query: PDH_HQUERY,
+        utility: PDH_HCOUNTER,
+        readings: Readings,
+    }
+
+    impl Drop for WinCpu {
+        fn drop(&mut self) {
+            unsafe {
+                PdhCloseQuery(self.query);
+            }
+        }
+    }
+
+    impl WinCpu {
+        pub fn new() -> Option<Self> {
+            unsafe {
+                let mut query = PDH_HQUERY::default();
+                if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
+                    return None;
+                }
+                let mut utility = PDH_HCOUNTER::default();
+                let path = HSTRING::from(r"\Processor Information(*)\% Processor Utility");
+                if PdhAddEnglishCounterW(query, &path, 0, &mut utility) != 0 {
+                    PdhCloseQuery(query);
+                    return None;
+                }
+                // Utilization is a rate: the first sample needs an earlier collection,
+                // long enough before it to give a sensible number.
+                PdhCollectQueryData(query);
+                std::thread::sleep(Duration::from_millis(200));
+                Some(WinCpu {
+                    query,
+                    utility,
+                    readings: Readings::default(),
+                })
+            }
+        }
+
+        /// (overall %, % per thread); `None` until the counter has given a good total.
+        pub fn sample(&mut self) -> Option<(f32, Vec<f32>)> {
+            if unsafe { PdhCollectQueryData(self.query) } == 0 {
+                self.readings
+                    .update(super::win_gpu::read_array(self.utility, false));
+            }
+            self.readings.current()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn items(list: &[(&str, f64)]) -> Vec<(String, f64)> {
+            list.iter().map(|(n, v)| (n.to_string(), *v)).collect()
+        }
+
+        #[test]
+        fn threads_are_in_numeric_order_and_group_totals_are_ignored() {
+            let mut r = Readings::default();
+            r.update(items(&[
+                ("0,0", 1.0),
+                ("0,1", 2.0),
+                ("0,10", 11.0),
+                ("0,2", 3.0),
+                ("0,_total", 50.0),
+                ("_total", 9.0),
+            ]));
+            assert_eq!(r.current(), Some((9.0, vec![1.0, 2.0, 3.0, 11.0])));
+        }
+
+        #[test]
+        fn a_failed_read_keeps_the_last_values() {
+            let mut r = Readings::default();
+            r.update(items(&[("_Total", 9.0), ("0,0", 8.0), ("0,1", 10.0)]));
+            r.update(vec![]);
+            assert_eq!(r.current(), Some((9.0, vec![8.0, 10.0])));
+            r.update(items(&[("0,1", 20.0)]));
+            assert_eq!(r.current(), Some((9.0, vec![8.0, 20.0])));
+        }
+
+        #[test]
+        fn no_total_means_no_reading_yet() {
+            let mut r = Readings::default();
+            r.update(items(&[("0,0", 8.0)]));
+            assert_eq!(r.current(), None);
+        }
+
+        #[test]
+        fn values_stay_within_0_to_100() {
+            let mut r = Readings::default();
+            r.update(items(&[("_total", 140.0), ("0,0", -3.0)]));
+            assert_eq!(r.current(), Some((100.0, vec![0.0])));
+        }
+
+        /// Reads the real counters: `cargo test live_counter -- --ignored --nocapture`
+        #[test]
+        #[ignore]
+        fn live_counter() {
+            let mut cpu = WinCpu::new().expect("counter available");
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_secs(1));
+                let (total, threads) = cpu.sample().expect("a reading");
+                println!("{total:5.1}  {} threads", threads.len());
+                assert!(!threads.is_empty());
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // GPUs through Windows performance counters (any vendor)
 
 #[cfg(target_os = "windows")]
@@ -737,7 +913,8 @@ mod win_gpu {
         rest[..end].parse().ok()
     }
 
-    fn read_array(counter: PDH_HCOUNTER, large: bool) -> Vec<(String, f64)> {
+    /// Each instance's value, leaving out instances whose read failed.
+    pub(super) fn read_array(counter: PDH_HCOUNTER, large: bool) -> Vec<(String, f64)> {
         let format = if large { PDH_FMT_LARGE } else { PDH_FMT_DOUBLE };
         unsafe {
             let mut size: u32 = 0;

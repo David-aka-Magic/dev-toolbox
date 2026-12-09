@@ -341,7 +341,7 @@
 
   .btn-primary {
     background: var(--border-focus);
-    color: white;
+    color: var(--accent-text);
   }
 
   .btn-primary:hover {

@@ -1,4 +1,5 @@
 import { clipboard } from '$lib/stores/clipboardStore';
+import { pinnedItems } from '$lib/stores/pinnedStore';
 
 export interface MenuOption {
   label: string;
@@ -15,9 +16,25 @@ export interface MenuOption {
 export function getMenuOptions(
   menuTargetFile: string | null,
   files: any[],
-  hasGitDot = false
+  hasGitDot = false,
+  currentPath = ''
 ): MenuOption[] {
   const options = baseMenuOptions(menuTargetFile, files);
+  const target = menuTargetFile ? files.find(f => f.name === menuTargetFile) : null;
+  const pinPath = target ? target.path : currentPath;
+  if (pinPath) {
+    const pinned = pinnedItems.isPinned(pinPath);
+    if (target) {
+      // Right after the "Open" group.
+      const at = options.findIndex(o => o.label === 'SEPARATOR');
+      options.splice(at, 0, { label: pinned ? 'Unpin' : 'Pin to Sidebar', action: 'toggle_pin' });
+    } else {
+      options.push(
+        { label: 'SEPARATOR', action: '' },
+        { label: pinned ? 'Unpin This Folder' : 'Pin This Folder', action: 'toggle_pin' }
+      );
+    }
+  }
   if (hasGitDot) {
     const label = menuTargetFile ? 'Mark Changes as Seen' : 'Mark All Changes Here as Seen';
     const action = menuTargetFile ? 'mark_seen' : 'mark_all_seen';

@@ -9,22 +9,25 @@
   import RegexTool from './RegexTool.svelte';
   import DiffTool from './DiffTool.svelte';
   import ColorTool from './ColorTool.svelte';
+  import { DEV_UTILITIES } from '$lib/devutils/tools';
+  import { devUtilsTool } from '$lib/stores/viewStore';
 
   /** Small offline helpers. Everything runs in the app; nothing is sent anywhere. */
-  const TOOLS: { id: string; name: string; hint: string; component: Component }[] = [
-    { id: 'json', name: 'JSON', hint: 'Format, minify and validate', component: JsonTool },
-    { id: 'encode', name: 'Base64 / URL', hint: 'Encode and decode', component: EncodeTool },
-    { id: 'jwt', name: 'JWT', hint: 'Decode and check tokens', component: JwtTool },
-    { id: 'uuid', name: 'UUID', hint: 'Generate and inspect', component: UuidTool },
-    { id: 'hash', name: 'Hash', hint: 'MD5, SHA of text or files', component: HashTool },
-    { id: 'time', name: 'Timestamp', hint: 'Unix time ⇄ dates', component: TimeTool },
-    { id: 'regex', name: 'Regex', hint: 'Test patterns live', component: RegexTool },
-    { id: 'diff', name: 'Text Diff', hint: 'Compare two texts', component: DiffTool },
-    { id: 'color', name: 'Color', hint: 'Convert, contrast, pick', component: ColorTool },
-  ];
+  const COMPONENTS: Record<(typeof DEV_UTILITIES)[number]['id'], Component> = {
+    json: JsonTool,
+    encode: EncodeTool,
+    jwt: JwtTool,
+    uuid: UuidTool,
+    hash: HashTool,
+    time: TimeTool,
+    regex: RegexTool,
+    diff: DiffTool,
+    color: ColorTool,
+  };
+  const TOOLS = DEV_UTILITIES.map((tool) => ({ ...tool, component: COMPONENTS[tool.id] }));
 
-  let current = $state(localStorage.getItem('devutils-tool') ?? 'json');
-  // Every tool stays mounted once opened, so switching back keeps what you typed.
+  const current = $derived($devUtilsTool);
+// Every tool stays mounted once opened, so switching back keeps what you typed.
   let opened = $state<string[]>([]);
 
   $effect(() => {
@@ -36,7 +39,7 @@
 <div class="du">
   <nav class="du-nav" aria-label="Utilities">
     {#each TOOLS as tool (tool.id)}
-      <button class="du-nav-item" class:active={current === tool.id} onclick={() => (current = tool.id)} title={tool.hint}>
+      <button class="du-nav-item" class:active={current === tool.id} onclick={() => ($devUtilsTool = tool.id)} title={tool.hint}>
         <span class="du-nav-name">{tool.name}</span>
         <span class="du-nav-hint">{tool.hint}</span>
       </button>
@@ -180,7 +183,7 @@
   .du :global(.du-btn.primary) {
     background: var(--border-focus);
     border-color: var(--border-focus);
-    color: #fff;
+    color: var(--accent-text);
   }
   .du :global(.du-seg) {
     display: inline-flex;

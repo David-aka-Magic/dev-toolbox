@@ -1,11 +1,18 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { lastNotePath, vaultNodes, vaultNotes } from '$lib/stores/vaultStore';
-  import { graphLabel, graphLinePath, layOutGraph, NODE_HEIGHT, type GraphEdge, type GraphNode } from '$lib/utils/graphLayout';
+  import { lastNotePath, vaultNodes, vaultNotes, vaultRoot } from '$lib/stores/vaultStore';
+  import { buildGraph, edgeEnds, placeNodes, tick, VAULT_ID, type GraphEdge, type GraphNode } from '$lib/utils/graphForce';
+
+  // The graph moves like a physics toy until it comes to rest. Any circle can be dragged,
+  // and stays where it's put. Where everything is gets kept for each vault, so it opens
+  // the way it was left; Reset lays it all out again.
 
   const OPTIONS_KEY = 'vault-graph-options';
-  const MIN_ZOOM = 0.1;
+  const POSITIONS_KEY = 'vault-graph-positions:';
+  const MIN_ZOOM = 0.08;
   const MAX_ZOOM = 2.5;
+  /** Below this the graph has come to rest and stops moving. */
+  const REST = 0.005;
   const PALETTE = ['#60a5fa', '#34d399', '#f59e0b', '#f472b6', '#a78bfa', '#22d3ee', '#f87171', '#a3e635'];
 
   let { onopen }: { onopen: (path: string, toTheSide: boolean) => void } = $props();
@@ -31,11 +38,33 @@
   let panY = $state(0);
   let zoom = $state(1);
   let svg = $state<SVGSVGElement>();
-  let drag: { x: number; y: number; panX: number; panY: number; moved: boolean } | null = null;
+
+  // What's drawn. The nodes' places change every frame, which `frame` stands for, rather
+  // than the lists being copied each time.
+  let graph = $state.raw<{ nodes: GraphNode[]; edges: GraphEdge[] }>({ nodes: [], edges: [] });
+  let frame = $state(0);
+  let byId = new Map<string, GraphNode>();
+  let alpha = 0;
+  let running = 0;
+  /** When the last frame was, so it settles in the same time on any screen, however often it redraws. */
+  let lastFrame = 0;
+  let structure = '';
+
+  type Place = { x: number; y: number; pinned?: boolean };
+  let places: Record<string, Place> = {};
+  let placesFor: string | null = null;
+
+  /** Fit everything in view once it comes to rest, unless it's been moved around by hand meanwhile. */
+  let fitWhenSettled = true;
+  let movedByHand = false;
+  let needsFit = true;
+
+  let pan: { x: number; y: number; panX: number; panY: number; moved: boolean } | null = null;
+  let held: { id: string; x: number; y: number; dx: number; dy: number; moved: boolean } | null = null;
   let wasDragged = false;
 
-  const layout = $derived(
-    layOutGraph($vaultNotes, $vaultNodes, {
+  const built = $derived(
+    buildGraph($vaultNotes, $vaultNodes, {
       unlinked,
       folders,
       around: aroundNote ? $lastNotePath : null,
@@ -46,7 +75,8 @@
   const neighbors = $derived.by(() => {
     if (!hovered) return null;
     const near = new Set([hovered]);
-    for (const edge of layout.edges) {
+    for (const edge of graph.edges) {
+      if (edge.kind === 'vault' && hovered !== VAULT_ID) continue;
       if (edge.from === hovered) near.add(edge.to);
       if (edge.to === hovered) near.add(edge.from);
     }
@@ -56,38 +86,140 @@
   const wanted = $derived(search.trim().toLowerCase());
   const matches = (node: GraphNode) => !wanted || node.name.toLowerCase().includes(wanted);
   const nodeDimmed = (node: GraphNode) => !matches(node) || (neighbors !== null && !neighbors.has(node.id));
-  const edgeDimmed = (edge: GraphEdge) =>
-    wanted !== '' || (hovered !== null && edge.from !== hovered && edge.to !== hovered);
+  const edgeLit = (edge: GraphEdge) =>
+    hovered !== null && (edge.kind !== 'vault' || hovered === VAULT_ID) && (edge.from === hovered || edge.to === hovered);
+  const edgeDimmed = (edge: GraphEdge) => wanted !== '' || (hovered !== null && !edgeLit(edge));
 
   // Each top-level node gets a color, the same one each time.
   const groupColors = $derived.by(() => {
     const names = [...new Set($vaultNodes.map((node) => node.split('/')[0]))].sort((a, b) => a.localeCompare(b));
     return new Map(names.map((name, i) => [name, PALETTE[i % PALETTE.length]]));
   });
-  const colorOf = (node: GraphNode) => groupColors.get(node.group) ?? 'var(--text-muted)';
+  const colorOf = (node: GraphNode) =>
+    node.kind === 'vault' ? 'var(--border-focus)' : (groupColors.get(node.group) ?? 'var(--text-muted)');
 
-  function fit() {
-    if (!boxWidth || !boxHeight) return;
-    const margin = 40;
-    const next = Math.min(
-      (boxWidth - margin * 2) / Math.max(layout.width, 1),
-      (boxHeight - margin * 2) / Math.max(layout.height, 1),
-      1,
-    );
-    zoom = Math.max(MIN_ZOOM, next);
-    panX = (boxWidth - layout.width * zoom) / 2;
-    // A top-down graph reads from the top, so a short one stays up there rather than centered.
-    panY = margin;
+  function readPlaces(root: string): Record<string, Place> {
+    try {
+      return JSON.parse(localStorage.getItem(POSITIONS_KEY + root) ?? '{}');
+    } catch {
+      return {};
+    }
   }
 
-  // Fits once there's room to fit into, and again when what's shown changes shape.
+  function savePlaces() {
+    if (placesFor === null || !graph.nodes.length) return;
+    for (const node of graph.nodes) {
+      places[node.id] = { x: Math.round(node.x * 10) / 10, y: Math.round(node.y * 10) / 10, ...(node.pinned ? { pinned: true } : {}) };
+    }
+    localStorage.setItem(POSITIONS_KEY + placesFor, JSON.stringify(places));
+  }
+
+  /** Takes in a newly built graph, keeping everything that was already shown where it is. */
+  function adopt(next: { nodes: GraphNode[]; edges: GraphEdge[] }, root: string) {
+    if (root !== placesFor) {
+      places = readPlaces(root);
+      placesFor = root;
+      byId = new Map();
+    }
+    const known = new Map<string, Place>();
+    let resized = false;
+    for (const node of next.nodes) {
+      const old = byId.get(node.id);
+      if (old) {
+        known.set(node.id, { x: old.x, y: old.y, pinned: old.pinned });
+        if (Math.abs(old.r - node.r) > 2) resized = true;
+      } else if (places[node.id]) {
+        known.set(node.id, places[node.id]);
+      }
+    }
+    const found = placeNodes(next.nodes, next.edges, known);
+    const key = next.nodes.map((node) => node.id).join('\n') + '\n\n' + next.edges.map((edge) => `${edge.from}>${edge.to}`).join('\n');
+
+    byId = new Map(next.nodes.map((node) => [node.id, node]));
+    graph = next;
+    if (key !== structure) {
+      structure = key;
+      // Opened again just as it was left: it stays still.
+      if (found < next.nodes.length) alpha = Math.max(alpha, found <= 1 ? 1 : 0.4);
+    } else if (resized) {
+      alpha = Math.max(alpha, 0.04);
+    }
+    if (needsFit) fit();
+    run();
+  }
+
+  $effect(() => {
+    const next = built;
+    const root = $vaultRoot;
+    untrack(() => adopt(next, root));
+  });
+
+  function run() {
+    if (running || (alpha < REST && !held)) return;
+    lastFrame = 0;
+    running = requestAnimationFrame(step);
+  }
+
+  function step(now: number) {
+    running = 0;
+    if (held?.moved) alpha = Math.max(alpha, 0.25);
+    tick(graph.nodes, graph.edges, byId, alpha, held?.moved ? held.id : null);
+    // About three seconds from lively to rest.
+    const elapsed = lastFrame ? Math.min(now - lastFrame, 100) : 16.7;
+    lastFrame = now;
+    alpha *= Math.pow(0.975, elapsed / 16.7);
+    frame++;
+    if (alpha >= REST || held?.moved) {
+      running = requestAnimationFrame(step);
+      return;
+    }
+    alpha = 0;
+    savePlaces();
+    if (fitWhenSettled && !movedByHand) fit();
+    fitWhenSettled = false;
+  }
+
+  function fit() {
+    if (!boxWidth || !boxHeight || !graph.nodes.length) {
+      needsFit = true;
+      return;
+    }
+    needsFit = false;
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (const node of graph.nodes) {
+      left = Math.min(left, node.x - node.r);
+      right = Math.max(right, node.x + node.r);
+      top = Math.min(top, node.y - node.r);
+      bottom = Math.max(bottom, node.y + node.r);
+    }
+    const margin = 30;
+    zoom = Math.max(
+      MIN_ZOOM,
+      Math.min((boxWidth - margin * 2) / Math.max(right - left, 1), (boxHeight - margin * 2) / Math.max(bottom - top, 1), 1.2),
+    );
+    panX = boxWidth / 2 - ((left + right) / 2) * zoom;
+    panY = boxHeight / 2 - ((top + bottom) / 2) * zoom;
+  }
+
+  // Fits once there's room to fit into.
+  $effect(() => {
+    if (boxWidth && boxHeight) untrack(() => needsFit && fit());
+  });
+
+  // A different set of things shown is laid out and fitted again.
   const shape = $derived(`${unlinked}|${folders}|${aroundNote}|${depth}|${aroundNote ? $lastNotePath : ''}`);
-  let fittedFor = '';
+  let shapeSeen = '';
   $effect(() => {
     const key = shape;
-    if (!boxWidth || !boxHeight || !layout) return;
-    if (key !== fittedFor) {
-      fittedFor = key;
+    if (key === shapeSeen) return;
+    const first = shapeSeen === '';
+    shapeSeen = key;
+    if (!first) {
+      fitWhenSettled = true;
+      movedByHand = false;
       untrack(fit);
     }
   });
@@ -95,6 +227,27 @@
   $effect(() => {
     localStorage.setItem(OPTIONS_KEY, JSON.stringify({ unlinked, folders, aroundNote, depth }));
   });
+
+  /** Forgets every place, including the ones put by hand, and lets it all settle again. */
+  function resetLayout() {
+    for (const node of graph.nodes) node.pinned = false;
+    places = {};
+    if (placesFor !== null) localStorage.removeItem(POSITIONS_KEY + placesFor);
+    const vault = byId.get(VAULT_ID);
+    if (vault) vault.x = vault.y = 0;
+    placeNodes(graph.nodes, graph.edges, new Map(vault ? [[VAULT_ID, { x: 0, y: 0 }]] : []));
+    alpha = 1;
+    fitWhenSettled = true;
+    movedByHand = false;
+    fit();
+    run();
+  }
+
+  /** Where a point on the screen is in the graph. */
+  function toGraph(clientX: number, clientY: number) {
+    const box = svg!.getBoundingClientRect();
+    return { x: (clientX - box.left - panX) / zoom, y: (clientY - box.top - panY) / zoom };
+  }
 
   function onwheel(e: WheelEvent) {
     e.preventDefault();
@@ -107,12 +260,10 @@
     panX = x - ((x - panX) / zoom) * next;
     panY = y - ((y - panY) / zoom) * next;
     zoom = next;
+    movedByHand = true;
   }
 
-  function onpointerdown(e: PointerEvent) {
-    if (e.button !== 0) return;
-    drag = { x: e.clientX, y: e.clientY, panX, panY, moved: false };
-    wasDragged = false;
+  function listen() {
     // On the window, because a quick drag can leave the graph before the first move arrives,
     // and letting go out there still has to end it.
     window.addEventListener('pointermove', onpointermove);
@@ -120,30 +271,89 @@
     window.addEventListener('pointercancel', endDrag);
   }
 
+  function onpointerdown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    pan = { x: e.clientX, y: e.clientY, panX, panY, moved: false };
+    wasDragged = false;
+    listen();
+  }
+
+  function grab(e: PointerEvent, node: GraphNode) {
+    if (e.button !== 0 || !svg) return;
+    e.stopPropagation();
+    const at = toGraph(e.clientX, e.clientY);
+    held = { id: node.id, x: e.clientX, y: e.clientY, dx: node.x - at.x, dy: node.y - at.y, moved: false };
+    wasDragged = false;
+    listen();
+  }
+
   function onpointermove(e: PointerEvent) {
-    if (!drag) return;
-    const dx = e.clientX - drag.x;
-    const dy = e.clientY - drag.y;
-    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
-    drag.moved = true;
-    panX = drag.panX + dx;
-    panY = drag.panY + dy;
+    if (held) {
+      if (!held.moved && Math.hypot(e.clientX - held.x, e.clientY - held.y) < 4) return;
+      held.moved = true;
+      const node = byId.get(held.id);
+      if (!node) return;
+      const at = toGraph(e.clientX, e.clientY);
+      node.x = at.x + held.dx;
+      node.y = at.y + held.dy;
+      frame++;
+      run();
+      return;
+    }
+    if (!pan) return;
+    const dx = e.clientX - pan.x;
+    const dy = e.clientY - pan.y;
+    if (!pan.moved && Math.hypot(dx, dy) < 4) return;
+    pan.moved = true;
+    movedByHand = true;
+    panX = pan.panX + dx;
+    panY = pan.panY + dy;
   }
 
   function endDrag() {
-    wasDragged = drag?.moved ?? false;
-    drag = null;
+    if (held?.moved) {
+      // Stays where it was put.
+      const node = byId.get(held.id);
+      if (node) node.pinned = true;
+      wasDragged = true;
+      alpha = Math.max(alpha, 0.1);
+      run();
+    } else {
+      wasDragged = pan?.moved ?? false;
+    }
+    held = null;
+    pan = null;
     window.removeEventListener('pointermove', onpointermove);
     window.removeEventListener('pointerup', endDrag);
     window.removeEventListener('pointercancel', endDrag);
   }
 
-  onDestroy(endDrag);
+  onDestroy(() => {
+    endDrag();
+    if (running) cancelAnimationFrame(running);
+    savePlaces();
+  });
 
   function clickNode(e: MouseEvent, node: GraphNode) {
     // Letting go of a drag over a note isn't a click on it.
     if (node.kind === 'note' && !wasDragged) onopen(node.id, e.ctrlKey || e.metaKey);
   }
+
+  function sizeText(chars: number): string {
+    if (chars < 1024) return `${chars} B`;
+    if (chars < 1024 * 1024) return `${(chars / 1024).toFixed(1)} KB`;
+    return `${(chars / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  const describe = (node: GraphNode) =>
+    node.kind === 'vault'
+      ? `The whole vault, ${sizeText(node.size)}`
+      : `${node.id}, ${sizeText(node.size)}${node.pinned ? ' (put here by hand)' : ''}`;
+
+  // Read with `frame`, so they're worked out again as things move.
+  const at = (node: GraphNode, _frame: number) => `translate(${node.x} ${node.y})`;
+  const ends = (edge: GraphEdge, _frame: number) =>
+    edgeEnds(byId.get(edge.from)!, byId.get(edge.to)!, edge.kind === 'link' ? 3 : 1);
 </script>
 
 <div class="graph">
@@ -161,13 +371,15 @@
       </label>
     {/if}
     <label title="Show notes that don't link to anything"><input type="checkbox" bind:checked={unlinked} /> Unlinked notes</label>
-    <label title="Show nodes above what's in them"><input type="checkbox" bind:checked={folders} /> Nodes</label>
+    <label title="Show nodes, each tied to what's in it"><input type="checkbox" bind:checked={folders} /> Nodes</label>
     <button onclick={fit} title="Fit everything in view">Fit</button>
+    <button onclick={resetLayout} title="Forget where everything was put, including by hand, and lay it out again">Reset layout</button>
+    <span class="hint">Bigger circles are bigger files. Drag a circle to move it.</span>
   </div>
 
   <div class="stage" bind:clientWidth={boxWidth} bind:clientHeight={boxHeight}>
-    {#if !layout.nodes.length}
-      <p class="empty">Nothing to show yet. Link notes with [[ and they'll appear here.</p>
+    {#if !graph.nodes.length}
+      <p class="empty">Nothing to show yet. Write a note and it will appear here.</p>
     {/if}
     <svg
       bind:this={svg}
@@ -182,42 +394,46 @@
         </marker>
       </defs>
       <g transform="translate({panX} {panY}) scale({zoom})">
-        {#if layout.unlinkedTop !== null}
-          <text class="section-label" x="0" y={layout.unlinkedTop + 12}>Not linked to anything</text>
-        {/if}
-        {#each layout.edges as edge (`${edge.from}\n${edge.to}`)}
-          <path
-            class="line"
-            class:folder={edge.kind === 'folder'}
-            class:upward={edge.upward}
+        {#each graph.edges as edge (`${edge.from}\n${edge.to}`)}
+          {@const line = ends(edge, frame)}
+          <line
+            class="line {edge.kind}"
             class:dimmed={edgeDimmed(edge)}
-            class:lit={hovered !== null && (edge.from === hovered || edge.to === hovered)}
-            d={graphLinePath(edge.points)}
+            class:lit={edgeLit(edge)}
+            x1={line.x1}
+            y1={line.y1}
+            x2={line.x2}
+            y2={line.y2}
             marker-end={edge.kind === 'link' ? 'url(#graph-arrow)' : undefined}
             marker-start={edge.both ? 'url(#graph-arrow)' : undefined}
           />
         {/each}
-        {#each layout.nodes as node (node.id)}
+        {#each graph.nodes as node (node.id)}
           <g
-            class="node"
-            class:folder={node.kind === 'folder'}
+            class="node {node.kind}"
             class:current={node.id === $lastNotePath}
             class:dimmed={nodeDimmed(node)}
             class:found={wanted !== '' && matches(node)}
+            class:pinned={node.pinned}
             data-path={node.id}
-            transform="translate({node.x} {node.y})"
+            transform={at(node, frame)}
             role="button"
             tabindex="0"
             aria-label={node.name}
             style:--node-color={colorOf(node)}
+            onpointerdown={(e) => grab(e, node)}
             onclick={(e) => clickNode(e, node)}
             onkeydown={(e) => { if (e.key === 'Enter' && node.kind === 'note') onopen(node.id, false); }}
             onpointerenter={() => (hovered = node.id)}
             onpointerleave={() => (hovered = null)}
           >
-            <title>{node.id}</title>
-            <rect x={-node.width / 2} y={-NODE_HEIGHT / 2} width={node.width} height={NODE_HEIGHT} rx={node.kind === 'folder' ? 4 : 15} />
-            <text text-anchor="middle" dominant-baseline="central">{graphLabel(node.name)}</text>
+            <title>{describe(node)}</title>
+            <circle r={node.r} />
+            <text text-anchor="middle" dominant-baseline="central" font-size={node.fontSize}>
+              {#each node.lines as text, i}
+                <tspan x="0" y={(i - (node.lines.length - 1) / 2) * node.fontSize * 1.15}>{text}</tspan>
+              {/each}
+            </text>
           </g>
         {/each}
       </g>
@@ -254,28 +470,31 @@
   .search:focus { border-color: var(--border-focus); }
   .tools button { cursor: pointer; }
   .tools button:hover { border-color: var(--border-focus); }
+  .hint { margin-left: auto; font-size: 11px; opacity: 0.8; }
   .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
   .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; padding: 20px; text-align: center; color: var(--text-muted); font-size: 14px; pointer-events: none; }
   svg { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; }
   svg:active { cursor: grabbing; }
   .arrow-head { fill: var(--text-muted); }
-  .section-label { fill: var(--text-muted); font-size: 12px; }
-  .line { fill: none; stroke: color-mix(in srgb, var(--text-muted) 55%, transparent); stroke-width: 1.3; transition: opacity 0.12s; }
-  .line.folder { stroke-dasharray: 2 4; }
-  .line.upward { stroke-dasharray: 6 4; }
+  .line { stroke: color-mix(in srgb, var(--text-muted) 55%, transparent); stroke-width: 1.3; transition: opacity 0.12s; }
+
+  /* The Vault, node and note tree. There are a lot of these lines, so they stay faint until pointed at. */
+  .line.vault, .line.folder { stroke: color-mix(in srgb, var(--border-focus) 22%, transparent); stroke-width: 1; }
   .line.lit { stroke: var(--border-focus); stroke-width: 2; }
-  .line.dimmed { opacity: 0.15; }
+  .line.dimmed { opacity: 0.12; }
   .node { cursor: pointer; transition: opacity 0.12s; outline: none; }
-  .node.folder { cursor: default; }
-  .node rect {
+  .node.folder, .node.vault { cursor: grab; }
+  .node circle {
     fill: color-mix(in srgb, var(--node-color) 16%, var(--bg-panel));
     stroke: var(--node-color);
-    stroke-width: 1.2;
+    stroke-width: 1.4;
   }
-  .node text { fill: var(--text-main); font-size: 12px; pointer-events: none; }
-  .node.folder text { font-weight: 600; }
-  .node:hover rect, .node:focus-visible rect { stroke-width: 2; }
-  .node.current rect { stroke: var(--border-focus); stroke-width: 2.5; }
-  .node.found rect { stroke: #f59e0b; stroke-width: 2.5; }
+  .node.folder circle { stroke-dasharray: 5 3; stroke-width: 1.8; }
+  .node.vault circle { fill: color-mix(in srgb, var(--node-color) 30%, var(--bg-panel)); stroke-width: 3; }
+  .node text { fill: var(--text-main); pointer-events: none; }
+  .node.folder text, .node.vault text { font-weight: 600; }
+  .node:hover circle, .node:focus-visible circle { stroke-width: 2.5; }
+  .node.current circle { stroke: var(--border-focus); stroke-width: 3; }
+  .node.found circle { stroke: #f59e0b; stroke-width: 3; }
   .node.dimmed { opacity: 0.2; }
 </style>

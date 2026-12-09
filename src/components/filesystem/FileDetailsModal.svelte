@@ -412,7 +412,7 @@
     border: none;
     font-size: 13px;
     background: var(--border-focus);
-    color: white;
+    color: var(--accent-text);
   }
 
   .btn-close:hover {

@@ -3,6 +3,7 @@
   import { fileDragDrop } from './hooks/useFileDragDrop';
   import { tick, onDestroy } from "svelte";
   import ViewModeSelector from './ViewModeSelector.svelte';
+  import PinnedButton from './PinnedButton.svelte';
   import { searchQuery, deepSearch, searchFocusRequest, setQuery, startDeepSearch, clearSearch } from '$lib/stores/fileSearchStore';
 
   /**
@@ -251,6 +252,8 @@
         </div>
       {/if}
     </div>
+
+    <PinnedButton />
 
     <ViewModeSelector />
 

@@ -13,6 +13,8 @@ const MAX_NAME_LENGTH: usize = 200;
 /// Pictures added to notes go here. It's left out of the node tree.
 const ATTACHMENTS_FOLDER: &str = "attachments";
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+/// The vault's own named text colors. Starting with a dot keeps it out of the notes.
+const COLORS_FILE: &str = ".vault-colors.json";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +32,8 @@ pub struct VaultContents {
     notes: Vec<VaultNote>,
     /// Pictures anywhere in the vault, for ![[picture.png]] to find.
     images: Vec<String>,
+    /// What's in the colors file, if there is one.
+    colors: Option<String>,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -90,7 +94,7 @@ fn is_image(name: &str) -> bool {
 }
 
 /// Saves a picture under its name, or a numbered version of it if that's taken.
-fn save_attachment(root: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn save_attachment(root: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
     check_name(name)?;
     if !is_image(name) {
         return Err(format!("{name} isn't a picture."));
@@ -136,8 +140,9 @@ fn walk(root: &Path, relative: &str, contents: &mut VaultContents) -> Result<(),
 
 fn load(root: &str) -> Result<VaultContents, String> {
     fs::create_dir_all(root).map_err(|e| format!("Couldn't open the vault at {root}: {e}"))?;
-    let mut contents = VaultContents { root: root.to_string(), nodes: vec![], notes: vec![], images: vec![] };
+    let mut contents = VaultContents { root: root.to_string(), nodes: vec![], notes: vec![], images: vec![], colors: None };
     walk(Path::new(root), "", &mut contents)?;
+    contents.colors = fs::read_to_string(Path::new(root).join(COLORS_FILE)).ok();
     Ok(contents)
 }
 
@@ -301,6 +306,16 @@ mod tests {
         let mut images = contents.images.clone();
         images.sort();
         assert_eq!(images, ["attachments/a 1.png", "attachments/a.png"]);
+    }
+
+    #[test]
+    fn the_colors_file_loads_but_isnt_a_note() {
+        let vault = TempVault::new();
+        assert_eq!(load(&vault.0).unwrap().colors, None);
+        write_note(&vault.0, COLORS_FILE, "{}").unwrap();
+        let contents = load(&vault.0).unwrap();
+        assert_eq!(contents.colors.as_deref(), Some("{}"));
+        assert!(contents.notes.is_empty());
     }
 
     #[test]

@@ -8,6 +8,8 @@
     type GanttTask, type GanttMilestone, type GanttDependency, type GanttTaskInput,
   } from '$lib/stores/ganttStore';
   import { settings } from '$lib/stores/settingsStore';
+  import { tick } from 'svelte';
+  import { ganttFocus } from '$lib/stores/ganttCalendarStore';
   import GanttTaskBar from './GanttTaskBar.svelte';
   import ProjectModal from './ProjectModal.svelte';
   import TaskModal    from './TaskModal.svelte';
@@ -822,6 +824,20 @@
 
   // ─── Toolbar actions ─────────────────────────────────────────────────────────
 
+  // Something outside the chart, like the calendar, asked to see an item.
+  $effect(() => {
+    const focus = $ganttFocus;
+    if (!focus || !timelineEl) return;
+    $ganttFocus = null;
+    // The chart may have only just come on screen, and has no width to scroll in until it's drawn.
+    tick().then(() => {
+      if (!timelineEl) return;
+      timelineEl.scrollLeft = Math.max(0, dateToX(parseDate(focus.date)) - timelineEl.clientWidth / 3);
+      const selector = focus.taskId ? `[data-task-id="${focus.taskId}"]` : `[data-milestone-id="${focus.milestoneId}"]`;
+      leftEl?.querySelector(selector)?.scrollIntoView({ block: 'nearest' });
+    });
+  });
+
   function scrollToToday() {
     if (!timelineEl) return;
     timelineEl.scrollLeft = Math.max(0, todayX - timelineEl.clientWidth / 2);
@@ -1448,7 +1464,7 @@
 
           {:else}
             <!-- Milestone row -->
-            <div class="task-row milestone-row" style:height="{ROW_H}px">
+            <div class="task-row milestone-row" style:height="{ROW_H}px" data-milestone-id={row.milestone.id}>
               <svg width="11" height="11" viewBox="0 0 24 24" fill={row.milestone.color} stroke="none">
                 <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
               </svg>
@@ -1987,7 +2003,7 @@
   }
   .zoom-btn { border-radius: 0; border: none; padding: 4px 12px; }
   .zoom-btn:not(:last-child) { border-right: 1px solid var(--border); }
-  .zoom-btn.active { background: var(--border-focus); color: #fff; }
+  .zoom-btn.active { background: var(--border-focus); color: var(--accent-text); }
   .zoom-btn.active:hover { background: var(--border-focus); }
 
   .action-btn { border: 1px solid var(--border); }
@@ -2400,7 +2416,7 @@
     background: var(--border-focus);
     border: none;
     border-radius: 5px;
-    color: #fff;
+    color: var(--accent-text);
     cursor: pointer;
     font-family: inherit;
     font-size: 0.82rem;
@@ -2606,7 +2622,7 @@
     background: var(--border-focus);
     border: none;
     border-radius: 6px;
-    color: #fff;
+    color: var(--accent-text);
     cursor: pointer;
     font-family: inherit;
     font-size: 0.84rem;

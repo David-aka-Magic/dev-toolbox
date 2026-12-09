@@ -8,9 +8,12 @@
   let {
     mode,
     initialQuery = '',
+    placeholder = '',
     onpick,
     onclose,
   }: {
+    /** What the box says while it's empty, if not the usual. */
+    placeholder?: string;
     /** 'switch' jumps to a note by name. 'search' looks through what's in the notes. */
     mode: 'switch' | 'search';
     initialQuery?: string;
@@ -74,7 +77,7 @@
       bind:value={query}
       {onkeydown}
       spellcheck="false"
-      placeholder={mode === 'switch' ? 'Go to a note' : 'Search all notes'}
+      placeholder={placeholder || (mode === 'switch' ? 'Go to a note' : 'Search all notes')}
     />
     <div class="results" bind:this={list}>
       {#each results as result, i (`${result.path}:${result.line}:${i}`)}

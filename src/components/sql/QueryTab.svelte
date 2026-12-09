@@ -131,7 +131,7 @@
   }
   button:hover:not(:disabled) { border-color: var(--border-focus); }
   button:disabled { opacity: 0.5; cursor: default; }
-  .primary { background: var(--border-focus); border-color: var(--border-focus); color: #fff; }
+  .primary { background: var(--border-focus); border-color: var(--border-focus); color: var(--accent-text); }
 
   .sql-editor {
     position: relative;

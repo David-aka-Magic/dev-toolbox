@@ -12,10 +12,11 @@
   import FileIcon from '../ui/FileIcon.svelte';
   import {
     GRAPH_TAB, activateTab, activeTab, closeTab, focusPane, moveEntry, moveTab, openNote, splitPane, stepHistory,
-    tabPath, unsplitPane, vaultLayout, type VaultPane, type VaultTab,
+    tabPath, unsplitPane, vaultColors, vaultLayout, type VaultPane, type VaultTab,
   } from '$lib/stores/vaultStore';
   import { pathName } from '$lib/utils/fileLinks';
-  import { TEXT_COLORS, isHexColor } from '$lib/utils/vaultLinks';
+  import { BUILT_IN_COLORS, isHexColor } from '$lib/utils/vaultLinks';
+  import { isSettingsOpen } from '$lib/stores/settingsStore';
   import { noteName, parentOf } from '$lib/utils/vaultLinks';
 
   let {
@@ -57,6 +58,15 @@
   let hexDraft = $state('');
   const hexValue = $derived(hexDraft.trim().startsWith('#') ? hexDraft.trim() : `#${hexDraft.trim()}`);
   const hexGood = $derived(isHexColor(hexValue));
+
+  const customColors = $derived(Object.fromEntries($vaultColors.map((color) => [color.name, color.value])));
+  const builtInColors = $derived(Object.entries(BUILT_IN_COLORS).map(([name, value]) => [name, customColors[name] ?? value]));
+  const ownColors = $derived($vaultColors.filter((color) => !(color.name in BUILT_IN_COLORS)));
+
+  function editColors() {
+    colorOpen = false;
+    $isSettingsOpen = true;
+  }
 
   function pickColor(color: string | null) {
     colorOpen = false;
@@ -222,16 +232,24 @@
         {#if colorOpen}
           <div class="colors" role="dialog" aria-label="Text color">
             <div class="swatches">
-              {#each Object.entries(TEXT_COLORS) as [name, value]}
+              {#each builtInColors as [name, value] (name)}
                 <button class="swatch" style:background={value} title={name} aria-label={name} onmousedown={(e) => e.preventDefault()} onclick={() => pickColor(name)}></button>
               {/each}
             </div>
+            {#if ownColors.length}
+              <div class="swatches own">
+                {#each ownColors as color (color.name)}
+                  <button class="swatch" style:background={color.value} title={color.name} aria-label={color.name} onmousedown={(e) => e.preventDefault()} onclick={() => pickColor(color.name)}></button>
+                {/each}
+              </div>
+            {/if}
             <form class="hex" onsubmit={(e) => { e.preventDefault(); if (hexGood) pickColor(hexValue); }}>
               <span class="hex-preview" style:background={hexGood ? hexValue : 'transparent'}></span>
               <input bind:value={hexDraft} placeholder="#ff8800" aria-label="Hex code" spellcheck="false" class:bad={hexDraft.trim() !== '' && !hexGood} />
               <button type="submit" class="link-button" disabled={!hexGood}>Use</button>
             </form>
             <button class="no-color" onmousedown={(e) => e.preventDefault()} onclick={() => pickColor(null)}>Remove color</button>
+            <button class="no-color" onmousedown={(e) => e.preventDefault()} onclick={editColors}>Edit this vault's colors</button>
           </div>
         {/if}
       </div>
@@ -260,6 +278,7 @@
       openLink={(target, toTheSide) => { focusPane(pane.id); onlink(target, notePath ?? '', toTheSide); }}
       openUrl={(url) => onurl(url)}
       openTag={(tag) => ontag(tag)}
+      {onerror}
       onstatus={(status, error) => {
         saveStatus = status;
         if (error) onerror(`Couldn't save: ${error}`);
@@ -385,6 +404,7 @@
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
   }
   .swatches { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .swatches.own { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
   .swatch { aspect-ratio: 1; padding: 0; border: 1px solid transparent; border-radius: 50%; }
   .swatch:hover { border-color: var(--text-main); }
   .hex { display: flex; align-items: center; gap: 6px; margin-top: 8px; }

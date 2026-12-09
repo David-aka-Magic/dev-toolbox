@@ -275,7 +275,7 @@
   }
   button:hover:not(:disabled) { border-color: var(--border-focus); }
   button:disabled { opacity: 0.5; cursor: default; }
-  .primary { background: var(--border-focus); border-color: var(--border-focus); color: #fff; }
+  .primary { background: var(--border-focus); border-color: var(--border-focus); color: var(--accent-text); }
   .empty { color: var(--text-muted); font-size: 13px; padding: 20px; margin: 0; user-select: none; }
   .empty.small { padding: 10px 12px; font-size: 12px; }
   .error {

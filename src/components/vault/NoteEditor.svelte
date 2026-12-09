@@ -10,18 +10,23 @@
   import { EditorView, keymap, placeholder } from '@codemirror/view';
   import { tags } from '@lezer/highlight';
   import { colorChange } from './colorText';
-  import { livePreview, linksChanged, syncFocus, type FileLinkInfo, type LivePreviewOptions } from './livePreview';
+  import { fencedBlockAt, livePreview, linksChanged, syncFocus, type FileLinkInfo, type LivePreviewOptions } from './livePreview';
   import { settings } from '$lib/stores/settingsStore';
-  import { theme as appTheme } from '$lib/stores/theme';
+  import { isLightTheme } from '$lib/stores/theme';
+  import { stickyNotes } from '$lib/stores/stickyNoteStore';
+  import {
+    putOnStickyNote, runVaultCode, setFocusedEditorAction, showStickyNote, stickyExists, stickyHolding, stickyTitle, stickyUrl, stickyWords,
+  } from '$lib/stores/vaultStickyLinks';
   import { fileIcon } from '$lib/utils/fileIcons';
   import { fileLinkMarkdown, filePathFromUrl, pathName } from '$lib/utils/fileLinks';
   import {
-    addEditorFlush, noteText, openNoteVersion, pendingLine, saveAttachment, saveNote, vaultImages, vaultNotes, vaultRoot,
+    addEditorFlush, noteText, openNoteVersion, pendingLine, pictureToMove, saveAttachment, saveNote, vaultColors, vaultImages, vaultNotes,
+    vaultRoot,
   } from '$lib/stores/vaultStore';
   import {
-    TEXT_COLORS, collectTags, isHexColor, linkTargetFor, noteName, parentOf, resolveImage, resolveLink, textColorValue,
+    collectTags, textColors, isHexColor, linkTargetFor, noteName, parentOf, resolveImage, resolveLink, textColorValue,
   } from '$lib/utils/vaultLinks';
-  import { get } from 'svelte/store';
+  import { derived, get } from 'svelte/store';
 
   const SAVE_DELAY_MS = 600;
 
@@ -33,6 +38,7 @@
     openUrl,
     openTag,
     onstatus,
+    onerror,
   }: {
     /** The note to show, or null if this pane is showing something else. */
     path: string | null;
@@ -43,6 +49,7 @@
     openUrl: (url: string) => void;
     openTag: (tag: string) => void;
     onstatus: (status: 'saved' | 'saving' | 'unsaved' | 'failed', error?: string) => void;
+    onerror: (message: string) => void;
   } = $props();
 
   let host: HTMLDivElement;
@@ -95,7 +102,7 @@
     }
     const kind = pathKinds.get(path) ?? null;
     const icon = kind
-      ? fileIcon({ name: pathName(path), isDir: kind === 'dir' }, get(settings).fileIconTheme, get(appTheme) === 'light')
+      ? fileIcon({ name: pathName(path), isDir: kind === 'dir' }, get(settings).fileIconTheme, get(isLightTheme))
       : null;
     return { kind, icon };
   }
@@ -141,9 +148,14 @@
     const outside = filePathFromUrl(clean);
     if (outside) return convertFileSrc(outside);
     // Otherwise it's relative to the note, the way Markdown means it.
-    let decoded = clean;
+    return inVault(besideNote(clean));
+  }
+
+  /** Where an address written relative to this note is, inside the vault. */
+  function besideNote(address: string): string {
+    let decoded = address;
     try {
-      decoded = decodeURIComponent(clean);
+      decoded = decodeURIComponent(address);
     } catch {
       // A stray % in what was typed: use it as written.
     }
@@ -152,7 +164,49 @@
       if (part === '..') parts.pop();
       else if (part && part !== '.') parts.push(part);
     }
-    return inVault(parts.join('/'));
+    return parts.join('/');
+  }
+
+  /**
+   * A picture's text as it can go in any note. ![[...]] finds the picture from anywhere, but
+   * ![](...) is relative to the note it's in, so that becomes ![[...]] when it moves.
+   */
+  function portablePicture(source: string): string {
+    const match = source.match(/^!\[([^\]]*)\]\((.*)\)$/s);
+    if (!match) return source;
+    const address = match[2].trim().replace(/^<(.*)>$/, '$1');
+    if (/^(https?:|data:image\/)/i.test(address) || filePathFromUrl(address)) return source;
+    const width = match[1].match(/\|\s*(\d+)\s*$/)?.[1];
+    return `![[${besideNote(address)}${width ? `|${width}` : ''}]]`;
+  }
+
+  /** Takes a picture out of the note, and its line too if nothing else is on it. */
+  function removePicture(note: string, from: number, source: string): boolean {
+    if (!view || shown !== note) return false;
+    const doc = view.state.doc;
+    let at = doc.sliceString(from, from + source.length) === source ? from : -1;
+    if (at < 0) {
+      // Typed around since: the copy nearest where it was.
+      const text = doc.toString();
+      const before = text.lastIndexOf(source, from);
+      const after = text.indexOf(source, from);
+      at = before < 0 ? after : after < 0 ? before : from - before <= after - from ? before : after;
+    }
+    if (at < 0) return false;
+    const line = doc.lineAt(at);
+    const alone = (line.text.slice(0, at - line.from) + line.text.slice(at - line.from + source.length)).trim() === '';
+    let range = { from: at, to: at + source.length };
+    if (alone) {
+      range = line.to < doc.length ? { from: line.from, to: line.to + 1 } : { from: Math.max(0, line.from - 1), to: line.to };
+    }
+    view.dispatch({ changes: range, userEvent: 'delete' });
+    return true;
+  }
+
+  function movePicture(from: number, source: string) {
+    const note = shown;
+    if (!note) return;
+    pictureToMove.set({ note, text: portablePicture(source), remove: () => removePicture(note, from, source) });
   }
 
   const imagesIn = (data: DataTransfer | null) => [...(data?.files ?? [])].filter((file) => file.type.startsWith('image/'));
@@ -223,7 +277,45 @@
     openUrl: (url) => openUrl(url),
     openTag: (tag) => openTag(tag),
     imageSrc,
+    stickyExists,
+    stickyHolding,
+    putOnSticky: (code, language) => sendToSticky(code, language),
+    showSticky: (id) => {
+      showStickyNote(id).catch((e) => onerror(String(e)));
+    },
+    run: (code, language) => {
+      runVaultCode(code, language).catch((e) => onerror(`The code couldn't be run: ${e}`));
+    },
+    runsRightAway: () => get(settings).vaultRunPressEnter,
+    movePicture,
   };
+
+  function sendToSticky(content: string, language: string | null) {
+    if (!shown) return;
+    putOnStickyNote(content, language, shown).catch((e) => onerror(`The sticky note wasn't made: ${e}`));
+  }
+
+  /** The selected text, or the code block the cursor is in. */
+  function putSelectionOnSticky() {
+    if (!view) return;
+    const { from, to, empty } = view.state.selection.main;
+    const block = fencedBlockAt(view.state, from);
+    if (empty) {
+      if (block?.code) sendToSticky(block.code, block.language);
+      else onerror('Select some text or put the cursor in a code block first.');
+      return;
+    }
+    const selected = view.state.sliceDoc(from, to);
+    // Inside a code block it's still code, so it keeps its language and its run button.
+    if (block && fencedBlockAt(view.state, to)) sendToSticky(selected.replace(/\s+$/, ''), block.language);
+    else sendToSticky(selected, null);
+  }
+
+  $effect(() => {
+    if (!focused) return;
+    setFocusedEditorAction(putSelectionOnSticky);
+    return () => setFocusedEditorAction(null);
+  });
 
   /** Suggests notes after [[ and finishes the link with what will lead to the one picked. */
   function linkSuggestions(context: CompletionContext) {
@@ -249,6 +341,25 @@
           });
         },
       }));
+    // Sticky notes come after the notes, and turn the [[ into a link of their own kind.
+    for (const sticky of get(stickyNotes)) {
+      const title = stickyTitle(sticky.text);
+      if (!title) continue;
+      options.push({
+        label: title,
+        detail: 'Sticky note',
+        boost: -1,
+        apply: (target, _completion, from, to) => {
+          const closed = target.state.sliceDoc(to, to + 2) === ']]';
+          const insert = `[${title}](${stickyUrl(sticky.id)})`;
+          target.dispatch({
+            changes: { from: from - 2, to: closed ? to + 2 : to, insert },
+            selection: { anchor: from - 2 + insert.length },
+            userEvent: 'input.complete',
+          });
+        },
+      });
+    }
     return { from: typed.from + 2, options, validFor: /^[^\[\]\n|#]*$/ };
   }
 
@@ -289,7 +400,7 @@
       if (isHexColor(word)) options.push(color(word));
       else options.push({ label: word, detail: 'keep typing a hex code, like #ff8800', apply: () => {} });
     } else {
-      for (const name of Object.keys(TEXT_COLORS)) if (name.startsWith(word)) options.push(color(name));
+      for (const name of Object.keys(textColors())) if (name.startsWith(word)) options.push(color(name));
       if (!word) {
         options.push({
           label: '#',
@@ -345,6 +456,20 @@
     },
     '.cm-code-line': { fontFamily: "'Fira Code', monospace", fontSize: '0.88em', background: 'var(--bg-input)', paddingLeft: '12px' },
     '.cm-code-fence': { fontSize: '0.4em', lineHeight: '1' },
+    '.cm-code-head': { position: 'relative', minHeight: '28px' },
+    // Across the whole line, but only the buttons take clicks: the rest opens the block to edit.
+    '.cm-code-tools': {
+      position: 'absolute', top: '3px', right: '6px', left: '12px',
+      display: 'flex', alignItems: 'center', gap: '4px',
+      fontFamily: 'var(--font-global)', pointerEvents: 'none',
+    },
+    '.cm-code-language': { flex: '1', color: 'var(--text-muted)', fontSize: '12px' },
+    '.cm-code-tool': {
+      padding: '1px 7px', border: '1px solid var(--border)', borderRadius: '4px',
+      background: 'var(--bg-panel)', color: 'var(--text-muted)',
+      fontFamily: 'inherit', fontSize: '11px', lineHeight: '1.5', cursor: 'pointer', pointerEvents: 'auto',
+    },
+    '.cm-code-tool:hover': { borderColor: 'var(--border-focus)', color: 'var(--text-main)' },
     '.cm-quote': { borderLeft: '3px solid var(--border-focus)', paddingLeft: '12px', color: 'var(--text-muted)' },
     '.cm-bullet': { color: 'var(--text-muted)' },
     '.cm-rule': { display: 'inline-block', width: '100%', height: '1px', background: 'var(--text-muted)', verticalAlign: 'middle' },
@@ -366,7 +491,14 @@
     '.cm-task-box': { margin: '0 6px 0 0', verticalAlign: '-1px', cursor: 'pointer', accentColor: 'var(--border-focus)' },
     '.cm-task-done': { color: 'var(--text-muted)', textDecoration: 'line-through' },
     // Keeps a picture from adding an empty line above and below it.
-    '.cm-image': { display: 'inline-block', verticalAlign: 'bottom', maxWidth: '100%' },
+    '.cm-image': { display: 'inline-block', verticalAlign: 'bottom', maxWidth: '100%', position: 'relative' },
+    '.cm-image-move': {
+      position: 'absolute', top: '12px', right: '6px', opacity: '0', transition: 'opacity .12s',
+      padding: '3px 9px', borderRadius: '5px', border: '1px solid var(--border)', cursor: 'pointer',
+      background: 'var(--bg-panel)', color: 'var(--text-main)', font: '12px var(--font-global)',
+    },
+    '.cm-image:hover .cm-image-move, .cm-image-move:focus-visible': { opacity: '1' },
+    '.cm-image-move:hover': { borderColor: 'var(--border-focus)' },
     '.cm-image img': { display: 'block', maxWidth: '100%', maxHeight: '70vh', margin: '6px 0', borderRadius: '4px' },
     '.cm-image-missing': { color: 'var(--text-muted)', fontStyle: 'italic', fontSize: '0.9em' },
     '.cm-table-holder': { padding: '8px 6px', overflowX: 'auto' },
@@ -511,6 +643,8 @@
     for (const key of [...saved.keys()]) if (!open.has(key)) saved.delete(key);
   });
 
+  const runsRightAway = derived(settings, ($settings) => $settings.vaultRunPressEnter);
+
   let unsubscribers: (() => void)[] = [];
   let removeFlush: () => void = () => {};
 
@@ -528,6 +662,9 @@
       }),
       vaultNotes.subscribe(refreshLinks),
       vaultImages.subscribe(refreshLinks),
+      vaultColors.subscribe(refreshLinks),
+      stickyWords.subscribe(refreshLinks),
+      runsRightAway.subscribe(refreshLinks),
       pendingLine.subscribe(() => {
         if (started) takePendingLine();
       }),

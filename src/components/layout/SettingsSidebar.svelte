@@ -2,6 +2,7 @@
   /** Every section of the settings page, in page order. */
   export const SETTINGS_SECTIONS = [
     { id: 'general', label: 'General' },
+    { id: 'themes', label: 'Themes' },
     { id: 'toolbar', label: 'Toolbar' },
     { id: 'terminal', label: 'Terminal' },
     { id: 'files', label: 'File Manager' },

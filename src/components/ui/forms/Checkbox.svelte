@@ -35,6 +35,7 @@
   input:checked ~ .custom-check {
     background: var(--border-focus);
     border-color: var(--border-focus);
+    color: var(--accent-text);
   }
 
   svg { width: 12px; height: 12px; }

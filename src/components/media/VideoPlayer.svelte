@@ -241,13 +241,8 @@
       const appWindow = getCurrentWebviewWindow();
       isFullscreen = !isFullscreen;
       
-      if (isFullscreen) {
-        await appWindow.setDecorations(false);
-        await appWindow.setFullscreen(true);
-      } else {
-        await appWindow.setFullscreen(false);
-        await appWindow.setDecorations(true);
-      }
+      // The window draws its own title bar, which hides itself while it's full screen.
+      await appWindow.setFullscreen(isFullscreen);
     } catch (e) {
       console.error('Fullscreen toggle failed:', e);
       if (container) {

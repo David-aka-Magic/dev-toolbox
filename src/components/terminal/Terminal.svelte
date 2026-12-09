@@ -11,7 +11,8 @@
   import { activeTabId, markTerminalReady, noteTerminalOutput } from '$lib/stores/terminalStore';
   import { currentView } from '$lib/stores/viewStore';
   import { settings } from '$lib/stores/settingsStore';
-  import { theme } from '$lib/stores/theme';
+  import { get } from 'svelte/store';
+  import { theme, activeThemeColors } from '$lib/stores/theme';
 
   export let terminalId: string;
   export let profile: string = "pwsh";
@@ -56,6 +57,20 @@
     }
   };
 
+  /** The colors for whichever theme is in use. */
+  function terminalTheme(name: string, custom: Record<string, string> | null) {
+    if (custom) {
+      return {
+        background: custom['--bg-main'],
+        foreground: custom['--text-main'],
+        cursor: custom['--text-main'],
+        cursorAccent: custom['--bg-main'],
+        selectionBackground: custom['--selection'],
+      };
+    }
+    return themeColors[name as keyof typeof themeColors] || themeColors.dark;
+  }
+
   async function fitAndResize() {
     if (!fitAddon || !term || !terminalContainer || terminalContainer.clientHeight === 0) return;
     try {
@@ -91,8 +106,6 @@
   }
 
   onMount(async () => {
-    // Determine initial theme safely
-    const initialThemeKey = ($theme as keyof typeof themeColors) || 'dark';
 
     term = new Terminal({
       cursorBlink: true,
@@ -101,7 +114,7 @@
       // Load initial settings
       fontSize: $settings.termFontSize,
       cursorStyle: $settings.termCursorStyle,
-      theme: themeColors[initialThemeKey], 
+      theme: terminalTheme($theme, $activeThemeColors), 
       allowTransparency: true,
       macOptionIsMeta: true,
       scrollback: 1000,
@@ -173,12 +186,15 @@
     });
 
     // 5. THEME SUBSCRIPTION
-    unsubscribeTheme = theme.subscribe((newTheme) => {
-      if (term) {
-        const key = newTheme as keyof typeof themeColors;
-        term.options.theme = themeColors[key] || themeColors.dark;
-      }
-    });
+    const showTheme = () => {
+      if (term) term.options.theme = terminalTheme(get(theme), get(activeThemeColors));
+    };
+    const stopTheme = theme.subscribe(showTheme);
+    const stopColors = activeThemeColors.subscribe(showTheme);
+    unsubscribeTheme = () => {
+      stopTheme();
+      stopColors();
+    };
   });
 
   onDestroy(() => {

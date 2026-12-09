@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { pinnedItems } from '$lib/stores/pinnedStore';
 import { get } from 'svelte/store';
 import { openFileInEditor } from '$lib/stores/editorStore';
 import { currentView } from '$lib/stores/viewStore';
@@ -8,7 +9,6 @@ import { directoryCache } from '$lib/stores/directoryCacheStore';
 import { explorerRecentFiles } from '$lib/stores/recentFileStore';
 import { settings } from '$lib/stores/settingsStore';
 import { markSeen } from '$lib/stores/gitDecorationStore';
-import { openPath } from '@tauri-apps/plugin-opener';
 /** Add a file to the Explorer side bar's Recent list, and clear its Git dot (you've seen it). */
 export function rememberOpened(file: { path: string; name: string }) {
   explorerRecentFiles.addFile(file.path, file.name);
@@ -33,7 +33,8 @@ export async function openWithDoubleClickAction(file: any) {
 
 export async function openWithDefaultApp(file: { path: string; name: string }) {
   try {
-    await openPath(file.path);
+    // In Rust: the opener plugin's permissions only let the page open web links.
+    await invoke('open_with_default_app', { path: file.path });
     rememberOpened(file);
   } catch (e) {
     console.error('Failed to open with default app:', e);
@@ -82,6 +83,7 @@ export async function deleteFiles(
   for (const fileName of filesToDelete) {
     try {
       await invoke('delete_item', { path: joinPath(currentPath, fileName) });
+      pinnedItems.deleted(joinPath(currentPath, fileName));
     } catch (err) {
       failures.push(`${fileName}: ${err}`);
     }
@@ -147,6 +149,7 @@ export async function renameFile(
 
   try {
     await invoke('rename_item', { path: oldPath, newName });
+    pinnedItems.renamed(oldPath, newName);
     directoryCache.invalidate(currentPath);
     await reloadFn(currentPath, newName, true);
   } catch (err) {

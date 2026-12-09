@@ -101,7 +101,7 @@
   .new-btn {
     background: var(--border-focus);
     border-color: var(--border-focus);
-    color: white;
+    color: var(--accent-text);
   }
 
   .new-btn:hover {

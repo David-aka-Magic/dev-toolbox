@@ -230,6 +230,16 @@ fn get_drive_type(path: &str) -> String {
     }
 }
 
+/// Opens a file with whatever Windows opens it with, or a folder in Explorer. Done here
+/// rather than with the opener plugin from the page, whose permissions only cover web links.
+#[command]
+pub fn open_with_default_app(path: String) -> Result<(), String> {
+    if !Path::new(&path).exists() {
+        return Err(format!("Couldn't find {path}"));
+    }
+    tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| format!("Couldn't open {path}: {e}"))
+}
+
 #[command]
 pub async fn read_directory(path: String) -> Result<Vec<FileEntry>, String> {
     tokio::task::spawn_blocking(move || {

@@ -15,6 +15,7 @@ import {
 import type { SyntaxNode } from '@lezer/common';
 import { findColors, findLinks, findTags, isImageName, stripColors, textColorValue } from '$lib/utils/vaultLinks';
 import { filePathFromUrl } from '$lib/utils/fileLinks';
+import { isCommandLanguage, isScriptLanguage } from '$lib/utils/terminalInput';
 import type { FileIconData } from '$lib/utils/fileIcons';
 
 export type LinkStatus = 'ok' | 'missing' | 'ambiguous';
@@ -30,7 +31,43 @@ export type LivePreviewOptions = {
   openTag: (tag: string) => void;
   /** Where to load a picture from, or null if it can't be found. */
   imageSrc: (address: string, embed: boolean) => string | null;
+  /** Whether a link to a sticky note, by its id, still has a note to go to. */
+  stickyExists: (id: string) => boolean;
+  /** The sticky note already holding this code, if any. */
+  stickyHolding: (code: string) => string | null;
+  putOnSticky: (code: string, language: string) => void;
+  showSticky: (id: string) => void;
+  run: (code: string, language: string) => void;
+  /** Whether the Run button starts a command, or leaves it waiting for Enter. */
+  runsRightAway: () => boolean;
+  /** Moves a picture to another note: where its text starts, and the text itself. */
+  movePicture?: (from: number, source: string) => void;
 };
+
+export type FencedBlock = { code: string; language: string };
+
+/** The code and language of a fenced block, however far it's indented or quoted. */
+export function readFencedBlock(state: EditorState, from: number, to: number): FencedBlock {
+  const first = state.doc.lineAt(from);
+  const last = state.doc.lineAt(to);
+  const opening = first.text.match(/^([\s>]*)(`{3,}|~{3,})\s*([^\s`]*)/);
+  const prefix = opening?.[1] ?? '';
+  const closed = last.number > first.number && /^[\s>]*(`{3,}|~{3,})\s*$/.test(last.text);
+  const lines: string[] = [];
+  for (let n = first.number + 1; n <= (closed ? last.number - 1 : last.number); n++) {
+    const text = state.doc.line(n).text;
+    lines.push(text.startsWith(prefix) ? text.slice(prefix.length) : text);
+  }
+  return { code: lines.join('\n').replace(/\s+$/, ''), language: (opening?.[3] ?? '').toLowerCase() };
+}
+
+/** The fenced block around a position, if there is one. */
+export function fencedBlockAt(state: EditorState, position: number): FencedBlock | null {
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(position, 1); n; n = n.parent) {
+    if (n.name === 'FencedCode') return readFencedBlock(state, n.from, n.to);
+  }
+  return null;
+}
 
 /** Tells the editor that notes have come or gone, so its links may have changed. */
 export const linksChanged = StateEffect.define<null>();
@@ -96,11 +133,14 @@ class ImageWidget extends WidgetType {
     readonly alt: string,
     readonly width: number | null,
     readonly written: string,
+    /** The text the picture stands in for, such as ![[photo.png]]. */
+    readonly source: string = '',
+    readonly onmove?: (from: number, source: string) => void,
   ) {
     super();
   }
   eq(other: ImageWidget) {
-    return other.src === this.src && other.width === this.width && other.alt === this.alt;
+    return other.src === this.src && other.width === this.width && other.alt === this.alt && other.source === this.source;
   }
   toDOM(view: EditorView) {
     const holder = document.createElement('span');
@@ -122,11 +162,27 @@ class ImageWidget extends WidgetType {
     image.addEventListener('load', () => view.requestMeasure());
     image.addEventListener('error', notFound);
     holder.append(image);
+
+    const onmove = this.onmove;
+    if (onmove && this.source) {
+      const move = document.createElement('button');
+      move.type = 'button';
+      move.className = 'cm-image-move';
+      move.textContent = 'Move to note…';
+      move.title = 'Move this picture to the end of another note';
+      // Clicking shouldn't put the cursor on the line, which would turn the picture back into text.
+      move.addEventListener('mousedown', (event) => event.preventDefault());
+      move.addEventListener('click', (event) => {
+        event.preventDefault();
+        onmove(view.posAtDOM(holder), this.source);
+      });
+      holder.append(move);
+    }
     return holder;
   }
-  // So that clicking a picture puts the cursor on its line, to edit it.
-  ignoreEvent() {
-    return false;
+  // So that clicking a picture puts the cursor on its line, to edit it; the button is its own.
+  ignoreEvent(event: Event) {
+    return event.target instanceof HTMLElement && !!event.target.closest('.cm-image-move');
   }
 }
 
@@ -157,7 +213,7 @@ function renderCell(text: string, options: LivePreviewOptions): string {
         .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
         .replace(/(?<![\w*])\*(?!\s)(.+?)\*(?![\w*])/g, '<em>$1</em>')
         .replace(/~~(.+?)~~/g, '<s>$1</s>')
-        .replace(/\{(#[0-9a-f]{3,8}|[a-z]+):\s?([^{}]+)\}/gi, (all, color: string, words: string) =>
+        .replace(/\{(#[0-9a-f]{3,8}|[a-z][a-z0-9-]*):\s?([^{}]+)\}/gi, (all, color: string, words: string) =>
           stripColors(`{${color}: x}`) === 'x' ? `<span style="color: ${textColorValue(color)}">${words}</span>` : all,
         );
     })
@@ -213,6 +269,71 @@ class TableWidget extends WidgetType {
   // So that clicking a table shows its text, to edit it.
   ignoreEvent() {
     return false;
+  }
+}
+
+/** The buttons along the top of a code block. */
+class CodeToolsWidget extends WidgetType {
+  constructor(
+    readonly block: FencedBlock,
+    readonly showLanguage: boolean,
+    readonly sticky: string | null,
+    readonly runsRightAway: boolean,
+    readonly options: LivePreviewOptions,
+  ) {
+    super();
+  }
+  eq(other: CodeToolsWidget) {
+    return (
+      other.block.code === this.block.code &&
+      other.block.language === this.block.language &&
+      other.showLanguage === this.showLanguage &&
+      other.sticky === this.sticky &&
+      other.runsRightAway === this.runsRightAway
+    );
+  }
+  toDOM() {
+    const { code, language } = this.block;
+    const holder = document.createElement('span');
+    holder.className = 'cm-code-tools';
+
+    const name = document.createElement('span');
+    name.className = 'cm-code-language';
+    name.textContent = this.showLanguage ? language : '';
+    holder.append(name);
+
+    const button = (label: string, title: string, act: () => void) => {
+      const element = document.createElement('button');
+      element.type = 'button';
+      element.className = 'cm-code-tool';
+      element.textContent = label;
+      element.title = title;
+      // Clicking one shouldn't move the cursor into the block and open it up.
+      element.addEventListener('mousedown', (event) => event.preventDefault());
+      element.addEventListener('click', (event) => {
+        event.preventDefault();
+        act();
+      });
+      holder.append(element);
+    };
+
+    if (this.sticky) {
+      const id = this.sticky;
+      button('On a sticky note', 'Show the sticky note with this code', () => this.options.showSticky(id));
+    } else {
+      button('Sticky note', 'Put this code on a sticky note that links back here', () => this.options.putOnSticky(code, language));
+    }
+    if (isCommandLanguage(language)) {
+      if (this.runsRightAway) button('Run', 'Run this in a new terminal tab', () => this.options.run(code, language));
+      else {
+        const what = isScriptLanguage(language) ? 'the command that runs this' : 'this';
+        button('Terminal', `Type ${what} into a new terminal tab, ready for you to press Enter`, () => this.options.run(code, language));
+      }
+    }
+    return holder;
+  }
+  ignoreEvent() {
+    return true;
   }
 }
 
@@ -275,6 +396,14 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
 
   /** Marks a link's text, in the way that suits where its address leads. */
   const markLink = (from: number, to: number, url: string) => {
+    if (url.startsWith('sticky:')) {
+      const exists = options.stickyExists(url.slice('sticky:'.length));
+      mark(from, to, `cm-md-link cm-sticky-link${exists ? '' : ' cm-file-link-missing'}`, {
+        'data-url': url,
+        title: exists ? 'Sticky note' : 'This sticky note has been deleted',
+      });
+      return;
+    }
     const path = filePathFromUrl(url);
     if (!path) {
       mark(from, to, 'cm-md-link', { 'data-url': url });
@@ -311,6 +440,8 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
       hideRange(marks[1].from, node.to);
     }
   };
+
+  const blocksWithTools = new Set<number>();
 
   for (const { from, to } of view.visibleRanges) {
     syntaxTree(state).iterate({
@@ -358,7 +489,8 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
             if (marks.length < 2 || !url || isActive(ref.from)) return false;
             const address = doc.sliceString(url.from, url.to);
             const { alt, width } = splitImageSize(doc.sliceString(marks[0].to, marks[1].from));
-            const widget = new ImageWidget(options.imageSrc(address, false), alt, width, address);
+            const source = doc.sliceString(ref.from, ref.to);
+            const widget = new ImageWidget(options.imageSrc(address, false), alt, width, address, source, options.movePicture);
             found.push(Decoration.replace({ widget }).range(ref.from, ref.to));
             return false;
           }
@@ -402,13 +534,23 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
             break;
           case 'FencedCode': {
             eachLine(ref.from, ref.to, (start) => lineClass(start, 'cm-code-line'));
+            const firstLine = doc.lineAt(ref.from);
+            const open = anyLineActive(ref.from, ref.to);
+            const block = readFencedBlock(state, ref.from, ref.to);
+            // An empty block has nothing to send anywhere.
+            const hasTools = block.code.length > 0;
+            if (hasTools && !blocksWithTools.has(firstLine.from)) {
+              blocksWithTools.add(firstLine.from);
+              lineClass(firstLine.from, 'cm-code-head');
+              const widget = new CodeToolsWidget(block, !open, options.stickyHolding(block.code), options.runsRightAway(), options);
+              found.push(Decoration.widget({ widget, side: 1 }).range(firstLine.to));
+            }
             // The fences show while the cursor is anywhere in the block.
-            if (!anyLineActive(ref.from, ref.to)) {
-              const firstLine = doc.lineAt(ref.from);
+            if (!open) {
               const lastLine = doc.lineAt(ref.to);
               const closed = lastLine.number > firstLine.number && /^\s*(`{3,}|~{3,})\s*$/.test(lastLine.text);
               hideRange(firstLine.from, firstLine.to);
-              lineClass(firstLine.from, 'cm-code-fence');
+              if (!hasTools) lineClass(firstLine.from, 'cm-code-fence');
               if (closed) {
                 hideRange(lastLine.from, lastLine.to);
                 lineClass(lastLine.from, 'cm-code-fence');
@@ -436,7 +578,8 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
       if (doc.sliceString(linkFrom - 1, linkFrom) === '!' && isImageName(target)) {
         if (!isActive(linkFrom)) {
           const { width } = splitImageSize(`${link.suffix.replace(/^\|?/, '|')}`);
-          const widget = new ImageWidget(options.imageSrc(target, true), target, width, target);
+          const source = doc.sliceString(linkFrom - 1, linkTo);
+          const widget = new ImageWidget(options.imageSrc(target, true), target, width, target, source, options.movePicture);
           found.push(Decoration.replace({ widget }).range(linkFrom - 1, linkTo));
         }
         continue;

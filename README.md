@@ -8,21 +8,27 @@ An all-in-one desktop app for everyday development work, with a terminal, file m
 
 | Tool | What it does |
 | --- | --- |
-| **Terminal** | Tabbed terminal with PowerShell, Command Prompt and Git Bash |
-| **File Manager** | Browse files in grid, list or details view, with search, thumbnails, Git status and a folder tree with file type icons and guide lines |
-| **Editor** | Tabbed text editor with syntax highlighting and a command palette |
+| **Terminal** | Tabbed terminal with PowerShell, Command Prompt and Git Bash; the folder tree beside it follows `cd` and opens the folder you're in, so you can see its files without `ls` |
+| **File Manager** | Browse files in grid, list or details view, with search, thumbnails, Git status and a folder tree with file type icons and guide lines. Pin favorite folders and files with the pin button next to the address bar or by right-clicking them; they show at the top of the side bar, and the arrow next to it lists them all |
+| **Editor** | Tabbed text editor with syntax highlighting |
 | **Media Viewer** | View images and play videos |
-| **Vault** | Linked notes in plain Markdown that render as you type, organized into folders called nodes, with colored text, clickable task lists, tables, pictures you can paste in, and tags. Link with `[[Note name]]` or to files and folders on your computer. Work in tabs and two side-by-side panes, with an outline, backlinks and tags on the side, and a top-down graph of how your notes link together. The ? button lists the Markdown and shortcuts. Kept in `Documents\Vault` |
-| **Planner** | Calendar with day and week views, events, tasks and time blocks |
-| **Sticky Notes** | Arrange small, medium or large notes on a board, or drag them off it to float on top of anything on your screen. Wrap code in ``` to highlight it, and send command blocks, even multi-line scripts, to a new terminal tab |
+| **Vault** | Linked notes in plain Markdown that render as you type, organized into folders called nodes, with colored text, clickable task lists, tables, pictures you can paste in, and tags. Link with `[[Note name]]` or to files and folders on your computer. Work in tabs and two side-by-side panes, with an outline, backlinks and tags on the side, and a graph of how your notes link together, with every note tied to the Vault (through its node, when nodes are shown), circles sized by file size, and circles you can drag into place. Each vault can have its own named text colors, and is backed up once a day as a zip in `Documents\Vault Backups` (kept for 30 days; see Settings → Vault). Code blocks can go on a sticky note or run in the terminal, including Python and Lua. The ? button lists the Markdown and shortcuts, with a search. Kept in `Documents\Vault` |
+| **Planner** | Calendar with day and week views, events, tasks and time blocks. Gantt tasks and milestones appear on it too, with a toggle for each project, and clicking one opens it in the chart |
+| **Sticky Notes** | Arrange small, medium or large notes on a board, or drag them off it to float on top of anything on your screen. Drop a note on another to stack them, on the board or floating, then flip through, take one out or spread the stack out; notes taken out stay tied to their stack, and **Stack again** puts it back together. A whole stack can be dragged off the board to float too. A note holds what fits on it; when one is full, **New note →** carries on writing on a new note on top of it. Wrap code in ``` to highlight it, and send command blocks, even multi-line scripts, to a new terminal tab. Link to a Vault note with `[[Note name]]`, and link back from the Vault the same way |
 | **Gantt Chart** | Create projects and lay out their tasks on a timeline |
 | **API Tester** | Send HTTP requests and save them in collections |
 | **SQL** | Connect to a running Postgres database, such as one in Docker. Browse and edit tables, or run queries |
 | **Git** | See repository status and diffs |
-| **System Monitor** | Live CPU, memory, disk, network, process and GPU stats |
+| **System Monitor** | Live CPU, memory, disk, network, process and GPU stats. **Storage** on a drive shows what its space is going to, like a phone does: photos, videos, music, documents, games, apps, developer files and more, with the biggest folders and files in each |
 | **Dev Utilities** | JSON, Base64/URL, JWT, UUID, hash, timestamp, regex, text diff and color tools |
 
-Fonts, note sizes and most other behavior can be changed in **Settings**.
+Press **Ctrl+K** anywhere to open the command palette, which finds tools, settings, themes, Vault notes and commands for the tool you're in.
+
+Press **Ctrl+Alt+S** in any tool to take a screenshot of it. It's saved in the Vault and added to the end of the last note you had open (or to a Screenshots note). To move a picture to a different note, point at it in the Vault and click **Move to note…**.
+
+To reorder the tools in the bar on the left, hold a tool's button and drag it up or down, or press **Alt+Up** / **Alt+Down** on the one that has focus.
+
+Fonts, note sizes and most other behavior can be changed in **Settings**, where you can also build your own themes from your color palette.
 
 ## Requirements
 
@@ -53,6 +59,14 @@ The terminal uses PowerShell 7 when it is available and otherwise falls back to 
 
 ```powershell
 winget install Microsoft.PowerShell
+```
+
+### Python and Lua (optional)
+
+Python and Lua code blocks in the Vault and on sticky notes need the language installed to run. Nothing else uses them.
+
+```powershell
+winget install Python.Python.3.12
 ```
 
 ## Building from source

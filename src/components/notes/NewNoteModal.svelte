@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import Modal from '../ui/Modal.svelte';
-  import { fitsDimensions, trimToFit } from '$lib/utils/noteFit';
+  import { fitsDimensions, fullNotice, trimToFit } from '$lib/utils/noteFit';
   import { settings } from '$lib/stores/settingsStore';
   import { NOTE_COLORS, NOTE_SIZES, type StickyNoteSize } from '$lib/stores/stickyNoteStore';
   import './notePaper.css';
@@ -53,9 +53,14 @@
     });
   });
 
+  // "Note is full" for a moment when typing is cut off.
+  let full = $state(false);
+  const fullSign = fullNotice((showing) => (full = showing));
+  $effect(() => fullSign.stop);
+
   function onInput(e: Event) {
     const el = e.currentTarget as HTMLTextAreaElement;
-    trimToFit(el, text);
+    if (trimToFit(el, text) !== null) fullSign.show();
     text = el.value;
   }
 
@@ -123,6 +128,7 @@
           aria-label="Note text"
           spellcheck="false"
         ></textarea>
+        {#if full}<span class="note-paper-full" role="status">Note is full</span>{/if}
       </div>
     </div>
   </div>
@@ -253,7 +259,7 @@
   .add {
     border-color: var(--border-focus) !important;
     background: var(--border-focus);
-    color: #ffffff;
+    color: var(--accent-text);
   }
 
   .add:hover {

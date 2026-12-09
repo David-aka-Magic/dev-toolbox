@@ -1,16 +1,22 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
+  import { get } from 'svelte/store';
   import { confirmAction } from '$lib/utils/confirmDialog';
-  import { fitsDimensions, overflows, trimToFit } from '$lib/utils/noteFit';
+  import { fitsDimensions, fullNotice, overflows, trimToFit } from '$lib/utils/noteFit';
   import { parseNote } from '$lib/utils/noteMarkup';
+  import { linkTargetFor, matchNotes, noteName, parentOf } from '$lib/utils/vaultLinks';
+  import { linkablePaths, stickyLinkStatus, wantLinkablePaths } from '$lib/stores/vaultStickyLinks';
   import { settings } from '$lib/stores/settingsStore';
   import {
     NOTE_COLORS,
     NOTE_SIZES,
     deleteStickyNote,
+    openVaultLink,
     popOutStickyNote,
     returnStickyNote,
     sendNoteCommand,
+    stickyNoteToEdit,
+    stickyNotes,
     updateStickyNote,
     type StickyNote,
     type StickyNoteSize,
@@ -29,8 +35,11 @@
     ondragmove,
     ondragend,
     onsize,
+    oncontinue,
   }: {
     note: StickyNote;
+    /** Makes a new note beside this one to keep writing on, starting with this text. */
+    oncontinue?: (text: string) => void;
     /** Shown in its own window rather than on the board. */
     floating?: boolean;
     ondragbegin?: (start: PointerEvent) => void;
@@ -47,24 +56,139 @@
   // While reading, ``` fences show as code; click in and the note is plain text again.
   // The text box stays in place underneath, since it decides how much a note can hold.
   let segments = $derived(editing ? [] : parseNote(text));
-  let showsCode = $derived(segments.some((segment) => segment.kind === 'code'));
+  let showsCode = $derived(segments.some((segment) => segment.kind === 'code' || segment.parts.some((part) => part.target)));
+
+  // Whether a link leads anywhere can only be told from the vault, which isn't read until a note has one.
+  $effect(() => {
+    if (text.includes('[[')) wantLinkablePaths();
+  });
 
   // ---- Text --------------------------------------------------------------------
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
+  /**
+   * The note this was opened on. On a stack the board can hand a closing editor the next
+   * note just before it goes, and what was typed must still go to the note it was typed on.
+   */
+  const ownId = untrack(() => note.id);
+
   function saveText() {
     clearTimeout(saveTimer);
-    if (text !== note.text) {
-      updateStickyNote(note.id, { text }).catch((e) => console.error('Could not save note:', e));
+    const saved = get(stickyNotes).find((n) => n.id === ownId);
+    if (saved && text !== saved.text) {
+      updateStickyNote(ownId, { text }).catch((e) => console.error('Could not save note:', e));
     }
+  }
+
+  // "Note is full" for a moment when typing is cut off, with a way to carry on writing on
+  // a new note. What didn't fit is kept to start that note with.
+  let full = $state(false);
+  let carry = '';
+  const fullSign = fullNotice((showing) => {
+    full = showing;
+    if (!showing) carry = '';
+  }, 5000);
+
+  function cutOff(rest: string | null) {
+    if (rest === null) return;
+    carry += rest;
+    fullSign.show();
+  }
+
+  function continueOnNewNote() {
+    let rest = carry;
+    // A word cut in half at the end of this note moves over whole.
+    const half = /^\S/.test(rest) ? text.match(/\S+$/)?.[0] : undefined;
+    if (half && half.length < text.length) {
+      text = text.slice(0, -half.length).replace(/\s+$/, '');
+      rest = half + rest;
+      saveText();
+    }
+    rest = rest.replace(/^\s+/, '');
+    fullSign.stop();
+    full = false;
+    carry = '';
+    oncontinue?.(rest);
+  }
+
+  /**
+   * Once a note is cutting off, everything typed after goes along to the new note, even a
+   * space or a narrow letter that would still squeeze onto the last line, so the words
+   * stay together. Deleting something makes room again and starts over.
+   */
+  function carryOn(el: HTMLTextAreaElement, previous: string): boolean {
+    const added = el.value.length - previous.length;
+    if (added < 0 && carry) {
+      fullSign.stop();
+      full = false;
+      carry = '';
+      return false;
+    }
+    const caret = el.selectionStart;
+    if (!carry || added <= 0 || caret < added) return false;
+    const typed = el.value.slice(caret - added, caret);
+    if (el.value.slice(0, caret - added) + el.value.slice(caret) !== previous) return false;
+    el.value = previous;
+    el.setSelectionRange(caret - added, caret - added);
+    cutOff(typed);
+    return true;
   }
 
   function onInput(e: Event) {
     const el = e.currentTarget as HTMLTextAreaElement;
-    trimToFit(el, text);
+    if (!carryOn(el, text)) cutOff(trimToFit(el, text));
     text = el.value;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveText, SAVE_DELAY);
+    suggestLinks();
+  }
+
+  // ---- Suggesting Vault notes after [[ -----------------------------------------
+  const MAX_SUGGESTIONS = 4;
+  let linkQuery = $state<string | null>(null);
+  let suggestion = $state(0);
+  let suggestions = $derived(linkQuery === null ? [] : matchNotes(linkQuery, $linkablePaths ?? []).slice(0, MAX_SUGGESTIONS));
+
+  function suggestLinks() {
+    if (!textarea) return;
+    const typed = textarea.value.slice(0, textarea.selectionStart).match(/\[\[([^[\]\n|#]*)$/);
+    linkQuery = typed ? typed[1] : null;
+    suggestion = 0;
+  }
+
+  function pickLink(path: string) {
+    if (!textarea || linkQuery === null) return;
+    const before = textarea.value.slice(0, textarea.selectionStart - linkQuery.length);
+    let after = textarea.value.slice(textarea.selectionStart);
+    if (after.startsWith(']]')) after = after.slice(2);
+    const link = `${linkTargetFor('', path, $linkablePaths ?? [])}]]`;
+    const previous = text;
+    textarea.value = before + link + after;
+    textarea.setSelectionRange(before.length + link.length, before.length + link.length);
+    cutOff(trimToFit(textarea, previous));
+    text = textarea.value;
+    linkQuery = null;
+    saveText();
+  }
+
+  function onTextKeydown(e: KeyboardEvent) {
+    if (suggestions.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        suggestion = (suggestion + (e.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length;
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        pickLink(suggestions[suggestion]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        linkQuery = null;
+        return;
+      }
+    }
+    if (e.key === 'Escape') textarea?.blur();
   }
 
   // Take in a change from outside, but never while it could overwrite typing.
@@ -85,6 +209,13 @@
     });
   });
 
+  // A note made to continue another opens ready to type in.
+  $effect(() => {
+    if ($stickyNoteToEdit !== note.id) return;
+    $stickyNoteToEdit = null;
+    tick().then(beginEditing);
+  });
+
   async function beginEditing() {
     editing = true;
     await tick();
@@ -94,10 +225,14 @@
 
   function stopEditing() {
     saveText();
+    linkQuery = null;
     editing = false;
   }
 
-  onDestroy(saveText);
+  onDestroy(() => {
+    saveText();
+    fullSign.stop();
+  });
 
   // ---- Pressing and dragging ---------------------------------------------------
   let press: PointerEvent | null = null;
@@ -240,7 +375,7 @@
     value={text}
     oninput={onInput}
     onblur={stopEditing}
-    onkeydown={(e) => e.key === 'Escape' && textarea?.blur()}
+    onkeydown={onTextKeydown}
     placeholder="Click to write..."
     tabindex={editing ? 0 : -1}
     spellcheck="false"
@@ -250,12 +385,17 @@
     <div class="note-paper-text rendered" bind:this={rendered}>
       {#each segments as segment}
         {#if segment.kind === 'text'}
-          <div class="plain">{segment.text}</div>
+          <div class="plain">{#each segment.parts as part}{#if part.target}{@const status = stickyLinkStatus(part.target, $linkablePaths)}<button
+                class="vault-link"
+                class:missing={status === 'missing'}
+                title={status === 'missing' ? `No note called ${part.target} in the Vault` : `Open ${part.target} in the Vault`}
+                onclick={() => part.target && openVaultLink(part.target).catch(report('follow a link from'))}
+              >{part.text}</button>{:else}{part.text}{/if}{/each}</div>
         {:else}
           <div class="code" class:command={segment.isCommand}>
             <pre><code class="hljs">{@html segment.html}</code></pre>
             {#if segment.isCommand}
-              <button class="send" onclick={() => sendNoteCommand(segment.code).catch(report('send a command from'))} title="Send to terminal" aria-label="Send to terminal">
+              <button class="send" onclick={() => sendNoteCommand(segment.code, segment.language).catch(report('send a command from'))} title="Send to terminal" aria-label="Send to terminal">
                 <svg viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20"></polygon></svg>
               </button>
             {/if}
@@ -265,7 +405,34 @@
     </div>
   {/if}
 
-  {#if overfull && !editing}
+  {#if suggestions.length}
+    <div class="suggestions" role="listbox" aria-label="Vault notes">
+      {#each suggestions as path, i (path)}
+        <button
+          class="suggestion"
+          class:picked={i === suggestion}
+          role="option"
+          aria-selected={i === suggestion}
+          tabindex="-1"
+          onmousedown={(e) => e.preventDefault()}
+          onclick={() => pickLink(path)}
+        >
+          <span class="suggestion-name">{noteName(path)}</span>
+          <span class="suggestion-node">{parentOf(path)}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if full && editing}
+    <span class="note-paper-full" role="status">
+      Note is full
+      {#if oncontinue}
+        <!-- Pressing it mustn't take the cursor out of the note first. -->
+        <button type="button" onmousedown={(e) => e.preventDefault()} onclick={continueOnNewNote} title="Make a note beside this one and keep writing there">New note →</button>
+      {/if}
+    </span>
+  {:else if overfull && !editing}
     <span class="more">more...</span>
   {/if}
 
@@ -401,6 +568,78 @@
 
   .plain {
     flex: none;
+  }
+
+  .vault-link {
+    display: inline;
+    padding: 0;
+    border: none;
+    background: none;
+    color: #1d4ed8;
+    font: inherit;
+    text-align: left;
+    text-decoration: underline;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  .vault-link:hover {
+    color: #1e3a8a;
+  }
+
+  .vault-link.missing {
+    color: rgba(43, 36, 24, 0.6);
+    text-decoration-style: dashed;
+  }
+
+  /* Inside the note, since a floating note's window ends at its edge. */
+  .suggestions {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    left: 6px;
+    z-index: 1;
+    overflow: hidden;
+    border-radius: 4px;
+    background: #2b2418;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+
+  .suggestion {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    width: 100%;
+    padding: 4px 8px;
+    border: none;
+    background: none;
+    color: #f5efe3;
+    font-family: var(--font-global);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .suggestion.picked,
+  .suggestion:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .suggestion-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .suggestion-node {
+    flex: 1 1 0;
+    overflow: hidden;
+    color: rgba(245, 239, 227, 0.6);
+    font-size: 11px;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .code {

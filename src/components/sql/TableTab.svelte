@@ -293,7 +293,7 @@
   }
   button:hover:not(:disabled) { border-color: var(--border-focus); }
   button:disabled { opacity: 0.5; cursor: default; }
-  .primary { background: var(--border-focus); border-color: var(--border-focus); color: #fff; }
+  .primary { background: var(--border-focus); border-color: var(--border-focus); color: var(--accent-text); }
   .switch { display: flex; }
   .switch button { border-radius: 0; }
   .switch button:first-child { border-radius: 4px 0 0 4px; }

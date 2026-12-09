@@ -3,15 +3,12 @@
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { theme } from "$lib/stores/theme";
+  import "$lib/stores/theme"; // Puts the saved theme on the page.
   import { settings } from "$lib/stores/settingsStore";
   import { startNotificationScheduler, stopNotificationScheduler } from "$lib/services/notificationService";
+  import { startVaultBackups, stopVaultBackups } from "$lib/services/vaultBackupService";
 
   onMount(() => {
-    theme.subscribe((value) => {
-      document.documentElement.setAttribute("data-theme", value);
-    });
-
     settings.subscribe((s) => {
       if (s.globalFontFamily) {
         const fontStack = `'${s.globalFontFamily}', 'Segoe UI', sans-serif`;
@@ -24,13 +21,17 @@
       invoke('set_close_to_tray', { enabled: s.closeToTray }).catch(() => {});
     });
 
-    // Only the main window sends planner reminders; pop-out and media viewer windows
-    // load this layout too, and would otherwise send every reminder again.
-    if (getCurrentWebviewWindow().label === 'main') startNotificationScheduler();
+    // Only the main window sends planner reminders and backs up the Vault; pop-out and
+    // media viewer windows load this layout too, and would otherwise do it all again.
+    if (getCurrentWebviewWindow().label === 'main') {
+      startNotificationScheduler();
+      startVaultBackups();
+    }
   });
 
   onDestroy(() => {
     stopNotificationScheduler();
+    stopVaultBackups();
   });
 </script>
 

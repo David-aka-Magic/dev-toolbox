@@ -9,6 +9,7 @@
   import { isSamePath, isInsidePath } from './hooks/fileUtils';
   import { openWithDoubleClickAction } from './hooks/useFileActions';
   import { explorerRecentFiles, type RecentFile } from '$lib/stores/recentFileStore';
+  import { pinnedItems, type PinnedItem } from '$lib/stores/pinnedStore';
 
   /**
    * The folder the tree should follow. Leave unset to follow the file manager's
@@ -107,6 +108,16 @@
       // "C:" on its own means the current folder on C:, so make it the drive root.
       fileTabs.updateActivePath(parentPath.endsWith(':') ? parentPath + '\\' : parentPath);
     }
+  }
+
+  // Pinned folders open in the file manager; pinned files show their folder.
+  let pinnedOpen = true;
+  function openPin(pin: PinnedItem) {
+    if (pin.is_dir) fileTabs.updateActivePath(pin.path);
+    else showRecentFileFolder({ path: pin.path, name: pin.name, lastOpened: 0 });
+  }
+  function openPinFile(pin: PinnedItem) {
+    if (!pin.is_dir) openWithDoubleClickAction({ path: pin.path, name: pin.name, is_dir: false });
   }
 
   // Double click: open the file, same as double-clicking it in the file manager.
@@ -250,6 +261,47 @@
     <!-- With Recent shown (file manager), the side bar is split 75% tree / 25% recent,
          and each part scrolls on its own. Without it (terminal), the tree fills the side bar. -->
     <div class="navigator-content" class:split={showRecent}>
+      <!-- Pinned Section (file manager only) -->
+      {#if showRecent}
+      <div class="section pinned-section" class:closed={!pinnedOpen}>
+        <div class="section-header">
+          <button class="header-toggle" on:click={() => pinnedOpen = !pinnedOpen} aria-expanded={pinnedOpen}>
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class:turned={!pinnedOpen} aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            PINNED{#if $pinnedItems.length}&nbsp;({$pinnedItems.length}){/if}
+          </button>
+        </div>
+        {#if pinnedOpen}
+        <div class="scroll-area">
+          {#if $pinnedItems.length === 0}
+            <div class="empty-message">Right-click a folder or file and choose Pin to Sidebar</div>
+          {:else}
+            <div class="recent-list">
+              {#each $pinnedItems as pin, i (pin.path)}
+                <div class="pin-row">
+                  <button
+                    class="recent-item pin-item"
+                    class:active={pin.is_dir && isSamePath(currentPath, pin.path)}
+                    on:click={() => openPin(pin)}
+                    on:dblclick={() => openPinFile(pin)}
+                    title={pin.is_dir ? `${pin.path}\nClick to open` : `${pin.path}\nClick to show in folder, double-click to open`}
+                  >
+                    <FileIcon name={pin.name} isDir={pin.is_dir} />
+                    <span class="recent-name">{pin.name}</span>
+                  </button>
+                  <div class="pin-actions">
+                    <button class="pin-btn" disabled={i === 0} on:click={() => pinnedItems.move(pin.path, -1)} title="Move up" aria-label="Move {pin.name} up">↑</button>
+                    <button class="pin-btn" disabled={i === $pinnedItems.length - 1} on:click={() => pinnedItems.move(pin.path, 1)} title="Move down" aria-label="Move {pin.name} down">↓</button>
+                    <button class="pin-btn" on:click={() => pinnedItems.unpin(pin.path)} title="Unpin" aria-label="Unpin {pin.name}">✕</button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+        {/if}
+      </div>
+      {/if}
+
       <!-- Drives Section -->
       <div class="section drives-section">
         <div class="section-header">DRIVES</div>
@@ -297,6 +349,7 @@
                         isDir={child.is_dir}
                         depth={0}
                         trackPath={currentPath}
+                        openTracked={trackPath !== null}
                       />
                     {/each}
                   {:else}
@@ -380,6 +433,69 @@
     min-height: 0;
     padding-top: 8px;
   }
+
+  /* Pinned takes what it needs, up to a third of the side bar. */
+  .split .pinned-section {
+    flex: 0 1 auto;
+    max-height: 33%;
+    min-height: 0;
+    padding-top: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .header-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    cursor: pointer;
+  }
+  .header-toggle svg { transition: transform 0.15s; }
+  .header-toggle svg.turned { transform: rotate(-90deg); }
+
+  .pin-row {
+    position: relative;
+    display: flex;
+  }
+  .pin-item {
+    flex: 1;
+    min-width: 0;
+  }
+  .pin-item.active {
+    background: rgba(59, 130, 246, 0.15);
+    color: #3b82f6;
+  }
+  .pin-actions {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: none;
+    gap: 1px;
+    background: var(--bg-panel);
+    border-radius: 4px;
+  }
+  .pin-row:hover .pin-actions,
+  .pin-row:focus-within .pin-actions { display: flex; }
+  .pin-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-size: 11px;
+    width: 18px;
+    height: 18px;
+    border-radius: 3px;
+    cursor: pointer;
+    padding: 0;
+  }
+  .pin-btn:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
+  .pin-btn:disabled { opacity: 0.3; cursor: default; }
 
   .split .recent-section {
     flex: 1 1 0;

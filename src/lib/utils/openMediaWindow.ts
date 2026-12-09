@@ -20,7 +20,8 @@ export async function openMediaInNewWindow(filePath: string, fileName: string, t
       height: 800,
       center: true,
       resizable: true,
-      decorations: true,
+      // It draws its own title bar, in the app's theme.
+      decorations: false,
       transparent: false
     });
 

@@ -10,10 +10,13 @@ mod sticky_db;
 mod sticky_commands;
 mod sql_client;
 mod vault;
+mod backup;
 mod git;
 mod sysmon;
+mod storage;
 mod search;
 mod eyedropper;
+mod screenshot;
 
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -184,6 +187,7 @@ pub fn run() {
             set_close_to_tray,
 
             terminal::spawn_terminal,
+            terminal::prepare_script,
             terminal::write_to_terminal,
             terminal::close_terminal,
             sql_client::sql_test_connection,
@@ -209,12 +213,15 @@ pub fn run() {
             sysmon::sysmon_subscribe,
             sysmon::sysmon_unsubscribe,
             sysmon::sysmon_kill,
+            storage::storage_scan,
+            storage::storage_cancel,
             search::rank_file_names,
             search::file_search_start,
             search::file_search_cancel,
             eyedropper::eyedropper_pick,
 
             files::read_directory,
+            files::open_with_default_app,
             files::delete_item,
             files::rename_item,
             files::create_directory,
@@ -265,6 +272,7 @@ pub fn run() {
             planner_commands::delete_time_block,
 
             gantt_commands::get_gantt_projects,
+            gantt_commands::get_gantt_calendar_items,
             gantt_commands::get_gantt_project,
             gantt_commands::create_gantt_project,
             gantt_commands::update_gantt_project,
@@ -291,6 +299,11 @@ pub fn run() {
             vault::vault_path_kinds,
             vault::vault_save_attachment,
             vault::vault_load,
+            backup::vault_backup,
+            backup::vault_backup_status,
+            backup::vault_backup_default_folder,
+            backup::vault_backup_open_folder,
+            screenshot::vault_screenshot,
             vault::vault_write_note,
             vault::vault_create_note,
             vault::vault_create_node,
@@ -301,9 +314,13 @@ pub fn run() {
             sticky_commands::update_sticky_note,
             sticky_commands::delete_sticky_note,
             sticky_commands::pop_out_sticky_note,
+            sticky_commands::take_out_of_floating_stack,
+            sticky_commands::add_to_floating_stack,
+            sticky_commands::stack_notes_again,
             sticky_commands::start_sticky_note_drag,
             sticky_commands::return_sticky_note,
             sticky_commands::show_floating_sticky_notes,
+            sticky_commands::focus_sticky_note,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

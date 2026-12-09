@@ -11,6 +11,7 @@
   import { watchFolder, refreshGitDecorations, markSeen, gitDecorations, decorationFor, folderKey } from '$lib/stores/gitDecorationStore';
   import { searchQuery, deepSearch, searchFocusRequest, clearSearch, startDeepSearch, type SearchHit } from '$lib/stores/fileSearchStore';
   import { currentView } from '$lib/stores/viewStore';
+  import { pinnedItems } from '$lib/stores/pinnedStore';
 
   import FileGrid from './FileGrid.svelte';
   import FileListView from './FileListView.svelte';
@@ -406,6 +407,12 @@
       return;
     }
 
+    if (action === 'toggle_pin') {
+      if (targetFile) pinnedItems.toggle(targetFile.path, targetFile.is_dir);
+      else if (!targetFileName) pinnedItems.toggle(currentPath, true);
+      return;
+    }
+
     if (!targetFileName) return;
 
     if (action === 'paste_into' && targetFile?.is_dir) {
@@ -586,7 +593,7 @@
       <ContextMenu
         x={menuX}
         y={menuY}
-        options={getMenuOptions(menuTargetFile, files, menuHasGitDot)}
+        options={getMenuOptions(menuTargetFile, files, menuHasGitDot, $activeTab?.path ?? '')}
         targetFile={menuTargetFile}
         onclose={() => { showMenu = false; }}
         onclick={handleMenuAction}

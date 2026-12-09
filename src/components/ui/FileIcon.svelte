@@ -1,6 +1,6 @@
 <script lang="ts">
   import { settings } from '$lib/stores/settingsStore';
-  import { theme } from '$lib/stores/theme';
+  import { isLightTheme } from '$lib/stores/theme';
   import { fileIcon } from '$lib/utils/fileIcons';
 
   let {
@@ -10,7 +10,7 @@
     size = 16
   }: { name: string; isDir?: boolean; open?: boolean; size?: number } = $props();
 
-  const icon = $derived(fileIcon({ name, isDir, open }, $settings.fileIconTheme, $theme === 'light'));
+  const icon = $derived(fileIcon({ name, isDir, open }, $settings.fileIconTheme, $isLightTheme));
 </script>
 
 {#if icon}

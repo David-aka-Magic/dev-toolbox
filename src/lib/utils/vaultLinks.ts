@@ -186,8 +186,8 @@ export function collectTags(notes: TextNote[]): TagUse[] {
   return [...byName.values()].sort((a, b) => b.hits.length - a.hits.length || a.tag.localeCompare(b.tag));
 }
 
-/** The colors with names. Anything else is written as a hex code. */
-export const TEXT_COLORS: Record<string, string> = {
+/** The colors every vault has. A vault can add its own, or change these. */
+export const BUILT_IN_COLORS: Record<string, string> = {
   red: '#ef4444',
   orange: '#f97316',
   yellow: '#eab308',
@@ -200,12 +200,82 @@ export const TEXT_COLORS: Record<string, string> = {
 };
 
 const HEX = '#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})';
-const COLORED = new RegExp(`\\{(${HEX}|${Object.keys(TEXT_COLORS).join('|')}):\\s?([^{}\\n]*)\\}`, 'gi');
+const COLOR_NAME = '[a-z][a-z0-9-]*';
+const COLORED = new RegExp(`\\{(${HEX}|${COLOR_NAME}):\\s?([^{}\\n]*)\\}`, 'gi');
+const MAX_COLOR_NAME = 30;
 
 export const isHexColor = (text: string) => new RegExp(`^${HEX}$`, 'i').test(text);
 
+/** Whether this can be a color's name in {name: words}. Names are lowercase. */
+export const isColorName = (text: string) => text.length <= MAX_COLOR_NAME && new RegExp(`^${COLOR_NAME}$`).test(text);
+
+export type VaultColor = { name: string; value: string };
+
+let vaultColorMap: Record<string, string> = {};
+
+/** The open vault's own colors, which every function here then goes by. */
+export function setVaultTextColors(colors: VaultColor[]) {
+  vaultColorMap = Object.fromEntries(colors.map((color) => [color.name, color.value]));
+}
+
+/** Every color with a name, for the open vault. */
+export const textColors = (): Record<string, string> => ({ ...BUILT_IN_COLORS, ...vaultColorMap });
+
 /** What a written color looks like on screen. */
-export const textColorValue = (color: string) => TEXT_COLORS[color.toLowerCase()] ?? color;
+export const textColorValue = (color: string) => textColors()[color.toLowerCase()] ?? color;
+
+/** Whether {color: words} means anything. Other words in braces are just text. */
+const isKnownColor = (color: string) => isHexColor(color) || color.toLowerCase() in textColors();
+
+/** A vault's colors file, keeping only proper names and hex codes as these end up in the page's styles. */
+export function parseVaultColors(text: string | null): VaultColor[] {
+  if (!text) return [];
+  try {
+    const data = JSON.parse(text);
+    const seen = new Set<string>();
+    const colors: VaultColor[] = [];
+    for (const item of Array.isArray(data?.colors) ? data.colors : []) {
+      const name = typeof item?.name === 'string' ? item.name.toLowerCase() : '';
+      if (!isColorName(name) || seen.has(name) || typeof item.value !== 'string' || !isHexColor(item.value)) continue;
+      seen.add(name);
+      colors.push({ name, value: item.value });
+    }
+    return colors;
+  } catch {
+    return [];
+  }
+}
+
+export const vaultColorsFile = (colors: VaultColor[]) => `${JSON.stringify({ version: 1, colors }, null, 2)}\n`;
+
+/** A usable color name made from any words, different from those taken. */
+export function colorNameFrom(words: string, taken: string[]): string {
+  const cleaned = words.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, MAX_COLOR_NAME - 3);
+  const base = cleaned.replace(/-+$/, '') || 'color';
+  if (!taken.includes(base)) return base;
+  for (let n = 2; ; n++) if (!taken.includes(`${base}-${n}`)) return `${base}-${n}`;
+}
+
+/** Where {name: ...} is written in some text, leaving out code, where it's only text. */
+function colorNameSpots(text: string, name: string): number[] {
+  return [...blankCode(text).matchAll(COLORED)].filter((match) => match[1].toLowerCase() === name).map((match) => match.index + 1);
+}
+
+/** How many notes write {name: ...}. */
+export function colorUses(notes: TextNote[], name: string): number {
+  return notes.filter((note) => note.content !== null && colorNameSpots(note.content, name).length > 0).length;
+}
+
+/** The text with {from: ...} changed to {to: ...}. */
+export function renameColorInText(text: string, from: string, to: string): string {
+  let result = '';
+  let at = 0;
+  for (const spot of colorNameSpots(text, from)) {
+    result += text.slice(at, spot) + to;
+    at = spot + from.length;
+  }
+  return result + text.slice(at);
+}
 
 export type ColoredText = { from: number; to: number; textFrom: number; textTo: number; color: string };
 
@@ -213,7 +283,7 @@ export type ColoredText = { from: number; to: number; textFrom: number; textTo: 
 export function findColors(text: string): ColoredText[] {
   const spans: ColoredText[] = [];
   for (const match of blankCode(text).matchAll(COLORED)) {
-    if (!match[2].trim()) continue;
+    if (!match[2].trim() || !isKnownColor(match[1])) continue;
     const to = match.index + match[0].length;
     spans.push({ from: match.index, to, textFrom: to - 1 - match[2].length, textTo: to - 1, color: textColorValue(match[1]) });
   }

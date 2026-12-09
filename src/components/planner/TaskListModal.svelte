@@ -150,7 +150,7 @@
   button:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-cancel { background: transparent; color: var(--text-muted); }
   .btn-cancel:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
-  .btn-save { background: var(--border-focus); color: #fff; }
+  .btn-save { background: var(--border-focus); color: var(--accent-text); }
   .btn-save:hover:not(:disabled) { opacity: 0.85; }
   .btn-delete { background: transparent; color: #ef4444; border: 1px solid #ef4444; }
   .btn-delete:hover:not(:disabled) { background: #ef4444; color: #fff; }

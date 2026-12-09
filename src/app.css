@@ -11,6 +11,8 @@
   
   --border: #27272a;
   --border-focus: #3b82f6;
+  /* Text and icons drawn on top of the accent color */
+  --accent-text: #ffffff;
   
   --text-main: #ffffff;
   --text-muted: #9ca3af;
@@ -41,6 +43,7 @@
   
   --border: #d1d5db;
   --border-focus: #2563eb;
+  --accent-text: #ffffff;
   
   --text-main: #1f2937;
   --text-muted: #6b7280;
@@ -69,6 +72,7 @@
   
   --border: #6272a4;
   --border-focus: #ff79c6;
+  --accent-text: #282a36;
   
   --text-main: #f8f8f2;
   --text-muted: #6272a4;
@@ -98,6 +102,7 @@
   
   --border: #49483e;
   --border-focus: #a6e22e;
+  --accent-text: #272822;
   
   --text-main: #f8f8f2;
   --text-muted: #75715e;
