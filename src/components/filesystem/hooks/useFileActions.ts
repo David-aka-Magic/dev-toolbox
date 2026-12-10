@@ -1,9 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { pinnedItems } from '$lib/stores/pinnedStore';
+import { playlists } from '$lib/stores/playlistStore';
 import { get } from 'svelte/store';
 import { openFileInEditor } from '$lib/stores/editorStore';
 import { currentView } from '$lib/stores/viewStore';
-import { isImageFile, isVideoFile, joinPath } from './fileUtils';
+import { isAudioFile, isImageFile, isPdfFile, isVideoFile, joinPath } from './fileUtils';
 import { openMediaInNewWindow } from '$lib/utils/openMediaWindow';
 import { directoryCache } from '$lib/stores/directoryCacheStore';
 import { explorerRecentFiles } from '$lib/stores/recentFileStore';
@@ -22,7 +23,9 @@ export async function openWithDoubleClickAction(file: any) {
       openInPreview(file);
       break;
     case 'editor':
-      await openInEditor(file);
+      // Pictures, videos, sounds and PDFs go to the viewer instead.
+      if (await canOpenInEditor(file)) await openInEditor(file);
+      else openFile(file);
       break;
     case 'open':
     default:
@@ -31,13 +34,24 @@ export async function openWithDoubleClickAction(file: any) {
   }
 }
 
+/** Whether the text editor can open a file, going by what's in it. */
+export async function canOpenInEditor(file: { path: string; name: string }): Promise<boolean> {
+  // What's in some of them is text, but not anything that could be read or changed.
+  if (isPdfFile(file.name)) return false;
+  // For a file that can't be looked into, or not quickly (a slow network drive, say).
+  const guess = /\.svg$/i.test(file.name) || !(isImageFile(file.name) || isVideoFile(file.name) || isAudioFile(file.name));
+  const slow = new Promise<null>((resolve) => setTimeout(() => resolve(null), 250));
+  const check = invoke<boolean | null>('is_text_file', { path: file.path }).catch(() => null);
+  return (await Promise.race([check, slow])) ?? guess;
+}
+
 export async function openWithDefaultApp(file: { path: string; name: string }) {
   try {
     // In Rust: the opener plugin's permissions only let the page open web links.
     await invoke('open_with_default_app', { path: file.path });
     rememberOpened(file);
   } catch (e) {
-    console.error('Failed to open with default app:', e);
+    alert(`Failed to open with default app: ${e}`);
   }
 }
 
@@ -47,6 +61,12 @@ export function openFile(file: any) {
     rememberOpened(file);
   } else if (isVideoFile(file.name)) {
     openMediaInNewWindow(file.path, file.name, 'video');
+    rememberOpened(file);
+  } else if (isAudioFile(file.name)) {
+    openMediaInNewWindow(file.path, file.name, 'audio');
+    rememberOpened(file);
+  } else if (isPdfFile(file.name)) {
+    openMediaInNewWindow(file.path, file.name, 'pdf');
     rememberOpened(file);
   } else {
     openInEditor(file);
@@ -84,6 +104,7 @@ export async function deleteFiles(
     try {
       await invoke('delete_item', { path: joinPath(currentPath, fileName) });
       pinnedItems.deleted(joinPath(currentPath, fileName));
+      playlists.deleted(joinPath(currentPath, fileName));
     } catch (err) {
       failures.push(`${fileName}: ${err}`);
     }
@@ -150,6 +171,7 @@ export async function renameFile(
   try {
     await invoke('rename_item', { path: oldPath, newName });
     pinnedItems.renamed(oldPath, newName);
+    playlists.renamed(oldPath, newName);
     directoryCache.invalidate(currentPath);
     await reloadFn(currentPath, newName, true);
   } catch (err) {

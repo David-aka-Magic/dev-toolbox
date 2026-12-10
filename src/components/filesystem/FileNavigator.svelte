@@ -9,7 +9,11 @@
   import { isSamePath, isInsidePath } from './hooks/fileUtils';
   import { openWithDoubleClickAction } from './hooks/useFileActions';
   import { explorerRecentFiles, type RecentFile } from '$lib/stores/recentFileStore';
+  import { playlists, type Playlist } from '$lib/stores/playlistStore';
+  import { openPlaylist } from '$lib/utils/openMediaWindow';
+  import { confirmAction } from '$lib/utils/confirmDialog';
   import { pinnedItems, type PinnedItem } from '$lib/stores/pinnedStore';
+  import { sidebarSections, type SidebarSection } from '$lib/stores/sidebarSectionStore';
 
   /**
    * The folder the tree should follow. Leave unset to follow the file manager's
@@ -111,7 +115,6 @@
   }
 
   // Pinned folders open in the file manager; pinned files show their folder.
-  let pinnedOpen = true;
   function openPin(pin: PinnedItem) {
     if (pin.is_dir) fileTabs.updateActivePath(pin.path);
     else showRecentFileFolder({ path: pin.path, name: pin.name, lastOpened: 0 });
@@ -120,9 +123,95 @@
     if (!pin.is_dir) openWithDoubleClickAction({ path: pin.path, name: pin.name, is_dir: false });
   }
 
+  async function deletePlaylist(playlist: Playlist) {
+    if (await confirmAction(`Delete the playlist "${playlist.name}"? The songs themselves are kept.`, { title: 'Delete Playlist' })) {
+      playlists.remove(playlist.id);
+    }
+  }
+
   // Double click: open the file, same as double-clicking it in the file manager.
   function openRecentFile(file: RecentFile) {
     openWithDoubleClickAction({ path: file.path, name: file.name, is_dir: false });
+  }
+
+  // ── Sizes of the sections (file manager only) ──
+
+  /** The smallest an open section gets: its header and about one row. */
+  const MIN_HEIGHT = 64;
+  const USUAL_SHARES: Partial<Record<SidebarSection, number>> = { drives: 0.75, recent: 0.25 };
+
+  let content: HTMLDivElement;
+  let resizing: SidebarSection | null = null;
+
+  $: sections = (['pinned', 'playlists', 'drives', 'recent'] as SidebarSection[]).filter((id) => id !== 'playlists' || $playlists.length > 0);
+  $: isOpen = Object.fromEntries(sections.map((id) => [id, !$sidebarSections.closed.includes(id)])) as Record<SidebarSection, boolean>;
+  $: openSections = sections.filter((id) => isOpen[id]);
+  $: shares = getShares(openSections, $sidebarSections.shares);
+
+  /**
+   * Pinned and Playlists have no share until they're resized. They only take the room they
+   * need, unless there's nothing below them to use the rest.
+   */
+  function getShares(open: SidebarSection[], chosen: typeof $sidebarSections.shares) {
+    const restIsUsed = open.includes('drives') || open.includes('recent');
+    return Object.fromEntries(
+      open.map((id) => [id, chosen[id] ?? USUAL_SHARES[id] ?? (restIsUsed ? undefined : 0.25)]),
+    ) as Partial<Record<SidebarSection, number>>;
+  }
+
+  function sectionStyle(id: SidebarSection, open: boolean, share: number | undefined): string {
+    if (!open) return 'flex: none';
+    // Times 1000, as shares that add up to less than 1 wouldn't fill the side bar.
+    return share === undefined ? 'flex: none; max-height: 33%' : `flex: ${share * 1000} 1 0px; min-height: ${MIN_HEIGHT}px`;
+  }
+
+  function heightOf(id: SidebarSection): number {
+    return content.querySelector(`[data-section="${id}"]`)?.getBoundingClientRect().height ?? 0;
+  }
+
+  /** For moving the line above a section, by a distance from where it is now. */
+  function getResizer(below: SidebarSection): (distance: number) => void {
+    const above = openSections[openSections.indexOf(below) - 1];
+    if (!above) return () => {};
+    // Shares of the whole side bar, so a closed section still gets its part when it's opened.
+    // From the heights on screen, as a small window can keep some taller than their share.
+    const perPixel = 1 / content.clientHeight;
+    const current = Object.fromEntries(openSections.filter((id) => shares[id] !== undefined).map((id) => [id, heightOf(id) * perPixel]));
+    const aboveHeight = heightOf(above);
+    const height = aboveHeight + heightOf(below);
+    return (distance) => {
+      if (height < MIN_HEIGHT * 2) return;
+      const wanted = Math.min(height - MIN_HEIGHT, Math.max(MIN_HEIGHT, aboveHeight + distance));
+      // What the two have together stays the same, so the other sections don't move.
+      sidebarSections.setShares({ ...current, [above]: wanted * perPixel, [below]: (height - wanted) * perPixel });
+    };
+  }
+
+  function startResize(e: PointerEvent, below: SidebarSection) {
+    if (e.button !== 0) return;
+    const line = e.currentTarget as HTMLElement;
+    const resize = getResizer(below);
+    const startY = e.clientY;
+    const move = (event: PointerEvent) => {
+      // Not for the tiny movements in a double-click.
+      if (!resizing && Math.abs(event.clientY - startY) < 3) return;
+      resizing = below;
+      resize(event.clientY - startY);
+    };
+    line.setPointerCapture(e.pointerId);
+    line.addEventListener('pointermove', move);
+    line.addEventListener('lostpointercapture', () => {
+      line.removeEventListener('pointermove', move);
+      resizing = null;
+    }, { once: true });
+  }
+
+  function resizeWithKeys(e: KeyboardEvent, below: SidebarSection) {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    // Or the file manager would change the selected file too.
+    e.stopPropagation();
+    getResizer(below)(e.key === 'ArrowDown' ? 24 : -24);
   }
 
   // Outlines on the same 16 by 16 grid as the file icons.
@@ -254,23 +343,46 @@
   }
 </script>
 
+{#snippet line(id: SidebarSection)}
+  {#if isOpen[id] && openSections[0] !== id}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <div
+      class="resize-line"
+      class:active={resizing === id}
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize {id}"
+      tabindex="0"
+      title="Drag to resize, double-click for the usual sizes"
+      on:pointerdown={(e) => startResize(e, id)}
+      on:dblclick={() => sidebarSections.resetShares()}
+      on:keydown={(e) => resizeWithKeys(e, id)}
+    ></div>
+  {/if}
+{/snippet}
+
+{#snippet toggle(id: SidebarSection, count: number)}
+  <button class="header-toggle" on:click={() => sidebarSections.toggle(id)} aria-expanded={isOpen[id]}>
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class:turned={!isOpen[id]} aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+    {id}{#if count}&nbsp;({count}){/if}
+  </button>
+{/snippet}
+
 <Sidebar title="Explorer" width={250}>
   {#if loading}
     <div class="loading">Loading...</div>
   {:else}
-    <!-- With Recent shown (file manager), the side bar is split 75% tree / 25% recent,
-         and each part scrolls on its own. Without it (terminal), the tree fills the side bar. -->
-    <div class="navigator-content" class:split={showRecent}>
+    <!-- With Recent shown (file manager), the side bar is split into sections that scroll on
+         their own, can be closed and resized. Without it (terminal), the tree fills the side bar. -->
+    <div class="navigator-content" class:split={showRecent} bind:this={content}>
       <!-- Pinned Section (file manager only) -->
       {#if showRecent}
-      <div class="section pinned-section" class:closed={!pinnedOpen}>
+      <div class="section" data-section="pinned" style={sectionStyle('pinned', isOpen.pinned, shares.pinned)}>
         <div class="section-header">
-          <button class="header-toggle" on:click={() => pinnedOpen = !pinnedOpen} aria-expanded={pinnedOpen}>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class:turned={!pinnedOpen} aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
-            PINNED{#if $pinnedItems.length}&nbsp;({$pinnedItems.length}){/if}
-          </button>
+          {@render line('pinned')}
+          {@render toggle('pinned', $pinnedItems.length)}
         </div>
-        {#if pinnedOpen}
+        {#if isOpen.pinned}
         <div class="scroll-area">
           {#if $pinnedItems.length === 0}
             <div class="empty-message">Right-click a folder or file and choose Pin to Sidebar</div>
@@ -302,10 +414,50 @@
       </div>
       {/if}
 
+      <!-- Playlists, once there are any (file manager only) -->
+      {#if showRecent && $playlists.length}
+      <div class="section" data-section="playlists" style={sectionStyle('playlists', isOpen.playlists, shares.playlists)}>
+        <div class="section-header">
+          {@render line('playlists')}
+          {@render toggle('playlists', $playlists.length)}
+        </div>
+        {#if isOpen.playlists}
+        <div class="scroll-area">
+          <div class="recent-list">
+            {#each $playlists as playlist (playlist.id)}
+              <div class="pin-row">
+                <button
+                  class="recent-item pin-item"
+                  disabled={!playlist.songs.length}
+                  on:click={() => openPlaylist(playlist)}
+                  title={playlist.songs.length ? `Play ${playlist.name} (${playlist.songs.length} song${playlist.songs.length === 1 ? '' : 's'})` : 'No songs in it yet'}
+                >
+                  <svg class="drive-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 12.5V3l7.5-1.5V11"/><circle cx="4" cy="12.5" r="2"/><circle cx="11.5" cy="11" r="2"/></svg>
+                  <span class="recent-name">{playlist.name}</span>
+                </button>
+                <div class="pin-actions">
+                  <button class="pin-btn" on:click={() => deletePlaylist(playlist)} title="Delete playlist" aria-label="Delete playlist {playlist.name}">✕</button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+        {/if}
+      </div>
+      {/if}
+
       <!-- Drives Section -->
-      <div class="section drives-section">
-        <div class="section-header">DRIVES</div>
-        <div class="drives-list scroll-area">
+      <div class="section" data-section="drives" style={showRecent ? sectionStyle('drives', isOpen.drives, shares.drives) : undefined}>
+        <div class="section-header">
+          {#if showRecent}
+            {@render line('drives')}
+            {@render toggle('drives', 0)}
+          {:else}
+            DRIVES
+          {/if}
+        </div>
+        <!-- Only hidden when closed, so the folders opened in it stay open. -->
+        <div class="drives-list scroll-area" class:hidden={showRecent && !isOpen.drives}>
           {#each drives as drive}
             <div class="drive-container">
               <div class="drive-header">
@@ -364,13 +516,15 @@
 
       <!-- Recent Files Section -->
       {#if showRecent}
-      <div class="section recent-section">
+      <div class="section" data-section="recent" style={sectionStyle('recent', isOpen.recent, shares.recent)}>
         <div class="section-header">
-          <span>RECENT</span>
-          {#if $explorerRecentFiles.length > 0}
+          {@render line('recent')}
+          {@render toggle('recent', $explorerRecentFiles.length)}
+          {#if isOpen.recent && $explorerRecentFiles.length > 0}
             <button class="clear-btn" on:click={() => explorerRecentFiles.clear()} title="Clear recent files">Clear</button>
           {/if}
         </div>
+        {#if isOpen.recent}
         <div class="scroll-area">
           {#if $explorerRecentFiles.length === 0}
             <div class="empty-message">No recent files</div>
@@ -393,6 +547,7 @@
             </div>
           {/if}
         </div>
+        {/if}
       </div>
       {/if}
     </div>
@@ -424,24 +579,41 @@
     box-sizing: border-box;
     padding: 0;
     gap: 0;
+    /* For a window too small for all of them. */
+    overflow: hidden auto;
   }
 
-  /* flex-basis 0 + grow 3:1 gives a fixed 75% / 25% split,
-     no matter how much is inside each part. */
-  .split .drives-section {
-    flex: 3 1 0;
-    min-height: 0;
-    padding-top: 8px;
+  .split .section {
+    position: relative;
+    box-sizing: border-box;
   }
+  .split .section + .section { border-top: 1px solid var(--border); }
 
-  /* Pinned takes what it needs, up to a third of the side bar. */
-  .split .pinned-section {
-    flex: 0 1 auto;
-    max-height: 33%;
-    min-height: 0;
-    padding-top: 8px;
-    border-bottom: 1px solid var(--border);
+  /* On the edge between two sections, and easier to grab than it looks. */
+  .resize-line {
+    position: absolute;
+    top: -5px;
+    left: 0;
+    right: 0;
+    height: 9px;
+    z-index: 2;
+    cursor: row-resize;
+    touch-action: none;
+    outline: none;
   }
+  .resize-line::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: transparent;
+    transition: background 0.15s;
+  }
+  .resize-line:hover::after,
+  .resize-line:focus-visible::after,
+  .resize-line.active::after { background: var(--border-focus); }
 
   .header-toggle {
     display: flex;
@@ -456,6 +628,7 @@
     text-transform: inherit;
     cursor: pointer;
   }
+  .split .header-toggle { flex: 1; margin: -8px 0 -8px -12px; padding: 8px 0 8px 12px; }
   .header-toggle svg { transition: transform 0.15s; }
   .header-toggle svg.turned { transform: rotate(-90deg); }
 
@@ -496,12 +669,6 @@
   }
   .pin-btn:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
   .pin-btn:disabled { opacity: 0.3; cursor: default; }
-
-  .split .recent-section {
-    flex: 1 1 0;
-    min-height: 0;
-    border-top: 1px solid var(--border);
-  }
 
   /* Each part scrolls on its own; the section header stays put. */
   .split .scroll-area {
@@ -553,6 +720,7 @@
     display: flex;
     flex-direction: column;
   }
+  .drives-list.hidden { display: none; }
 
   .drive-container {
     display: flex;

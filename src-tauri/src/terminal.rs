@@ -24,20 +24,30 @@ impl Default for TerminalState {
     }
 }
 
+/// Whether a program is in one of the PATH's folders. Looked up here because asking
+/// `where` starts a process, which held up every new PowerShell terminal.
 fn command_exists(cmd: &str) -> bool {
-    if cfg!(target_os = "windows") {
-        std::process::Command::new("where")
-            .arg(cmd)
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
+    let Some(folders) = std::env::var_os("PATH") else { return false };
+    let names = if cfg!(target_os = "windows") && Path::new(cmd).extension().is_none() {
+        let endings = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".into());
+        endings.split(';').filter(|ending| !ending.is_empty()).map(|ending| format!("{cmd}{ending}")).collect()
     } else {
-        std::process::Command::new("which")
-            .arg(cmd)
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
-    }
+        vec![cmd.to_string()]
+    };
+    std::env::split_paths(&folders).any(|folder| {
+        // Not exists(), which can't follow the links that Store apps put in the PATH.
+        names.iter().any(|name| folder.join(name).symlink_metadata().is_ok_and(|found| !found.is_dir()))
+    })
+}
+
+/// Takes the whole characters off the front of what's been read, leaving any that the end
+/// of a read has cut in half to be finished by the next one.
+fn take_text(bytes: &mut Vec<u8>) -> String {
+    let half = (1..=bytes.len().min(3)).find(|back| {
+        std::str::from_utf8(&bytes[bytes.len() - back..]).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+    });
+    let rest = bytes.split_off(bytes.len() - half.unwrap_or(0));
+    String::from_utf8_lossy(&std::mem::replace(bytes, rest)).into_owned()
 }
 
 // ─── Running code from a note ─────────────────────────────────────────────────
@@ -88,12 +98,10 @@ pub fn prepare_script(language: String, code: String) -> Result<String, String> 
     Ok(format!("{program} \"{}\"", path.display()))
 }
 
-#[tauri::command]
-pub fn spawn_terminal(id: String, profile: String, app: AppHandle, state: State<'_, TerminalState>) -> Result<(), String> {
-    let pty_system = native_pty_system();
-
-    let cmd = if cfg!(target_os = "windows") {
-            match profile.as_str() {
+/// The shell for a profile, started in a folder if there is one, or else the home folder.
+fn shell_command(profile: &str, folder: Option<&str>) -> Result<CommandBuilder, String> {
+    let mut cmd = if cfg!(target_os = "windows") {
+            match profile {
                 "pwsh" => {
                     if command_exists("pwsh.exe") {
                         CommandBuilder::new("pwsh.exe")
@@ -119,6 +127,41 @@ pub fn spawn_terminal(id: String, profile: String, app: AppHandle, state: State<
             c
         };
 
+    if let Some(folder) = folder {
+        // It would quietly start in the home folder instead.
+        if !Path::new(folder).is_dir() {
+            return Err(format!("The folder {folder} can't be found"));
+        }
+        cmd.cwd(folder);
+    }
+    Ok(cmd)
+}
+
+#[tauri::command]
+pub async fn spawn_terminal(
+    id: String,
+    profile: String,
+    folder: Option<String>,
+    app: AppHandle,
+    state: State<'_, TerminalState>,
+) -> Result<(), String> {
+    let sessions = state.sessions.clone();
+    // Starting a console and its shell takes a moment, so it's kept off the UI thread.
+    tauri::async_runtime::spawn_blocking(move || start_shell(id, &profile, folder.as_deref(), app, &sessions))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn start_shell(
+    id: String,
+    profile: &str,
+    folder: Option<&str>,
+    app: AppHandle,
+    sessions: &Mutex<HashMap<String, TerminalSession>>,
+) -> Result<(), String> {
+    let pty_system = native_pty_system();
+    let cmd = shell_command(profile, folder)?;
+
     let pair = pty_system.openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())?;
 
@@ -131,19 +174,19 @@ pub fn spawn_terminal(id: String, profile: String, app: AppHandle, state: State<
         writer,
     };
 
-    state.sessions.lock().unwrap().insert(id.clone(), session);
-
     let _child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    sessions.lock().unwrap().insert(id.clone(), session);
     
-    let thread_id = id.clone();
     std::thread::spawn(move || {
-        let mut buffer = [0u8; 1024];
-        while let Ok(n) = reader.read(&mut buffer) {
-            if n == 0 { break; }
-            let data = String::from_utf8_lossy(&buffer[..n]).to_string();
-            
-            let event_name = format!("terminal-output-{}", thread_id);
-            let _ = app.emit(&event_name, data);
+        let event_name = format!("terminal-output-{id}");
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut unsent = Vec::new();
+        while let Ok(n @ 1..) = reader.read(&mut buffer) {
+            unsent.extend_from_slice(&buffer[..n]);
+            let text = take_text(&mut unsent);
+            if !text.is_empty() {
+                let _ = app.emit(&event_name, text);
+            }
         }
     });
 
@@ -191,6 +234,30 @@ mod tests {
     }
 
     #[test]
+    fn characters_cut_in_half_wait_for_the_rest() {
+        let text = "aé€😀z";
+        for at in 0..=text.len() {
+            let mut bytes = text.as_bytes()[..at].to_vec();
+            let first = take_text(&mut bytes);
+            assert!(!first.contains('\u{FFFD}'), "{first}");
+            bytes.extend_from_slice(&text.as_bytes()[at..]);
+            assert_eq!(first + &take_text(&mut bytes), text);
+            assert!(bytes.is_empty());
+        }
+        // Bytes that aren't text at all are still shown, and don't hold anything up.
+        let mut bytes = vec![b'a', 0xFF, b'b'];
+        assert_eq!(take_text(&mut bytes), "a\u{FFFD}b");
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn programs_are_found_in_the_path() {
+        assert!(command_exists("cmd.exe"));
+        assert!(command_exists("cmd"));
+        assert!(!command_exists("surely-not-a-program"));
+    }
+
+    #[test]
     fn only_known_languages_become_scripts() {
         assert_eq!(script_language("python").map(|l| l.0), Some("py"));
         assert_eq!(script_language("lua").map(|l| l.0), Some("lua"));
@@ -215,6 +282,48 @@ mod tests {
         clear_old_scripts(&folder, Duration::ZERO);
         assert!(!path.exists());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_terminal_is_not_started_in_a_missing_folder() {
+        let folder = empty_folder("missing");
+        assert!(shell_command("cmd", folder.to_str()).is_ok());
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(shell_command("cmd", folder.to_str()).is_err());
+    }
+
+    /// Starts real shells: cargo test --lib shells_start -- --ignored
+    #[test]
+    #[ignore]
+    fn shells_start_in_the_folder_asked_for() {
+        for profile in ["pwsh", "cmd", "git-bash"] {
+            let folder = empty_folder("it's a & b é");
+            let pair = native_pty_system()
+                .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+                .unwrap();
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let mut writer = pair.master.take_writer().unwrap();
+            let mut shell = pair.slave.spawn_command(shell_command(profile, folder.to_str()).unwrap()).unwrap();
+            let shown = Arc::new(Mutex::new(String::new()));
+            let shows = shown.clone();
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 1024];
+                while let Ok(n @ 1..) = reader.read(&mut buffer) {
+                    shows.lock().unwrap().push_str(&String::from_utf8_lossy(&buffer[..n]));
+                }
+            });
+            std::thread::sleep(Duration::from_secs(4));
+            write!(writer, "echo hi > here.txt\r").unwrap();
+            let made = (0..50).any(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                folder.join("here.txt").exists()
+            });
+            let _ = shell.kill();
+            let _ = shell.wait();
+            assert!(made, "{profile}: {}", shown.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     /// Needs Python installed: cargo test --lib real_python -- --ignored

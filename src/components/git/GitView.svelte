@@ -5,7 +5,7 @@
   import { currentView } from '$lib/stores/viewStore';
   import { activeTab, fileTabs } from '$lib/stores/fileTabStore';
   import { gitTarget } from '$lib/stores/gitStore';
-  import { openInEditor } from '../filesystem/hooks/useFileActions';
+  import { canOpenInEditor, openInEditor } from '../filesystem/hooks/useFileActions';
   import { markSeen } from '$lib/stores/gitDecorationStore';
 
   // ---- Types (match src-tauri/src/git.rs) ---------------------------------
@@ -266,6 +266,16 @@
     return row.letter !== 'D' && !isFolder(row);
   }
 
+  // Files the editor can't open, by path. Checked when a row is pointed at, which is when
+  // its buttons show, since there can be thousands of rows.
+  let notText = $state<Record<string, boolean>>({});
+
+  async function checkText(row: Row) {
+    if (!status || !canOpen(row)) return;
+    const path = absPath(row.file.path);
+    notText[path] = !(await canOpenInEditor({ path, name: baseName(row.file.path) }));
+  }
+
   function openRow(row: Row) {
     if (!status || !canOpen(row)) return;
     openInEditor({ path: absPath(row.file.path), name: baseName(row.file.path) });
@@ -461,6 +471,8 @@
                   title={row.file.orig_path ? `${row.file.orig_path} → ${row.file.path}` : row.file.path}
                   onclick={() => pick(row)}
                   ondblclick={() => openRow(row)}
+                  onmouseenter={() => checkText(row)}
+                  onfocus={() => checkText(row)}
                   onkeydown={(e) => handleRowKey(e, row)}
                 >
                   <span class="letter l-{row.group === 'conflicts' ? 'conflict' : row.letter}" title={LETTER_NAMES[row.letter] ?? row.letter}>{row.letter}</span>
@@ -473,7 +485,7 @@
                     </span>
                   {/if}
                   <span class="row-actions">
-                    {#if canOpen(row)}
+                    {#if canOpen(row) && notText[absPath(row.file.path)] === false}
                       <button
                         class="mini"
                         title="Open in Editor"

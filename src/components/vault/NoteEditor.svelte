@@ -20,7 +20,7 @@
   import { fileIcon } from '$lib/utils/fileIcons';
   import { fileLinkMarkdown, filePathFromUrl, pathName } from '$lib/utils/fileLinks';
   import {
-    addEditorFlush, noteText, openNoteVersion, pendingLine, pictureToMove, saveAttachment, saveNote, vaultColors, vaultImages, vaultNotes,
+    addEditorFlush, noteText, openNoteVersion, pendingLine, pictureToMove, pictureToView, saveAttachment, saveNote, vaultColors, vaultImages, vaultNotes,
     vaultRoot,
   } from '$lib/stores/vaultStore';
   import {
@@ -288,6 +288,7 @@
     },
     runsRightAway: () => get(settings).vaultRunPressEnter,
     movePicture,
+    viewPicture: (src, name) => pictureToView.set({ src, name }),
   };
 
   function sendToSticky(content: string, language: string | null) {
@@ -492,14 +493,16 @@
     '.cm-task-done': { color: 'var(--text-muted)', textDecoration: 'line-through' },
     // Keeps a picture from adding an empty line above and below it.
     '.cm-image': { display: 'inline-block', verticalAlign: 'bottom', maxWidth: '100%', position: 'relative' },
-    '.cm-image-move': {
-      position: 'absolute', top: '12px', right: '6px', opacity: '0', transition: 'opacity .12s',
-      padding: '3px 9px', borderRadius: '5px', border: '1px solid var(--border)', cursor: 'pointer',
+    '.cm-image-tools': {
+      position: 'absolute', top: '12px', right: '6px', display: 'flex', gap: '6px', opacity: '0', transition: 'opacity .12s',
+    },
+    '.cm-image-tools button': {
+      whiteSpace: 'nowrap', padding: '3px 9px', borderRadius: '5px', border: '1px solid var(--border)', cursor: 'pointer',
       background: 'var(--bg-panel)', color: 'var(--text-main)', font: '12px var(--font-global)',
     },
-    '.cm-image:hover .cm-image-move, .cm-image-move:focus-visible': { opacity: '1' },
-    '.cm-image-move:hover': { borderColor: 'var(--border-focus)' },
-    '.cm-image img': { display: 'block', maxWidth: '100%', maxHeight: '70vh', margin: '6px 0', borderRadius: '4px' },
+    '.cm-image:hover .cm-image-tools, .cm-image-tools:focus-within': { opacity: '1' },
+    '.cm-image-tools button:hover': { borderColor: 'var(--border-focus)' },
+    '.cm-image img': { display: 'block', maxWidth: '100%', maxHeight: '70vh', margin: '6px 0', borderRadius: '4px', cursor: 'zoom-in' },
     '.cm-image-missing': { color: 'var(--text-muted)', fontStyle: 'italic', fontSize: '0.9em' },
     '.cm-table-holder': { padding: '8px 6px', overflowX: 'auto' },
     '.cm-table': { borderCollapse: 'collapse', cursor: 'text', fontSize: '0.95em' },

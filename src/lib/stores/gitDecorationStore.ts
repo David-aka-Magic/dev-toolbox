@@ -1,6 +1,7 @@
 import { writable, get } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { settings } from './settingsStore';
+import { currentView } from './viewStore';
 
 /**
  * Git dots for the File Manager.
@@ -90,6 +91,11 @@ export function refreshGitDecorations(fresh = false) {
   for (const key of watchers.keys()) refreshFolder(key, fresh);
 }
 
+/** Whether the tool on screen shows dots: the terminal does in the folders beside it. */
+function dotsOnScreen() {
+  return ['files', 'terminal'].includes(get(currentView));
+}
+
 function enabled() {
   return get(settings).fileShowGitStatus !== false;
 }
@@ -122,9 +128,15 @@ function sameRecord(a: Record<string, string> | undefined, b: Record<string, str
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('focus', () => refreshGitDecorations());
+  window.addEventListener('focus', () => {
+    if (dotsOnScreen()) refreshGitDecorations();
+  });
+  // Catches up on whatever changed while another tool was open.
+  currentView.subscribe(() => {
+    if (dotsOnScreen()) refreshGitDecorations();
+  });
   window.setInterval(() => {
-    if (!document.hidden && document.hasFocus()) refreshGitDecorations();
+    if (!document.hidden && document.hasFocus() && dotsOnScreen()) refreshGitDecorations();
   }, REFRESH_MS);
 
   // Turning the setting off clears the dots; turning it on fetches them again.

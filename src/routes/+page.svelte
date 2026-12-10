@@ -1,33 +1,90 @@
 <script lang="ts">
+  import { onMount, type Component } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
   import { currentView } from '$lib/stores/viewStore';
   import { currentPath as terminalPath } from '$lib/stores/path';
+  import { isSettingsOpen } from '$lib/stores/settingsStore';
+  import { saveBackground } from '$lib/stores/theme';
   // Layout Components
   import TitleBar from '../components/layout/TitleBar.svelte';
   import NavBar from '../components/layout/NavBar.svelte';
-  import SettingsModal from '../components/layout/SettingsModal.svelte';
   import CommandPalette from '../components/layout/CommandPalette.svelte';
   import ScreenshotShortcut from '../components/layout/ScreenshotShortcut.svelte';
+  // The terminal is what the app opens on
+  import TerminalView from '../components/terminal/TerminalView.svelte';
+  import FileNavigator from '../components/filesystem/FileNavigator.svelte';
 
   // The part of the window the tools fill; Ctrl+Alt+S takes a picture of it.
   let viewport = $state<HTMLElement>();
 
-  // Views
-  import TerminalView from '../components/terminal/TerminalView.svelte';
-  import FileManager from '../components/filesystem/FileManager.svelte';
-  import FileNavigator from '../components/filesystem/FileNavigator.svelte';
-  import EditorView from '../components/editor/EditorView.svelte';
-  import ApiTester from '../components/apitester/ApiTester.svelte';
-  import PlannerView from '../components/planner/PlannerView.svelte';
-  import GanttView from '../components/gantt/GanttView.svelte';
-  import GitView from '../components/git/GitView.svelte';
-  import SystemMonitor from '../components/system/SystemMonitor.svelte';
-  import DevUtils from '../components/utils/DevUtils.svelte';
-  import NoteBoard from '../components/notes/NoteBoard.svelte';
-  import SqlView from '../components/sql/SqlView.svelte';
-  import VaultView from '../components/vault/VaultView.svelte';
+  // Everything else is loaded once the window is up, so that the app opens right away.
+  // All of it does get loaded, even tools that are never opened: the Planner's reminders,
+  // links between sticky notes and the Vault, and the tools' shortcuts depend on it. Those
+  // others rely on come first. A tool that's opened before its turn jumps the queue.
+  type Part = Component<{ active?: boolean }>;
+  const parts: Record<string, () => Promise<{ default: unknown }>> = {
+    notes: () => import('../components/notes/NoteBoard.svelte'),
+    vault: () => import('../components/vault/VaultView.svelte'),
+    files: () => import('../components/filesystem/FilesView.svelte'),
+    planner: () => import('../components/planner/PlannerView.svelte'),
+    settings: () => import('../components/layout/SettingsModal.svelte'),
+    editor: () => import('../components/editor/EditorView.svelte'),
+    git: () => import('../components/git/GitView.svelte'),
+    gantt: () => import('../components/gantt/GanttView.svelte'),
+    api: () => import('../components/apitester/ApiTester.svelte'),
+    sql: () => import('../components/sql/SqlView.svelte'),
+    system: () => import('../components/system/SystemMonitor.svelte'),
+    utils: () => import('../components/utils/DevUtils.svelte'),
+  };
+  const TOOLS = Object.keys(parts).filter((id) => id !== 'settings');
+
+  let loaded = $state.raw<Record<string, Part>>({});
+  const SettingsModal = $derived(loaded.settings);
+
+  async function load(id: string) {
+    if (loaded[id] || !parts[id]) return;
+    try {
+      const part = (await parts[id]()).default as Part;
+      if (!loaded[id]) loaded = { ...loaded, [id]: part };
+    } catch (e) {
+      console.error(`Could not load ${id}:`, e);
+    }
+  }
+
+  $effect(() => {
+    load($currentView);
+  });
+  $effect(() => {
+    if ($isSettingsOpen) load('settings');
+  });
+
+  /** Waits for a quiet moment, so that typing in the terminal isn't held up. */
+  const quiet = () => new Promise<void>((done) => requestIdleCallback(() => done(), { timeout: 1000 }));
+
+  onMount(() => {
+    // Only there to cover the time before the theme's own styles are in place.
+    document.documentElement.style.removeProperty('background');
+    saveBackground();
+
+    let gone = false;
+    const timer = setTimeout(async () => {
+      invoke('restore_floating_sticky_notes').catch((e) => console.error('Could not reopen sticky notes:', e));
+      for (const id of Object.keys(parts)) {
+        await quiet();
+        if (gone) return;
+        await load(id);
+      }
+    }, 200);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
+  });
 </script>
 
-<SettingsModal />
+{#if SettingsModal}
+  <SettingsModal />
+{/if}
 <CommandPalette />
 <ScreenshotShortcut area={viewport} />
 
@@ -54,52 +111,14 @@
         </div>
       </div>
 
-      <div class="view-layer files-layout" style:display={$currentView === 'files' ? 'flex' : 'none'}>
-        <FileManager />
-        <div class="sidebar-panel">
-          <FileNavigator />
+      {#each TOOLS as id (id)}
+        {@const Tool = loaded[id]}
+        <div class="view-layer" style:display={$currentView === id ? 'block' : 'none'}>
+          {#if Tool}
+            <Tool active={$currentView === id} />
+          {/if}
         </div>
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'editor' ? 'block' : 'none'}>
-         <EditorView />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'api' ? 'block' : 'none'}>
-         <ApiTester />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'sql' ? 'block' : 'none'}>
-        <SqlView />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'planner' ? 'block' : 'none'}>
-        <PlannerView />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'gantt' ? 'block' : 'none'}>
-        <GanttView />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'vault' ? 'block' : 'none'}>
-        <VaultView active={$currentView === 'vault'} />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'notes' ? 'block' : 'none'}>
-        <NoteBoard active={$currentView === 'notes'} />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'git' ? 'block' : 'none'}>
-        <GitView />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'system' ? 'block' : 'none'}>
-        <SystemMonitor active={$currentView === 'system'} />
-      </div>
-
-      <div class="view-layer" style:display={$currentView === 'utils' ? 'block' : 'none'}>
-        <DevUtils />
-      </div>
+      {/each}
     </div>
   </div>
 </div>
@@ -153,10 +172,6 @@
 
   .terminal-layout { 
     flex-direction: row; 
-  }
-
-  .files-layout {
-    flex-direction: row;
   }
 
   .terminal-area {

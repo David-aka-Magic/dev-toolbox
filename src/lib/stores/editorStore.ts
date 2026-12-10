@@ -36,7 +36,10 @@ export async function openFileInEditor(path: string, name: string) {
     return;
   }
 
-  const text = await invoke<string>('read_file', { path });
+  const text = await invoke<string>('read_file', { path }).catch((e) => {
+    if (!String(e).includes('valid UTF-8')) throw e;
+    throw `${name} isn't a text file, so the editor can't open it.`;
+  });
   const tab: EditorTab = {
     id: crypto.randomUUID(),
     name,

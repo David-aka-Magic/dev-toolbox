@@ -7,6 +7,7 @@
 
 use rusqlite::Connection;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -353,7 +354,7 @@ fn report_drop_on_main(app: &AppHandle, note: &WebviewWindow, id: &str, grab_x: 
 
 /// Reopen the windows of notes that were floating when the app last closed: one for
 /// each note, and one for each stack.
-pub fn restore_windows(app: &AppHandle) -> Result<(), String> {
+fn restore_windows(app: &AppHandle) -> Result<(), String> {
     let mut stacks = std::collections::HashSet::new();
     for note in with_db(app, sticky_db::list)?.iter().filter(|n| n.popped_out) {
         if let Some(stack) = &note.stack {
@@ -369,6 +370,18 @@ pub fn restore_windows(app: &AppHandle) -> Result<(), String> {
 }
 
 // ─── Commands ─────────────────────────────────────────────────────────────────
+
+/// Put the notes that were floating when the app closed back on screen. The main window
+/// asks for this once it's up: each note is a window of its own, and would hold it up.
+#[tauri::command]
+pub async fn restore_floating_sticky_notes(app: AppHandle) -> Result<(), String> {
+    static RESTORED: AtomicBool = AtomicBool::new(false);
+    // The page can load again while the app is running, with the notes still there.
+    if RESTORED.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    restore_windows(&app)
+}
 
 #[tauri::command]
 pub fn get_sticky_notes(app: AppHandle) -> Result<Vec<StickyNote>, String> {

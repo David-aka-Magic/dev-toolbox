@@ -11,7 +11,7 @@
   } from '$lib/stores/commandStore';
   import { DEV_UTILITIES } from '$lib/devutils/tools';
   import { isSettingsOpen, settings, settingsSection } from '$lib/stores/settingsStore';
-  import { createTerminal } from '$lib/stores/terminalStore';
+  import { createTerminal, splitTerminal } from '$lib/stores/terminalStore';
   import { theme, themeOptions } from '$lib/stores/theme';
   import { openNote, vaultNotes } from '$lib/stores/vaultStore';
   import { currentView, devUtilsTool } from '$lib/stores/viewStore';
@@ -47,6 +47,26 @@
       run: () => {
         goTo('terminal');
         createTerminal();
+      },
+    },
+    {
+      id: 'terminal:split-right',
+      title: 'Split terminal to the right',
+      group: 'Terminal',
+      keywords: 'shell console pane side by side screen',
+      run: () => {
+        goTo('terminal');
+        splitTerminal('row');
+      },
+    },
+    {
+      id: 'terminal:split-below',
+      title: 'Split terminal below',
+      group: 'Terminal',
+      keywords: 'shell console pane down screen',
+      run: () => {
+        goTo('terminal');
+        splitTerminal('column');
       },
     },
     ...DEV_UTILITIES.map((tool) => ({

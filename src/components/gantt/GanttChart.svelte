@@ -13,7 +13,6 @@
   import GanttTaskBar from './GanttTaskBar.svelte';
   import ProjectModal from './ProjectModal.svelte';
   import TaskModal    from './TaskModal.svelte';
-  import html2canvas from 'html2canvas';
   import { save, open as openDialog } from '@tauri-apps/plugin-dialog';
   import { confirmAction } from '$lib/utils/confirmDialog';
   import { invoke } from '@tauri-apps/api/core';
@@ -995,6 +994,7 @@
     if (!chartBodyEl) return;
     isExporting = true; exportDropdownOpen = false;
     try {
+      const { default: html2canvas } = await import('html2canvas');
       const canvas = await html2canvas(chartBodyEl, { scale: 2, useCORS: true, logging: false });
       const base64 = canvas.toDataURL('image/png').split(',')[1];
       const filePath = await save({

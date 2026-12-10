@@ -23,10 +23,12 @@
   import { fileSelection, selectedFiles } from './hooks/useFileSelection';
   import { fileDragDrop } from './hooks/useFileDragDrop';
   import { thumbnailLoader } from './hooks/useThumbnailLoader';
-  import { joinPath } from './hooks/fileUtils';
+  import { openTerminalIn } from '$lib/stores/terminalStore';
+  import AddToPlaylist from '../media/AddToPlaylist.svelte';
+  import { isAudioFile, joinPath, parentPath } from './hooks/fileUtils';
 
   import { getMenuOptions } from './hooks/useContextMenu';
-  import { openFile, openInEditor, openWithDoubleClickAction, openWithDefaultApp, createItem, renameFile, deleteFiles } from './hooks/useFileActions';
+  import { canOpenInEditor, openFile, openInEditor, openWithDoubleClickAction, openWithDefaultApp, createItem, renameFile, deleteFiles } from './hooks/useFileActions';
   import { copySelectedFiles, cutSelectedFiles, pasteFiles } from './hooks/useClipboardActions';
   import { handleKeyDown as onKeyDown } from './hooks/useKeyboardShortcuts';
   import type { KeyboardContext } from './hooks/useKeyboardShortcuts';
@@ -43,9 +45,12 @@
   // Bumped on every right-click so the menu is rebuilt for the new target,
   // even when a menu is already open.
   let menuKey = 0;
+  let menuCanEdit = false;
 
   let renamingFile: string | null = null;
   let creationType: 'folder' | 'file' | null = null;
+
+  let songsToAdd: { path: string; name: string }[] = [];
 
   let showDetailsModal = false;
   let detailsModalFile: any = null;
@@ -114,20 +119,13 @@
     return name;
   }
 
-  function parentOf(path: string) {
-    const i = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
-    if (i < 0) return path;
-    const parent = path.slice(0, i);
-    return parent.endsWith(':') ? parent + '\\' : parent;
-  }
-
   function openHit(hit: SearchHit) {
     if (hit.is_dir) fileTabs.updateActivePath(hit.path);
     else openWithDoubleClickAction(hit);
   }
 
   function revealHit(hit: SearchHit) {
-    const parent = parentOf(hit.path);
+    const parent = parentPath(hit.path);
     clearSearch();
     if (parent === $activeTab?.path) {
       loadFiles(parent, hit.name);
@@ -270,7 +268,7 @@
     }
   }
 
-  function handleItemContextMenu(detail: any) {
+  async function handleItemContextMenu(detail: any) {
     const { event: mouseEvent, fileName } = detail;
     // Stop the event here so it doesn't also reach the background handler
     // (handleContextMenu), which would reset the target and show the background menu.
@@ -294,6 +292,14 @@
       menuSelection = new Set(currentSelection);
     }
 
+    // The menu waits for this, so that its options don't move once it's open.
+    showMenu = false;
+    const opening = menuKey;
+    const file = files.find(f => f.name === fileName);
+    const canEdit = !!file && !file.is_dir && await canOpenInEditor(file);
+    // Something else was right-clicked in the meantime.
+    if (opening !== menuKey) return;
+    menuCanEdit = canEdit;
     showMenu = true;
   }
 
@@ -413,6 +419,11 @@
       return;
     }
 
+    if (action === 'open_terminal') {
+      openTerminalIn(targetFile?.is_dir ? targetFile.path : currentPath);
+      return;
+    }
+
     if (!targetFileName) return;
 
     if (action === 'paste_into' && targetFile?.is_dir) {
@@ -431,6 +442,13 @@
 
     if (action === 'open_new_tab' && targetFile?.is_dir) {
       fileTabs.addTab(targetFile.path);
+      return;
+    }
+
+    if (action === 'add_to_playlist') {
+      // With several files selected (including this one), all the songs among them.
+      const several = currentSelection.has(targetFileName);
+      songsToAdd = sortedFiles.filter(f => !f.is_dir && isAudioFile(f.name) && (several ? currentSelection.has(f.name) : f.name === targetFileName));
       return;
     }
 
@@ -525,6 +543,7 @@
       onopen={openHit}
       onreveal={revealHit}
       ondetails={(hit) => { detailsModalFile = hit; showDetailsModal = true; }}
+      onaddtoplaylist={(hit) => { songsToAdd = [hit]; }}
     />
   {:else}
   {#if $searchQuery.trim() && ranks}
@@ -593,12 +612,16 @@
       <ContextMenu
         x={menuX}
         y={menuY}
-        options={getMenuOptions(menuTargetFile, files, menuHasGitDot, $activeTab?.path ?? '')}
+        options={getMenuOptions(menuTargetFile, files, menuHasGitDot, $activeTab?.path ?? '', menuCanEdit)}
         targetFile={menuTargetFile}
         onclose={() => { showMenu = false; }}
         onclick={handleMenuAction}
       />
     {/key}
+  {/if}
+
+  {#if songsToAdd.length}
+    <AddToPlaylist songs={songsToAdd} onclose={() => { songsToAdd = []; }} />
   {/if}
 
   <FileDetailsModal

@@ -101,12 +101,6 @@ pub fn run() {
             app.manage(sticky_db::StickyDb(std::sync::Mutex::new(sconn)));
             info!("setup: sticky notes DB initialized");
 
-            // Notes that were floating when the app closed go back on screen. A problem
-            // here shouldn't stop the app from starting.
-            if let Err(e) = sticky_commands::restore_windows(app.handle()) {
-                error!("setup: could not reopen sticky notes: {e}");
-            }
-
             // ── System tray ──────────────────────────────────────────────
             let show_item = MenuItemBuilder::with_id("show", "Show").build(app)?;
             let hide_item = MenuItemBuilder::with_id("hide", "Hide").build(app)?;
@@ -229,6 +223,7 @@ pub fn run() {
             files::move_item,
             files::copy_item,
             files::read_file,
+            files::is_text_file,
             files::write_file,
             files::read_file_base64,
             files::extract_video_thumbnail,
@@ -238,6 +233,7 @@ pub fn run() {
             files::get_available_drives,
             files::save_screenshot,
             files::get_playable_video,
+            files::convert_audio,
             files::get_file_info,
 
             file_settings::get_thumbnail_cache_size,
@@ -321,6 +317,7 @@ pub fn run() {
             sticky_commands::return_sticky_note,
             sticky_commands::show_floating_sticky_notes,
             sticky_commands::focus_sticky_note,
+            sticky_commands::restore_floating_sticky_notes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

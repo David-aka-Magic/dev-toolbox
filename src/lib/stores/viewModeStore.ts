@@ -56,6 +56,10 @@ export function toggleSort(field: SortField) {
   });
 }
 
+// Much faster than localeCompare, which shows in folders with thousands of files.
+const names = new Intl.Collator(undefined, { sensitivity: 'base' });
+const extensions = new Intl.Collator();
+
 /**
  * Sort files based on current configuration
  */
@@ -70,7 +74,7 @@ export function sortFiles(files: any[], config: SortConfig): any[] {
     
     switch (config.field) {
       case 'name':
-        comparison = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+        comparison = names.compare(a.name, b.name);
         break;
       case 'size':
         comparison = (a.size || 0) - (b.size || 0);
@@ -81,7 +85,7 @@ export function sortFiles(files: any[], config: SortConfig): any[] {
       case 'type':
         const extA = a.name.split('.').pop() || '';
         const extB = b.name.split('.').pop() || '';
-        comparison = extA.localeCompare(extB);
+        comparison = extensions.compare(extA, extB);
         break;
     }
     

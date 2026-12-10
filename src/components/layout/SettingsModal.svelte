@@ -32,6 +32,7 @@ import { currentView } from '$lib/stores/viewStore';
 
   // The newest backup, found again when the backups folder changes.
   $effect(() => {
+    if (!$isSettingsOpen) return;
     void $settings.vaultBackupPath;
     void $settings.vaultPath;
     refreshBackupStatus();

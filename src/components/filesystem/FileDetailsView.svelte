@@ -4,6 +4,7 @@
   import { thumbnails } from './hooks/useThumbnailLoader';
   import { sortConfig, toggleSort, type SortField } from '$lib/stores/viewModeStore';
   import FileCreationDialog from './FileCreationDialog.svelte';
+  import HistoryButtons from './HistoryButtons.svelte';
   import { settings } from '$lib/stores/settingsStore';
   import { getDisplayName } from './hooks/fileUtils';
   import FileIcon from '../ui/FileIcon.svelte';
@@ -175,6 +176,11 @@
   on:click={handleBackgroundClick}
   role="presentation"
 >
+  <div class="toolbar">
+    <HistoryButtons />
+    <span class="file-count">{files.length} items</span>
+  </div>
+
   <!-- Column Headers -->
   <div class="header-row">
     <div class="col-icon"></div>
@@ -266,6 +272,21 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .file-count {
+    font-size: 11px;
+    color: var(--text-muted);
+    opacity: 0.8;
   }
 
   .header-row {

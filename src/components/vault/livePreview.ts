@@ -42,6 +42,8 @@ export type LivePreviewOptions = {
   runsRightAway: () => boolean;
   /** Moves a picture to another note: where its text starts, and the text itself. */
   movePicture?: (from: number, source: string) => void;
+  /** Shows a picture larger, to zoom in on. */
+  viewPicture: (src: string, name: string) => void;
 };
 
 export type FencedBlock = { code: string; language: string };
@@ -134,8 +136,8 @@ class ImageWidget extends WidgetType {
     readonly width: number | null,
     readonly written: string,
     /** The text the picture stands in for, such as ![[photo.png]]. */
-    readonly source: string = '',
-    readonly onmove?: (from: number, source: string) => void,
+    readonly source: string,
+    readonly options: LivePreviewOptions,
   ) {
     super();
   }
@@ -161,28 +163,43 @@ class ImageWidget extends WidgetType {
     // It's taller once it has loaded, so the editor has to measure again.
     image.addEventListener('load', () => view.requestMeasure());
     image.addEventListener('error', notFound);
+    image.title = 'Click to zoom';
+    // Dragged by accident, a picture could be dropped back into the note as a copy.
+    image.draggable = false;
+    const { src } = this;
+    image.addEventListener('click', () => {
+      const address = this.written.replace(/^<(.*)>$/, '$1');
+      const name = address.startsWith('data:') ? '' : address.split(/[\\/]/).pop();
+      this.options.viewPicture(src, name || this.alt || 'Picture');
+    });
     holder.append(image);
+    // Clicking shouldn't put the cursor on the line, which would turn the picture back into text.
+    holder.addEventListener('mousedown', (event) => event.preventDefault());
 
-    const onmove = this.onmove;
-    if (onmove && this.source) {
-      const move = document.createElement('button');
-      move.type = 'button';
-      move.className = 'cm-image-move';
-      move.textContent = 'Move to note…';
-      move.title = 'Move this picture to the end of another note';
-      // Clicking shouldn't put the cursor on the line, which would turn the picture back into text.
-      move.addEventListener('mousedown', (event) => event.preventDefault());
-      move.addEventListener('click', (event) => {
-        event.preventDefault();
-        onmove(view.posAtDOM(holder), this.source);
-      });
-      holder.append(move);
+    const tools = document.createElement('span');
+    tools.className = 'cm-image-tools';
+    const button = (text: string, title: string, onclick: () => void) => {
+      const made = document.createElement('button');
+      made.type = 'button';
+      made.textContent = text;
+      made.title = title;
+      made.addEventListener('click', onclick);
+      tools.append(made);
+    };
+    button('Edit', "Show this picture's text, to change or delete it", () => {
+      view.dispatch({ selection: { anchor: view.posAtDOM(holder) + this.source.length } });
+      view.focus();
+    });
+    const { movePicture } = this.options;
+    if (movePicture) {
+      button('Move to note…', 'Move this picture to the end of another note', () => movePicture(view.posAtDOM(holder), this.source));
     }
+    holder.append(tools);
     return holder;
   }
-  // So that clicking a picture puts the cursor on its line, to edit it; the button is its own.
+  // Clicks are handled above, except on a picture that wasn't found: that goes to its text.
   ignoreEvent(event: Event) {
-    return event.target instanceof HTMLElement && !!event.target.closest('.cm-image-move');
+    return event.target instanceof Element && !!event.target.closest('.cm-image');
   }
 }
 
@@ -490,7 +507,7 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
             const address = doc.sliceString(url.from, url.to);
             const { alt, width } = splitImageSize(doc.sliceString(marks[0].to, marks[1].from));
             const source = doc.sliceString(ref.from, ref.to);
-            const widget = new ImageWidget(options.imageSrc(address, false), alt, width, address, source, options.movePicture);
+            const widget = new ImageWidget(options.imageSrc(address, false), alt, width, address, source, options);
             found.push(Decoration.replace({ widget }).range(ref.from, ref.to));
             return false;
           }
@@ -579,7 +596,7 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
         if (!isActive(linkFrom)) {
           const { width } = splitImageSize(`${link.suffix.replace(/^\|?/, '|')}`);
           const source = doc.sliceString(linkFrom - 1, linkTo);
-          const widget = new ImageWidget(options.imageSrc(target, true), target, width, target, source, options.movePicture);
+          const widget = new ImageWidget(options.imageSrc(target, true), target, width, target, source, options);
           found.push(Decoration.replace({ widget }).range(linkFrom - 1, linkTo));
         }
         continue;

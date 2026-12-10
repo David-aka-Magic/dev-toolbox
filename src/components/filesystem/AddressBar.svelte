@@ -256,11 +256,6 @@
     <PinnedButton />
 
     <ViewModeSelector />
-
-    <div class="nav-controls">
-      <button class="nav-btn" disabled={!$activeTab || $activeTab.historyIndex <= 0} on:click={() => fileTabs.goBack()}>&lt;</button>
-      <button class="nav-btn" disabled={!$activeTab || $activeTab.historyIndex >= $activeTab.history.length - 1} on:click={() => fileTabs.goForward()}>&gt;</button>
-    </div>
 </div>
 
 <style>
@@ -272,19 +267,6 @@
     padding-right: 10px; 
     gap: 8px;
   }
-  .nav-controls { display: flex; gap: 2px; margin-left: 6px; -webkit-app-region: no-drag; }
-  
-  .nav-btn { 
-    background: transparent; border: none; 
-    color: var(--text-muted);
-    width: 22px; height: 22px; border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-weight: bold; 
-  }
-  .nav-btn:hover:not(:disabled) { 
-    background: var(--hover-bg);
-    color: var(--text-main);
-  }
-  .nav-btn:disabled { color: var(--text-muted); opacity: 0.3; cursor: default; }
-
   .address-bar { 
     flex: 1; height: 22px;
     background: var(--bg-input);

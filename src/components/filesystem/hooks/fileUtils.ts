@@ -9,6 +9,9 @@ export const imageExtensions = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg
 // Video extensions - show icon, don't load
 export const videoExtensions = ['mp4', 'webm', 'ogg', 'mov', 'avi', 'mkv', 'm4v'];
 
+// Sound files the audio player opens
+export const audioExtensions = ['mp3', 'wav', 'flac', 'm4a'];
+
 /**
  * Cross-platform path joining
  */
@@ -30,6 +33,14 @@ export function normalizePath(p: string): string {
 export function isSamePath(a: string, b: string): boolean {
   if (!a || !b) return false;
   return normalizePath(a) === normalizePath(b);
+}
+
+/** The folder that something is in. */
+export function parentPath(path: string): string {
+  const i = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+  if (i < 0) return path;
+  const parent = path.slice(0, i);
+  return parent.endsWith(':') ? parent + '\\' : parent;
 }
 
 /** True if `child` is somewhere inside `parent` (not equal to it). */
@@ -62,6 +73,25 @@ export function isImageFile(filename: string): boolean {
 export function isVideoFile(filename: string): boolean {
   const ext = filename.split('.').pop()?.toLowerCase();
   return ext ? videoExtensions.includes(ext) : false;
+}
+
+/**
+ * Check if a file is a sound file based on extension
+ */
+export function isAudioFile(filename: string): boolean {
+  const ext = filename.split('.').pop()?.toLowerCase();
+  return ext ? audioExtensions.includes(ext) : false;
+}
+
+export function isPdfFile(filename: string): boolean {
+  return /\.pdf$/i.test(filename);
+}
+
+/** A file's size to show, such as "1.4 MB". */
+export function formatFileSize(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = bytes < 1 ? 0 : Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${parseFloat((bytes / 1024 ** i).toFixed(1))} ${units[i]}`;
 }
 
 /**

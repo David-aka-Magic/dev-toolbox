@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -5,7 +6,7 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 use tauri::command;
 use base64::{Engine as _, engine::general_purpose};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::Semaphore;
 use crate::file_settings::{get_cache_dir, get_preview_cache_dir};
 
@@ -161,26 +162,7 @@ pub async fn get_available_drives() -> Result<Vec<DriveInfo>, String> {
                 let drive_path = format!("{}:\\", drive_letter);
                 
                 if Path::new(&drive_path).exists() {
-                    let mut cmd = Command::new("cmd");
-                    cmd.args(["/C", "vol", &drive_path])
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::null());
-                    
-                    const CREATE_NO_WINDOW: u32 = 0x08000000;
-                    cmd.creation_flags(CREATE_NO_WINDOW);
-                    
-                    let label = if let Ok(output) = cmd.output() {
-                        let output_str = String::from_utf8_lossy(&output.stdout);
-                        output_str.lines()
-                            .find(|line| line.contains("Volume in drive"))
-                            .and_then(|line| {
-                                line.split("is").nth(1).map(|s| s.trim().to_string())
-                            })
-                            .filter(|s| !s.is_empty())
-                    } else {
-                        None
-                    };
-                    
+                    let label = get_drive_label(&drive_path);
                     let drive_type = get_drive_type(&drive_path);
                     
                     drives.push(DriveInfo {
@@ -207,6 +189,27 @@ pub async fn get_available_drives() -> Result<Vec<DriveInfo>, String> {
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
+}
+
+/// The name given to a drive, if it has one.
+#[cfg(target_os = "windows")]
+fn get_drive_label(path: &str) -> Option<String> {
+    let path_wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut name = [0u16; 261];
+    let found = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW(
+            path_wide.as_ptr(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    (found != 0 && end > 0).then(|| String::from_utf16_lossy(&name[..end]))
 }
 
 #[cfg(target_os = "windows")]
@@ -256,10 +259,14 @@ pub async fn read_directory(path: String) -> Result<Vec<FileEntry>, String> {
                         continue;
                     }
 
-                    let is_dir = path_buf.is_dir();
                     let path_str = path_buf.to_string_lossy().to_string();
 
-                    let (size, modified) = match fs::metadata(&path_buf) {
+                    // Windows lists these details along with the names, so nothing has to be
+                    // opened to get them, except for what a link leads to.
+                    let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+                    let meta = if is_link { fs::metadata(&path_buf) } else { entry.metadata() };
+                    let is_dir = meta.as_ref().is_ok_and(|meta| meta.is_dir());
+                    let (size, modified) = match meta {
                         Ok(meta) => {
                             let size = if is_dir { None } else { Some(meta.len()) };
                             let modified = meta.modified().ok().and_then(|time| {
@@ -281,7 +288,7 @@ pub async fn read_directory(path: String) -> Result<Vec<FileEntry>, String> {
             }
         }
 
-        entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
         Ok(entries)
     })
     .await
@@ -443,6 +450,53 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 pub async fn read_file(path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         fs::read_to_string(&path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+}
+
+/// How much of a file is_text reads to tell what it is.
+const TEXT_CHECK_BYTES: u64 = 64 * 1024;
+
+/// Whether a file looks like text the editor can open, going by what's in it rather than its name.
+fn is_text(path: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut start = Vec::new();
+    file.take(TEXT_CHECK_BYTES).read_to_end(&mut start).map_err(|e| e.to_string())?;
+    if start.contains(&0) {
+        return Ok(false);
+    }
+    Ok(match std::str::from_utf8(&start) {
+        Ok(_) => true,
+        // Reading only the start can cut the last character in half, which is fine.
+        Err(e) => e.error_len().is_none() && start.len() as u64 == TEXT_CHECK_BYTES,
+    })
+}
+
+/// Files kept online only (OneDrive, say) would be downloaded just by looking inside.
+#[cfg(target_os = "windows")]
+fn is_online_only(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS
+    const ONLINE_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+    fs::metadata(path).is_ok_and(|m| m.file_attributes() & ONLINE_ONLY != 0)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_online_only(_path: &Path) -> bool {
+    false
+}
+
+/// Whether the editor can open a file, or None if that can't be told without downloading it.
+#[command]
+pub async fn is_text_file(path: String) -> Result<Option<bool>, String> {
+    tokio::task::spawn_blocking(move || {
+        let path = Path::new(&path);
+        if is_online_only(path) {
+            return Ok(None);
+        }
+        is_text(path).map(Some)
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
@@ -671,6 +725,32 @@ pub async fn save_screenshot(path: String, data: String) -> Result<(), String> {
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+/// Held while a file is converted, so that going away from it in the viewer and back again
+/// waits for the first conversion instead of starting another.
+fn conversion_lock(output: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    LOCKS.lock().unwrap().entry(output.to_path_buf()).or_default().clone()
+}
+
+/// A copy of a sound file that the player can play, for the kinds it can't, such as Apple
+/// Lossless. FLAC, so nothing is lost. Kept with the previews, which have a size limit.
+#[command]
+pub async fn convert_audio(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let cached = get_preview_cache_dir()?.join(format!("{}.flac", cache_key(Path::new(&path), "audio")?));
+        let lock = conversion_lock(&cached);
+        let _converting = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.exists() {
+            return Ok(cached.to_string_lossy().to_string());
+        }
+        let args = ["-v", "error", "-i", &path, "-map", "0:a:0", "-f", "flac"].map(String::from);
+        ffmpeg_to_cache(&find_ffmpeg()?, &args, &cached)?;
+        Ok(cached.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+}
+
 #[command]
 pub async fn get_playable_video(path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
@@ -708,11 +788,17 @@ pub async fn get_playable_video(path: String) -> Result<String, String> {
         
         let output_path = temp_dir.join(format!("{}.mp4", hash));
         
+        let lock = conversion_lock(&output_path);
+        let _converting = lock.lock().unwrap_or_else(|e| e.into_inner());
+
         // If already transcoded with same hash, return cached version
         if output_path.exists() {
             return Ok(output_path.to_string_lossy().to_string());
         }
         
+        // Under another name until it's finished, so that half a video is never played.
+        let unfinished = output_path.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
+
         // Transcode to H.264 MP4 (web compatible)
         // Key fixes for ProRes:
         // - pix_fmt yuv420p: Convert from ProRes 4:2:2/4:4:4 to 4:2:0 (browser compatible)
@@ -731,18 +817,21 @@ pub async fn get_playable_video(path: String) -> Result<String, String> {
                 "-c:a", "aac",
                 "-b:a", "192k",
                 "-movflags", "+faststart",
+                "-f", "mp4",
                 "-y",
-                output_path.to_str().unwrap()
             ])
+            .arg(&unfinished)
             .stderr(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .output()
             .map_err(|e| format!("FFmpeg execution failed: {}", e))?;
         
         if !output.status.success() {
+            let _ = fs::remove_file(&unfinished);
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("FFmpeg transcoding failed: {}", stderr));
         }
+        fs::rename(&unfinished, &output_path).map_err(|e| e.to_string())?;
         
         Ok(output_path.to_string_lossy().to_string())
     })
@@ -830,4 +919,132 @@ pub async fn get_file_info(path: String) -> Result<FileInfoResult, String> {
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(content: &[u8]) -> bool {
+        let path = std::env::temp_dir().join(format!("dev-toolkit-text-test-{}", uuid::Uuid::new_v4()));
+        fs::write(&path, content).unwrap();
+        let result = is_text(&path);
+        fs::remove_file(&path).unwrap();
+        result.unwrap()
+    }
+
+    #[test]
+    fn a_folder_is_listed_with_its_links_followed() {
+        let folder = std::env::temp_dir().join(format!("dev-toolkit-test-list-{}", std::process::id()));
+        fs::create_dir_all(folder.join("Zoo")).unwrap();
+        fs::write(folder.join("b.txt"), "12345").unwrap();
+        fs::write(folder.join("A.txt"), "").unwrap();
+        // A junction needs no special rights, unlike a symlink.
+        let made = Command::new("cmd").args(["/C", "mklink", "/J", "link", "Zoo"]).current_dir(&folder).output().unwrap();
+        assert!(made.status.success());
+        let listed = tauri::async_runtime::block_on(read_directory(folder.to_string_lossy().into_owned())).unwrap();
+        let found: Vec<_> = listed.iter().map(|e| (e.name.as_str(), e.is_dir, e.size, e.modified.is_some())).collect();
+        fs::remove_dir(folder.join("link")).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(
+            found,
+            [("link", true, None, true), ("Zoo", true, None, true), ("A.txt", false, Some(0), true), ("b.txt", false, Some(5), true)]
+        );
+    }
+
+    /// Compares with opening every file: cargo test --release --lib listing_speed -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn listing_speed() {
+        let path = "C:\\Windows\\System32";
+        for _ in 0..2 {
+            let start = std::time::Instant::now();
+            let listed = tauri::async_runtime::block_on(read_directory(path.into())).unwrap();
+            let new = start.elapsed();
+            let start = std::time::Instant::now();
+            let mut old = 0;
+            for entry in fs::read_dir(path).unwrap().flatten() {
+                let path = entry.path();
+                old += usize::from(path.is_dir()) + usize::from(fs::metadata(&path).is_ok());
+            }
+            println!("{} items: {new:?}, opening each one: {:?} ({old})", listed.len(), start.elapsed());
+        }
+    }
+
+    #[test]
+    fn text_is_told_apart_by_content() {
+        assert!(check(b""));
+        assert!(check("plain text, é, 日本語\r\n".as_bytes()));
+        assert!(check(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
+        assert!(!check(b"GIF89a\x10\x00\x10\x00\xf7\x00"));
+        assert!(!check(b"\x89PNG\r\n\x1a\n"));
+        assert!(!check(b"ID3\x04\xff\xfb\x90"));
+        // UTF-16, which the editor can't read.
+        assert!(!check(b"\xff\xfeh\x00i\x00"));
+        // Half a character at the very end of the file.
+        assert!(!check(b"caf\xc3"));
+    }
+
+    /// Needs FFmpeg, so it only runs when asked for: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn apple_lossless_is_converted() {
+        let folder = std::env::temp_dir().join(format!("dev-toolkit-audio-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        let sound = folder.join("tone é.m4a");
+        let made = create_ffmpeg_command(&find_ffmpeg().unwrap())
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "alac"])
+            .arg(&sound)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let convert = |path: &Path| tauri::async_runtime::block_on(convert_audio(path.to_string_lossy().to_string()));
+
+        let converted = convert(&sound).unwrap();
+        assert!(fs::read(&converted).unwrap().starts_with(b"fLaC"));
+        assert_eq!(convert(&sound).unwrap(), converted);
+        fs::remove_file(&converted).unwrap();
+
+        let broken = folder.join("broken.mp3");
+        fs::write(&broken, "not a sound").unwrap();
+        assert!(convert(&broken).is_err());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Needs FFmpeg too.
+    #[test]
+    #[ignore]
+    fn a_video_asked_for_twice_is_converted_once() {
+        let folder = std::env::temp_dir().join(format!("dev-toolkit-video-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        let video = folder.join("clip.mov");
+        let made = create_ffmpeg_command(&find_ffmpeg().unwrap())
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=5:size=640x360", "-pix_fmt", "yuv420p"])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        let ask = || {
+            let path = video.to_string_lossy().to_string();
+            std::thread::spawn(move || {
+                let converted = tauri::async_runtime::block_on(get_playable_video(path)).unwrap();
+                let modified = fs::metadata(&converted).unwrap().modified().unwrap();
+                (converted, modified)
+            })
+        };
+        let (first, second) = (ask(), ask());
+        let first = first.join().unwrap();
+        assert_eq!(first, second.join().unwrap());
+        assert_eq!(&fs::read(&first.0).unwrap()[4..8], b"ftyp");
+        fs::remove_file(&first.0).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_character_cut_by_the_check_is_still_text() {
+        let mut long = vec![b'a'; TEXT_CHECK_BYTES as usize - 1];
+        long.extend_from_slice("é and more".as_bytes());
+        assert!(check(&long));
+    }
 }

@@ -291,6 +291,11 @@ const a = 1;
       open, or to a note called Screenshots if you haven't opened one yet.
     </p>
     <p class="note">
+      Click a picture to see it large. Scroll to zoom in and out, drag to move around, and double-click to zoom in on
+      a spot or go back to the whole picture. <kbd>+</kbd>, <kbd>-</kbd> and <kbd>0</kbd> work too, and
+      <kbd>Esc</kbd> closes it. To change or delete a picture, point at it and click <strong>Edit</strong>.
+    </p>
+    <p class="note">
       To move a picture to another note, point at it and click <strong>Move to note…</strong>, then pick the note.
       It goes on the end of that note.
     </p>

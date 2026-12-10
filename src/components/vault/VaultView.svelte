@@ -9,12 +9,13 @@
   import NotePane from './NotePane.svelte';
   import VaultSidePanel from './VaultSidePanel.svelte';
   import VaultFinder from './VaultFinder.svelte';
+  import PictureZoom from './PictureZoom.svelte';
   import VaultHelp from './VaultHelp.svelte';
   import { registerToolCommands } from '$lib/stores/commandStore';
 import FileIcon from '../ui/FileIcon.svelte';
   import {
     GRAPH_TAB, activeTab, appendToNote, closeTab, createNode, createNote, cycleTab, ensureVaultLoaded, loadVault, moveEntry, openNote,
-    openNotePath, pictureToMove,
+    openNotePath, pictureToMove, pictureToView,
     splitPane, stepHistory, trashEntry, unsplitPane, vaultLayout, vaultNodes, vaultNotes, vaultRoot,
   } from '$lib/stores/vaultStore';
   import { settings } from '$lib/stores/settingsStore';
@@ -377,7 +378,7 @@ import FileIcon from '../ui/FileIcon.svelte';
   }
 
   async function onkeydown(e: KeyboardEvent) {
-    if (!active || prompt || finder || showHelp) return;
+    if (!active || prompt || finder || showHelp || $pictureToView) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     if (ctrl && e.shiftKey && key === 'f') {
@@ -524,7 +525,7 @@ function focusOnMount(input: HTMLInputElement) {
             {pane}
             focused={pane.id === $vaultLayout.focused}
             {active}
-            blocked={!!prompt || !!finder || showHelp}
+            blocked={!!prompt || !!finder || showHelp || !!$pictureToView}
             last={i === $vaultLayout.panes.length - 1}
             {panelOpen}
             {attempt}
@@ -541,6 +542,10 @@ function focusOnMount(input: HTMLInputElement) {
 
   {#if panelOpen}
     <VaultSidePanel bind:section={panelSection} bind:expandedTag {attempt} />
+  {/if}
+
+  {#if $pictureToView}
+    <PictureZoom src={$pictureToView.src} name={$pictureToView.name} onclose={() => pictureToView.set(null)} />
   {/if}
 
   {#if finder}

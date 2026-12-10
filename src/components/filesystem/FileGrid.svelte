@@ -5,6 +5,7 @@
   import { sortConfig, toggleSort, type SortField } from '$lib/stores/viewModeStore';
   import FileGridItem from './FileGridItem.svelte';
   import FileCreationDialog from './FileCreationDialog.svelte';
+  import HistoryButtons from './HistoryButtons.svelte';
 
   export let files: any[] = [];
   export let isLoading: boolean = false;
@@ -219,6 +220,7 @@
 
 <div class="grid-wrapper">
   <div class="grid-toolbar">
+    <HistoryButtons />
     <div class="sort-buttons">
       {#each sortOptions as option}
         <button 
@@ -319,7 +321,6 @@
   .grid-toolbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     padding: 4px 8px;
     background: var(--bg-main);
     border-bottom: 1px solid var(--border);
@@ -375,6 +376,7 @@
 
   .toolbar-right {
     display: flex;
+    margin-left: auto;
     align-items: center;
     gap: 12px;
   }

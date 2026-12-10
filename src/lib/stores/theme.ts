@@ -18,6 +18,8 @@ import {
 
 const THEME_KEY = 'theme';
 const CUSTOM_KEY = 'custom-themes';
+/** Read by src/app.html, to have the right background before the app has loaded. */
+const BACKGROUND_KEY = 'theme-background';
 
 function loadCustomThemes(): CustomTheme[] {
   if (!browser) return [];
@@ -53,6 +55,12 @@ export const themeOptions = derived(customThemes, ($themes) => [
   ...$themes.map((t) => ({ value: t.id, label: t.name })),
 ]);
 
+/** Keeps the background for the next start. Does nothing before the page has its styles. */
+export function saveBackground() {
+  const background = getComputedStyle(document.documentElement).getPropertyValue('--bg-main').trim();
+  if (background) localStorage.setItem(BACKGROUND_KEY, background);
+}
+
 if (browser) {
   const root = document.documentElement;
 
@@ -70,6 +78,7 @@ if (browser) {
       const name = get(theme);
       root.setAttribute('data-theme', BUILT_IN_THEMES.some((t) => t.value === name) ? name : 'dark');
     }
+    saveBackground();
   };
   theme.subscribe(apply);
   activeThemeColors.subscribe(apply);

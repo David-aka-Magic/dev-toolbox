@@ -1,10 +1,12 @@
 <script lang="ts">
   import { settings } from '$lib/stores/settingsStore';
   import { fileTabs } from '$lib/stores/fileTabStore';
+  import { openTerminalIn } from '$lib/stores/terminalStore';
   import { stopDeepSearch, clearSearch, type DeepSearch, type SearchHit } from '$lib/stores/fileSearchStore';
-  import { getDisplayName } from './hooks/fileUtils';
+  import { getDisplayName, isAudioFile } from './hooks/fileUtils';
   import FileIcon from '../ui/FileIcon.svelte';
-  import { openInEditor, openWithDefaultApp } from './hooks/useFileActions';
+  import HistoryButtons from './HistoryButtons.svelte';
+  import { canOpenInEditor, openInEditor, openWithDefaultApp } from './hooks/useFileActions';
   import ContextMenu from '../ui/ContextMenu.svelte';
 
   /**
@@ -17,6 +19,7 @@
     onopen,
     onreveal,
     ondetails,
+    onaddtoplaylist,
   }: {
     search: DeepSearch;
     /** Double-click / Enter: a folder is opened, a file opened like a double-click in the folder view. */
@@ -24,11 +27,13 @@
     /** Go to the folder holding this item, with it selected. */
     onreveal: (hit: SearchHit) => void;
     ondetails: (hit: SearchHit) => void;
+    onaddtoplaylist: (hit: SearchHit) => void;
   } = $props();
 
   let selected = $state(0);
   let list = $state<HTMLDivElement>();
-  let menu = $state<{ x: number; y: number; hit: SearchHit } | null>(null);
+  let menu = $state<{ x: number; y: number; hit: SearchHit; canEdit: boolean } | null>(null);
+  let menuRequest = 0;
 
   // A new search starts back at the top.
   $effect(() => {
@@ -66,11 +71,15 @@
     }
   }
 
-  function openMenu(e: MouseEvent, hit: SearchHit, i: number) {
+  async function openMenu(e: MouseEvent, hit: SearchHit, i: number) {
     e.preventDefault();
     e.stopPropagation();
     selected = i;
-    menu = { x: e.clientX, y: e.clientY, hit };
+    const { clientX: x, clientY: y } = e;
+    const request = ++menuRequest;
+    menu = null;
+    const canEdit = !hit.is_dir && (await canOpenInEditor(hit));
+    if (request === menuRequest) menu = { x, y, hit, canEdit };
   }
 
   const menuOptions = $derived(
@@ -78,10 +87,14 @@
       ? [
           { label: 'Open', action: 'open' },
           ...(menu.hit.is_dir
-            ? [{ label: 'Open in New Tab', action: 'open_new_tab' }]
+            ? [
+                { label: 'Open in New Tab', action: 'open_new_tab' },
+                { label: 'Open Terminal Here', action: 'open_terminal' },
+              ]
             : [
-                { label: 'Open in Editor', action: 'open_in_editor' },
+                ...(menu.canEdit ? [{ label: 'Open in Editor', action: 'open_in_editor' }] : []),
                 { label: 'Open with Default App', action: 'open_default' },
+                ...(isAudioFile(menu.hit.name) ? [{ label: 'Add to Playlist…', action: 'add_to_playlist' }] : []),
               ]),
           { label: 'Show in Folder', action: 'reveal' },
           { label: 'SEPARATOR', action: '' },
@@ -97,16 +110,19 @@
     if (!hit) return;
     if (action === 'open') onopen(hit);
     else if (action === 'open_new_tab') fileTabs.addTab(hit.path);
+    else if (action === 'open_terminal') openTerminalIn(hit.path);
     else if (action === 'open_in_editor') openInEditor(hit);
     else if (action === 'open_default') await openWithDefaultApp(hit);
     else if (action === 'reveal') onreveal(hit);
     else if (action === 'copy_path') await navigator.clipboard.writeText(hit.path).catch(() => {});
+    else if (action === 'add_to_playlist') onaddtoplaylist(hit);
     else if (action === 'details') ondetails(hit);
   }
 </script>
 
 <div class="results" role="presentation" oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
   <div class="status">
+    <HistoryButtons />
     {#if search.error}
       <span class="error">{search.error}</span>
     {:else if search.running}
@@ -186,7 +202,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 12px;
+    padding: 4px 8px;
     font-size: 12px;
     color: var(--text-main);
     background: var(--bg-panel);

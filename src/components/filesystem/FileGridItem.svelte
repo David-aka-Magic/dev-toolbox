@@ -364,6 +364,12 @@
     overflow: visible;
   }
 
+  /* Tiles that are scrolled out of sight aren't drawn, for folders with thousands of files.
+     This also clips a tile to its edges, which a selected one goes over. */
+  .grid-item:not(.selected) {
+    content-visibility: auto;
+  }
+
   .grid-item.being-dragged {
     opacity: 0.4;
   }

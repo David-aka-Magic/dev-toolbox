@@ -37,6 +37,9 @@ export const pendingLine = writable<{ path: string; line: number } | null>(null)
 export type PictureMove = { note: string; text: string; remove: () => boolean };
 export const pictureToMove = writable<PictureMove | null>(null);
 
+/** The picture being shown large, to zoom in on. */
+export const pictureToView = writable<{ src: string; name: string } | null>(null);
+
 // ── Tabs and panes ───────────────────────────────────────────────────────────
 // Each tab has its own Back and Forward. A note is only ever open in one tab, so that two
 // editors can't overwrite each other: opening it again goes to the tab it's in.
