@@ -590,7 +590,7 @@
   async function ctxDelete() {
     const taskId = contextMenu?.taskId; if (!taskId) return;
     contextMenu = null;
-    if (await confirmAction('Delete this task?', { title: 'Delete', danger: true })) await deleteTask(taskId);
+    if (await confirmAction('Delete this task?', { title: 'Delete', confirm: 'Delete', danger: true })) await deleteTask(taskId);
   }
 
   function taskToInput(t: GanttTask, overrides: Partial<GanttTaskInput> = {}): GanttTaskInput {
@@ -908,7 +908,7 @@
           const t = $tasks.find(t => t.id === $selectedTaskId);
           const id = $selectedTaskId;
           if (t) {
-            void confirmAction(`Delete "${t.title}"?`, { title: 'Delete', danger: true })
+            void confirmAction(`Delete "${t.title}"?`, { title: 'Delete', confirm: 'Delete', danger: true })
               .then(ok => { if (ok) return deleteTask(id); });
           }
         }

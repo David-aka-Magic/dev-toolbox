@@ -1,5 +1,6 @@
 import { writable, derived, get } from 'svelte/store';
 import { settings } from './settingsStore';
+import { RECYCLE_BIN, folderName, isInsidePath, isSamePath, parentPath } from '../../components/filesystem/hooks/fileUtils';
 
 interface FileTab {
     id: string;
@@ -16,7 +17,8 @@ interface FileTabState {
 }
 
 function saveLastPath(path: string) {
-    localStorage.setItem('lastFilePath', path);
+    // The app shouldn't open at the Recycle Bin next time.
+    if (path !== RECYCLE_BIN) localStorage.setItem('lastFilePath', path);
 }
 
 /**
@@ -37,7 +39,7 @@ function createFileTabStore() {
     const initialTab: FileTab = {
         id: crypto.randomUUID(),
         path: initialPath,
-        name: initialPath.split(/[\\/]/).filter(p => p).pop() || 'Drive',
+        name: folderName(initialPath),
         history: [initialPath],
         historyIndex: 0,
         refreshCounter: 0
@@ -48,6 +50,20 @@ function createFileTabStore() {
         activeId: initialTab.id
     });
 
+    /** Changes where tabs are, and have been, when folders themselves have moved. */
+    function follow(newPathOf: (path: string) => string) {
+        update(state => {
+            const tabs = state.tabs.map(tab => {
+                const path = newPathOf(tab.path);
+                const history = tab.history.map(newPathOf);
+                if (path === tab.path) return { ...tab, history };
+                if (tab.id === state.activeId) saveLastPath(path);
+                return { ...tab, history, path, name: folderName(path) };
+            });
+            return { ...state, tabs };
+        });
+    }
+
     return {
         subscribe,
 
@@ -56,7 +72,7 @@ function createFileTabStore() {
             const newTab: FileTab = {
                 id: crypto.randomUUID(),
                 path: newPath,
-                name: newPath.split(/[\\/]/).filter(p => p).pop() || 'Drive',
+                name: folderName(newPath),
                 history: [newPath],
                 historyIndex: 0,
                 refreshCounter: 0
@@ -90,7 +106,7 @@ function createFileTabStore() {
                         return { 
                             ...tab, 
                             path: newPath, 
-                            name: newPath.split(/[\\/]/).filter(p=>p).pop() || 'Drive', 
+                            name: folderName(newPath), 
                             history: newHistory,
                             historyIndex: newHistory.length - 1
                         };
@@ -99,6 +115,16 @@ function createFileTabStore() {
                 })
             };
         }),
+
+        /** A folder was renamed: tabs in it stay in it. */
+        renamed: (oldPath: string, newPath: string) =>
+            follow(path =>
+                isSamePath(path, oldPath) ? newPath : isInsidePath(path, oldPath) ? newPath + path.slice(oldPath.length) : path
+            ),
+
+        /** A folder was deleted: tabs in it go to the folder it was in. */
+        deleted: (gone: string) =>
+            follow(path => (isSamePath(path, gone) || isInsidePath(path, gone) ? parentPath(gone) : path)),
 
         refreshCurrentPath: () => update(state => {
             return {
@@ -132,7 +158,7 @@ function createFileTabStore() {
                             ...tab,
                             historyIndex: newIndex,
                             path: newPath,
-                            name: newPath.split(/[\\/]/).filter(p=>p).pop() || 'Drive'
+                            name: folderName(newPath)
                         };
                     }
                     return tab;
@@ -152,7 +178,7 @@ function createFileTabStore() {
                             ...tab,
                             historyIndex: newIndex,
                             path: newPath,
-                            name: newPath.split(/[\\/]/).filter(p=>p).pop() || 'Drive'
+                            name: folderName(newPath)
                         };
                     }
                     return tab;
@@ -175,6 +201,9 @@ function createFileTabStore() {
 }
 
 export const fileTabs = createFileTabStore();
+
+/** The path of something to select once the file manager shows its folder. */
+export const fileToShow = writable<string | null>(null);
 
 export const activeTab = derived(fileTabs, $store => 
     $store.tabs.find(t => t.id === $store.activeId)

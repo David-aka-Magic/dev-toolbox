@@ -57,7 +57,7 @@
   async function remove() {
     if (!shown) return;
     const { id, name } = shown;
-    if (await confirmAction(`Delete the playlist "${name}"? The songs themselves are kept.`, { title: 'Delete Playlist' })) {
+    if (await confirmAction(`Delete the playlist "${name}"? The songs themselves are kept.`, { title: 'Delete Playlist', confirm: 'Delete' })) {
       playlists.remove(id);
     }
   }

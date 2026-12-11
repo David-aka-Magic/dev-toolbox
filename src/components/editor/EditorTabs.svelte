@@ -20,7 +20,7 @@
     e.stopPropagation();
     const tab = $editorTabs.find(t => t.id === id);
     if (tab?.isDirty) {
-      if (!(await confirmAction(`Close "${tab.name}" without saving?`, { title: 'Unsaved changes', danger: true }))) return;
+      if (!(await confirmAction(`Close "${tab.name}" without saving?`, { title: 'Unsaved changes', confirm: 'Close without saving', danger: true }))) return;
     }
     
     if ($editorTabs.length === 1) return;

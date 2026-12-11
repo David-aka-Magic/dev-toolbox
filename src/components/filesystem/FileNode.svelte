@@ -1,10 +1,14 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { tick, onDestroy } from "svelte";
+  import { tick, onDestroy, onMount } from "svelte";
   import { fileTabs } from "$lib/stores/fileTabStore";
   import { fileDragDrop } from './hooks/useFileDragDrop';
-  import { isSamePath, isInsidePath } from './hooks/fileUtils';
+  import { isSamePath, isInsidePath, isShown, parentPath } from './hooks/fileUtils';
+  import { getSideBarMenu } from './hooks/sideBarMenu';
+  import { refreshIfShown, renameFile } from './hooks/useFileActions';
+  import { onFolderChange } from '$lib/stores/directoryCacheStore';
   import { watchFolder } from '$lib/stores/gitDecorationStore';
+  import { settings } from '$lib/stores/settingsStore';
   import GitDot from './GitDot.svelte';
   import FileIcon from '../ui/FileIcon.svelte';
 
@@ -29,7 +33,7 @@
   let children: any[] = [];
   let loading = false;
   let isDragOver = false;
-  let rowEl: HTMLButtonElement;
+  let rowEl: HTMLElement;
   // True when this folder was opened by tracking (not by the user clicking it),
   // so it can be closed again when the tracked folder moves elsewhere.
   let autoOpened = false;
@@ -43,6 +47,9 @@
     unwatchGit = null;
   }
   onDestroy(() => unwatchGit?.());
+
+  // A hidden folder still shows while you're in it.
+  $: shownChildren = children.filter(c => isShown(c, $settings.fileShowHidden) || isSamePath(trackPath, c.path) || isInsidePath(trackPath, c.path));
 
   $: isCurrent = isSamePath(trackPath, path);
   $: isActive = isCurrent || (isDir && isInsidePath(trackPath, path));
@@ -114,6 +121,44 @@
       console.error(err);
     }
     loading = false;
+  }
+
+  // Keeps up with changes made here or in the main view. Without showing that it's
+  // loading, as that would close the folders that are open in this one.
+  onMount(() => {
+    if (!isDir) return;
+    return onFolderChange(async (folder) => {
+      if (folder !== null && !isSamePath(folder, path)) return;
+      if (!isOpen && children.length === 0) return;
+      try {
+        children = await invoke("read_directory", { path });
+      } catch {
+        // It's gone, and so will this be.
+      }
+    });
+  });
+
+  // ---- The right-click menu, and renaming from it
+  const { open: openMenu, target: menuTarget, renaming } = getSideBarMenu();
+
+  function selectName(input: HTMLInputElement) {
+    input.focus();
+    const dot = name.lastIndexOf('.');
+    input.setSelectionRange(0, isDir || dot <= 0 ? name.length : dot);
+  }
+
+  function endRename(newName: string) {
+    // Taking the text box away also ends it.
+    if ($renaming !== path) return;
+    $renaming = null;
+    renameFile(name, newName.trim(), parentPath(path), refreshIfShown);
+  }
+
+  function handleRenameKeydown(event: KeyboardEvent) {
+    // The main view has keys of its own.
+    event.stopPropagation();
+    if (event.key === 'Enter') endRename(event.currentTarget instanceof HTMLInputElement ? event.currentTarget.value : name);
+    if (event.key === 'Escape') $renaming = null;
   }
 
   async function handleClick(event: MouseEvent) {
@@ -192,19 +237,37 @@
 </script>
 
 <div class="file-node">
+  {#if $renaming === path}
+  <div bind:this={rowEl} class="node-row" style="padding-left: {depth * 12 + 8}px">
+    <span class="chevron-placeholder"></span>
+    <FileIcon {name} {isDir} open={isOpen} />
+    <input
+      class="rename-input"
+      value={name}
+      aria-label="New name"
+      spellcheck="false"
+      use:selectName
+      on:keydown={handleRenameKeydown}
+      on:blur={(e) => endRename(e.currentTarget.value)}
+      on:contextmenu|stopPropagation
+    />
+  </div>
+  {:else}
   <button
     bind:this={rowEl}
     class="node-row"
     class:active={isActive}
     class:current={isCurrent}
     class:drag-over={isDragOver}
+    class:menu-open={$menuTarget?.kind === 'tree' && $menuTarget.path === path}
     style="padding-left: {depth * 12 + 8}px"
     on:click={handleClick}
+    on:contextmenu={(e) => openMenu(e, { path, name, is_dir: isDir, kind: 'tree' })}
     on:dragenter={handleDragEnter}
     on:dragover={handleDragOver}
     on:dragleave={handleDragLeave}
     on:drop={handleDrop}
-    title="Ctrl+Click to open in file manager"
+    title="Ctrl+Click to open in file manager, right-click for more"
   >
     {#if isDir}
       <svg class="chevron" class:open={isOpen} viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6 4.5 9.5" /></svg>
@@ -215,13 +278,14 @@
     <span class="name">{name}</span>
     <GitDot {path} {name} {isDir} />
   </button>
+  {/if}
 
   {#if isDir && isOpen}
     <div class="children" style="--guide-x: {depth * 12 + 14}px">
       {#if loading}
         <div class="loading" style="padding-left: {(depth + 1) * 12 + 8}px">Loading...</div>
       {:else}
-        {#each children as child}
+        {#each shownChildren as child (child.path)}
           <svelte:self 
             name={child.name} 
             path={child.path} 
@@ -243,6 +307,7 @@
 
   .node-row {
     display: flex;
+    box-sizing: border-box;
     align-items: center;
     gap: 5px;
     padding: 4px 8px;
@@ -276,6 +341,27 @@
   .node-row.drag-over {
     background-color: rgba(59, 130, 246, 0.3);
     outline: 2px dashed #3b82f6;
+  }
+
+  /* What the right-click menu is for */
+  .node-row.menu-open {
+    background-color: var(--hover-bg);
+    color: var(--text-main);
+    outline: 1px solid var(--border-focus);
+    outline-offset: -1px;
+  }
+
+  .rename-input {
+    flex: 1;
+    min-width: 0;
+    padding: 1px 4px;
+    border: 1px solid var(--border-focus);
+    border-radius: 2px;
+    outline: none;
+    background: var(--bg-input);
+    color: var(--text-main);
+    font: inherit;
+    user-select: text;
   }
 
   .chevron {

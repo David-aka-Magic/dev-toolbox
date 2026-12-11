@@ -1,15 +1,16 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-  import { autocompletion, startCompletion, type Completion, type CompletionContext } from '@codemirror/autocomplete';
+  import { acceptCompletion, autocompletion, startCompletion, type Completion, type CompletionContext } from '@codemirror/autocomplete';
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
   import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
   import { languages } from '@codemirror/language-data';
-  import { EditorState } from '@codemirror/state';
+  import { EditorState, Prec } from '@codemirror/state';
   import { EditorView, keymap, placeholder } from '@codemirror/view';
   import { tags } from '@lezer/highlight';
   import { colorChange } from './colorText';
+  import { leaveColor } from './leaveColor';
   import { fencedBlockAt, livePreview, linksChanged, syncFocus, type FileLinkInfo, type LivePreviewOptions } from './livePreview';
   import { settings } from '$lib/stores/settingsStore';
   import { isLightTheme } from '$lib/stores/theme';
@@ -509,6 +510,7 @@
     '.cm-table th, .cm-table td': { border: '1px solid var(--border)', padding: '4px 10px', overflowWrap: 'anywhere' },
     '.cm-table th': { background: 'var(--bg-input)', fontWeight: '600', textAlign: 'left' },
     '.cm-color-mark': { color: 'var(--text-muted)' },
+    '.cm-color-hint': { marginLeft: '10px', color: 'var(--text-muted)', fontSize: '12px', fontWeight: '400', opacity: '0.75', pointerEvents: 'none', userSelect: 'none' },
     '.cm-color-swatch': { display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', marginRight: '7px' },
     '.cm-tooltip': { background: 'var(--bg-panel)', border: '1px solid var(--border)', fontFamily: 'var(--font-global)' },
     '.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--selection)', color: 'var(--text-main)' },
@@ -540,6 +542,9 @@
             },
           ],
         }),
+        // Tab picks from an open list, as Enter does, and otherwise leaves colored text.
+        Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }])),
+        leaveColor,
         stepOverBrace,
         livePreview(previewOptions),
         pictureEvents,

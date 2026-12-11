@@ -13,6 +13,18 @@ export const videoExtensions = ['mp4', 'webm', 'ogg', 'mov', 'avi', 'mkv', 'm4v'
 export const audioExtensions = ['mp3', 'wav', 'flac', 'm4a'];
 
 /**
+ * Where a tab is when it shows the Recycle Bin, which isn't a folder. It's Windows' own
+ * name for it, and can't be mistaken for a path.
+ */
+export const RECYCLE_BIN = 'shell:RecycleBinFolder';
+
+/** The name to show for the folder at a path: its last part, or "C:" for a drive. */
+export function folderName(path: string): string {
+  if (path === RECYCLE_BIN) return 'Recycle Bin';
+  return path.split(/[\\/]/).filter(Boolean).pop() || 'Drive';
+}
+
+/**
  * Cross-platform path joining
  */
 export function joinPath(base: string, name: string): string {
@@ -33,6 +45,11 @@ export function normalizePath(p: string): string {
 export function isSamePath(a: string, b: string): boolean {
   if (!a || !b) return false;
   return normalizePath(a) === normalizePath(b);
+}
+
+/** Whether to show something from read_directory, following the "Show Hidden Files" setting. */
+export function isShown(file: { hidden?: boolean }, showHidden: boolean): boolean {
+  return showHidden || !file.hidden;
 }
 
 /** The folder that something is in. */

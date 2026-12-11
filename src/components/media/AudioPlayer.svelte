@@ -6,6 +6,8 @@
   import type { Snippet } from 'svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { settings } from '$lib/stores/settingsStore';
+  import { needsFfmpeg, whenFfmpegArrives } from '$lib/stores/ffmpegStore';
+  import FfmpegSetup from '../layout/FfmpegSetup.svelte';
   import { keyIsTaken } from '$lib/utils/viewerKeys';
   import { BAR_COUNT, barLevels, formatTime, readWaveform } from '$lib/utils/audioWaves';
 
@@ -61,6 +63,8 @@
   let muted = $state(false);
   let speed = $state(1);
   let error = $state('');
+  /** It would play if FFmpeg was installed. */
+  let ffmpegMissing = $state(false);
   /** Where the converted copy is, once there is one. */
   let convertedSrc = $state('');
   let converting = $state(false);
@@ -131,12 +135,20 @@
       console.error('Could not convert the sound file:', e);
       if (closed || from !== src) return;
       converting = false;
-      error = String(e).includes('FFmpeg not found')
-        ? 'This kind of sound file needs FFmpeg to play. Install FFmpeg, then restart the app.'
-        : CANT_PLAY;
+      ffmpegMissing = needsFfmpeg(e);
+      error = ffmpegMissing ? 'This kind of sound file needs FFmpeg to play.' : CANT_PLAY;
       onfailed();
     }
   }
+
+  onMount(() =>
+    whenFfmpegArrives(() => {
+      if (!ffmpegMissing) return;
+      ffmpegMissing = false;
+      error = '';
+      cantPlay();
+    }),
+  );
 
   let closed = false;
 
@@ -145,6 +157,7 @@
     convertedSrc = '';
     converting = false;
     error = '';
+    ffmpegMissing = false;
     // Dragging to the end of one song shouldn't go on into the next.
     dragging = false;
     wave = null;
@@ -410,6 +423,7 @@
   <canvas class="bars" bind:this={barsCanvas} aria-hidden="true"></canvas>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if ffmpegMissing}<div class="needs-setup"><FfmpegSetup /></div>{/if}
 
   <div class="wave-holder">
     <canvas
@@ -518,6 +532,7 @@
   .repeat { position: relative; }
   .one { position: absolute; right: 1px; bottom: 0; font-size: 9px; font-weight: 700; line-height: 1; }
   .bars { flex: 1; min-height: 0; width: 100%; }
+  .needs-setup { width: min(480px, 100%); margin: 0 auto; }
   .error { margin: 0; color: #f85149; font-size: 13px; text-align: center; }
   .wave-holder { position: relative; flex: none; height: 110px; }
   .wave { display: block; width: 100%; height: 100%; cursor: pointer; touch-action: none; border-radius: 4px; }

@@ -8,6 +8,16 @@ interface CacheEntry {
 const CACHE_TTL = 30000; // 30 seconds
 const MAX_CACHE_SIZE = 20;
 
+/** Told the folder whose contents changed, or null when it could be any of them. */
+type ChangeListener = (folder: string | null) => void;
+const listeners = new Set<ChangeListener>();
+
+/** For what shows folders without this cache, such as the tree in the side bar. Returns how to stop. */
+export function onFolderChange(listener: ChangeListener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 function createDirectoryCache() {
   const { subscribe, set, update } = writable<Map<string, CacheEntry>>(new Map());
 
@@ -40,10 +50,12 @@ function createDirectoryCache() {
         cache.delete(path);
         return cache;
       });
+      listeners.forEach((listener) => listener(path));
     },
 
     invalidateAll: () => {
       set(new Map());
+      listeners.forEach((listener) => listener(null));
     },
 
     clear: () => set(new Map())

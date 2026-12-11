@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tauri::{Emitter, WebviewWindow};
+use crate::files::is_hidden;
 
 /// Stop collecting after this many results; the UI says the list was cut short.
 const MAX_HITS: usize = 2000;
@@ -206,7 +207,7 @@ fn skip_dir(name: &str, path: &Path) -> bool {
     let lower = name.to_lowercase();
     // AppData is mostly caches and temp files (often 100,000+ folders). It's only
     // skipped when met along the way: starting a search inside it still works.
-    matches!(lower.as_str(), "appdata" | "node_modules" | "__pycache__" | "$recycle.bin" | "system volume information")
+    matches!(lower.as_str(), "appdata" | ".git" | "node_modules" | "__pycache__" | "$recycle.bin" | "system volume information")
         // Build output folders (Rust's target/, many caches) mark themselves with this file.
         || (lower == "target" && path.join("CACHEDIR.TAG").exists())
 }
@@ -214,7 +215,7 @@ fn skip_dir(name: &str, path: &Path) -> bool {
 /// Start searching below `root`; results arrive as `file-search://batch` events
 /// in the calling window. Returns the search id the events carry.
 #[tauri::command]
-pub fn file_search_start(window: WebviewWindow, root: String, query: String) -> Result<u64, String> {
+pub fn file_search_start(window: WebviewWindow, root: String, query: String, show_hidden: bool) -> Result<u64, String> {
     let q = Query::parse(&query);
     if q.is_empty() {
         return Err("Type something to search for.".into());
@@ -228,7 +229,7 @@ pub fn file_search_start(window: WebviewWindow, root: String, query: String) -> 
         .name("file-search".into())
         .spawn(move || {
             let label = window.label().to_string();
-            walk(root_path, q, id, |b| {
+            walk(root_path, q, show_hidden, id, |b| {
                 let _ = window.emit_to(label.as_str(), "file-search://batch", b);
             })
         })
@@ -255,7 +256,7 @@ struct Work {
 
 /// Read folders on a few threads at once (Windows reads separate folders in
 /// parallel well); this thread sends what they find in batches.
-fn walk(root: PathBuf, q: Query, id: u64, send: impl Fn(Batch)) {
+fn walk(root: PathBuf, q: Query, show_hidden: bool, id: u64, send: impl Fn(Batch)) {
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
     let work = Mutex::new(Work { queue: VecDeque::from([(root, String::new(), 0)]), busy: 0, stop: false });
     let wake = Condvar::new();
@@ -291,7 +292,7 @@ fn walk(root: PathBuf, q: Query, id: u64, send: impl Fn(Batch)) {
                 let mut subdirs = Vec::new();
                 let mut hits = Vec::new();
                 if !cancelled() {
-                    read_one(&dir, &rel, depth, &q, &mut subdirs, &mut hits);
+                    read_one(&dir, &rel, depth, &q, show_hidden, &mut subdirs, &mut hits);
                 }
                 scanned.fetch_add(1, Ordering::Relaxed);
 
@@ -344,12 +345,13 @@ fn walk(root: PathBuf, q: Query, id: u64, send: impl Fn(Batch)) {
 }
 
 /// List one folder: queue its subfolders, keep the entries that match.
-fn read_one(dir: &Path, rel: &str, depth: u32, q: &Query, subdirs: &mut Vec<Job>, hits: &mut Vec<Hit>) {
+fn read_one(dir: &Path, rel: &str, depth: u32, q: &Query, show_hidden: bool, subdirs: &mut Vec<Job>, hits: &mut Vec<Hit>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        // Same rule as the folder view: dot-files are hidden.
-        if name.starts_with('.') {
+        let meta = entry.metadata().ok();
+        // Same rule as the folder view.
+        if !show_hidden && is_hidden(&name, meta.as_ref()) {
             continue;
         }
         let Ok(ft) = entry.file_type() else { continue };
@@ -361,7 +363,6 @@ fn read_one(dir: &Path, rel: &str, depth: u32, q: &Query, subdirs: &mut Vec<Job>
             subdirs.push((path.clone(), child_rel, depth + 1));
         }
         let Some(score) = q.score(&name, is_dir) else { continue };
-        let meta = entry.metadata().ok();
         hits.push(Hit {
             size: if is_dir { None } else { meta.as_ref().map(|m| m.len()) },
             modified: meta
@@ -401,6 +402,29 @@ mod tests {
     }
 
     #[test]
+    fn hidden_files_are_found_only_when_shown() {
+        let folder = std::env::temp_dir().join(format!("dev-toolkit-test-search-{}", std::process::id()));
+        for dir in [".config", ".git", "src"] {
+            fs::create_dir_all(folder.join(dir)).unwrap();
+        }
+        fs::write(folder.join(".note.txt"), "").unwrap();
+        fs::write(folder.join("note.txt"), "").unwrap();
+        let search = |show_hidden| {
+            let (mut subdirs, mut hits) = (Vec::new(), Vec::new());
+            read_one(&folder, "", 0, &Query::parse("note"), show_hidden, &mut subdirs, &mut hits);
+            let mut names: Vec<_> = hits.into_iter().map(|h| h.name).collect();
+            let mut dirs: Vec<_> = subdirs.into_iter().map(|(_, rel, _)| rel).collect();
+            names.sort();
+            dirs.sort();
+            (names.join(" "), dirs.join(" "))
+        };
+        let (without, with) = (search(false), search(true));
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(without, ("note.txt".into(), "src".into()));
+        assert_eq!(with, (".note.txt note.txt".into(), ".config src".into()));
+    }
+
+    #[test]
     fn extensions() {
         assert!(s("*.mp4", "clip.MP4").is_some());
         assert!(s("ext:mp4", "clip.mp4").is_some());
@@ -429,7 +453,7 @@ mod tests {
             let t = std::time::Instant::now();
             let total = std::cell::Cell::new(0usize);
             let info = std::cell::Cell::new((0u64, false));
-            walk(home.clone(), Query::parse(q), id, |b| {
+            walk(home.clone(), Query::parse(q), false, id, |b| {
                 total.set(total.get() + b.hits.len());
                 if b.done { info.set((b.scanned, b.truncated)); }
             });

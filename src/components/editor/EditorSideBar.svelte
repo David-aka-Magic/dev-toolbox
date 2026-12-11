@@ -12,7 +12,7 @@
   }
   
   async function clearHistory() {
-    if (await confirmAction('Clear all recent files?')) {
+    if (await confirmAction('Clear all recent files?', { confirm: 'Clear' })) {
       recentFiles.clear();
     }
   }

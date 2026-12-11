@@ -1,5 +1,7 @@
 import { clipboard } from '$lib/stores/clipboardStore';
 import { isAudioFile } from './fileUtils';
+import { get } from 'svelte/store';
+import { openWithApps } from '$lib/stores/openWithStore';
 import { pinnedItems } from '$lib/stores/pinnedStore';
 
 export interface MenuOption {
@@ -49,6 +51,12 @@ export function getMenuOptions(
   return options;
 }
 
+/** For a folder: the app the last one was opened in, if any, and choosing one. */
+export function openWithOptions(label = 'Open With…'): MenuOption[] {
+  const { last } = get(openWithApps);
+  return [...(last ? [{ label: `Open in ${last.name}`, action: 'open_in_last_app' }] : []), { label, action: 'open_with' }];
+}
+
 function baseMenuOptions(
   menuTargetFile: string | null,
   files: any[]
@@ -64,11 +72,12 @@ function baseMenuOptions(
         { label: 'Open', action: 'open' },
         { label: 'Open in New Tab', action: 'open_new_tab' },
         { label: 'Open Terminal Here', action: 'open_terminal' },
-        { label: 'Open with Default App', action: 'open_default' },
+        ...openWithOptions(),
         { label: 'SEPARATOR', action: '' },
         { label: 'Cut', action: 'cut', shortcut: 'Ctrl+X' },
         { label: 'Copy', action: 'copy', shortcut: 'Ctrl+C' },
         { label: 'Paste Into', action: 'paste_into', disabled: !hasClipboard, shortcut: 'Ctrl+V' },
+        { label: 'Copy Path', action: 'copy_path' },
         { label: 'SEPARATOR', action: '' },
         { label: 'Rename', action: 'rename', shortcut: 'F2' },
         { label: 'Delete', action: 'delete', danger: true, shortcut: 'Del' },
@@ -79,10 +88,11 @@ function baseMenuOptions(
       return [
         { label: 'Open', action: 'open' },
         { label: 'Open in Editor', action: 'open_in_editor' },
-        { label: 'Open with Default App', action: 'open_default' },
+        { label: 'Open With…', action: 'open_with' },
         { label: 'SEPARATOR', action: '' },
         { label: 'Cut', action: 'cut', shortcut: 'Ctrl+X' },
         { label: 'Copy', action: 'copy', shortcut: 'Ctrl+C' },
+        { label: 'Copy Path', action: 'copy_path' },
         { label: 'SEPARATOR', action: '' },
         { label: 'Rename', action: 'rename', shortcut: 'F2' },
         { label: 'Delete', action: 'delete', danger: true, shortcut: 'Del' },
@@ -98,6 +108,8 @@ function baseMenuOptions(
       { label: 'Paste', action: 'paste', disabled: !hasClipboard, shortcut: 'Ctrl+V' },
       { label: 'SEPARATOR', action: '' },
       { label: 'Open Terminal Here', action: 'open_terminal' },
+      ...openWithOptions('Open This Folder With…'),
+      { label: 'Copy Path of This Folder', action: 'copy_path' },
       { label: 'Refresh', action: 'refresh', shortcut: 'F5' },
     ];
   }

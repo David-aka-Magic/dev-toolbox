@@ -61,7 +61,7 @@
     const msg = p.colors.length
       ? `Delete the palette “${p.name}” and its ${p.colors.length} color${p.colors.length === 1 ? '' : 's'}?\n\nThis can't be undone (unless you exported it).`
       : `Delete the empty palette “${p.name}”?`;
-    if (!(await confirmAction(msg, { title: 'Delete palette', danger: true }))) return;
+    if (!(await confirmAction(msg, { title: 'Delete palette', confirm: 'Delete', danger: true }))) return;
     if (selected?.pid === p.id) selected = null;
     deletePalette(p.id);
   }

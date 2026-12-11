@@ -93,6 +93,7 @@
     if (!pendingTabs.size) return true;
     return confirmAction("Some tables have changes that haven't been applied. Discard them?", {
       title: 'Unapplied changes',
+      confirm: 'Discard',
       danger: true,
     });
   }
@@ -127,6 +128,7 @@
   async function removeConnection(target: SqlConnection) {
     const sure = await confirmAction(`Delete the connection "${target.name}"? This only removes it from this list. The database isn't touched.`, {
       title: 'Delete connection',
+      confirm: 'Delete',
       danger: true,
     });
     if (sure) await deleteConnection(target.id);
@@ -144,6 +146,7 @@
     if (pendingTabs.has(id)) {
       const sure = await confirmAction("This table has changes that haven't been applied. Discard them?", {
         title: 'Unapplied changes',
+        confirm: 'Discard',
         danger: true,
       });
       if (!sure) return;

@@ -12,6 +12,8 @@
   import { DEV_UTILITIES } from '$lib/devutils/tools';
   import { isSettingsOpen, settings, settingsSection } from '$lib/stores/settingsStore';
   import { createTerminal, splitTerminal } from '$lib/stores/terminalStore';
+  import { fileTabs } from '$lib/stores/fileTabStore';
+  import { places } from '$lib/stores/placesStore';
   import { theme, themeOptions } from '$lib/stores/theme';
   import { openNote, vaultNotes } from '$lib/stores/vaultStore';
   import { currentView, devUtilsTool } from '$lib/stores/viewStore';
@@ -38,6 +40,16 @@
       group: 'Go to',
       keywords: 'tool open',
       run: () => goTo(item.id),
+    })),
+    ...$places.map((place) => ({
+      id: `place:${place.id}`,
+      title: place.name,
+      group: 'File Manager',
+      keywords: place.id === 'recycle-bin' ? 'trash deleted files restore' : 'open folder files',
+      run: () => {
+        goTo('files');
+        fileTabs.updateActivePath(place.path);
+      },
     })),
     {
       id: 'terminal:new',

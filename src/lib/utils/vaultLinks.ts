@@ -290,6 +290,15 @@ export function findColors(text: string): ColoredText[] {
   return spans;
 }
 
+/** The colored text in a line that has `from` to `to` between its braces, even if there are no words in it yet. */
+export function colorBracesAt(text: string, from: number, to: number): { textTo: number; to: number } | null {
+  for (const match of blankCode(text).matchAll(COLORED)) {
+    const end = match.index + match[0].length;
+    if (from > match.index && to < end && isKnownColor(match[1])) return { textTo: end - 1, to: end };
+  }
+  return null;
+}
+
 /** The same text with its colors taken off, leaving just the words. */
 export function stripColors(text: string): string {
   let plain = '';

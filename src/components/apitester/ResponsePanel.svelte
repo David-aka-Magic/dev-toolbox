@@ -365,6 +365,7 @@
     color: var(--text-main);
     font-family: 'Fira Code', monospace;
     word-break: break-all;
+    white-space: pre-wrap;
   }
 
   .cookies-content {

@@ -43,19 +43,21 @@
     if (menuElement) {
       const rect = menuElement.getBoundingClientRect();
       if (x + rect.width > window.innerWidth) x -= rect.width;
-      if (y + rect.height > window.innerHeight) y -= rect.height;
+      // Above the mouse when it doesn't fit below it, but never off the top of the window.
+      if (y + rect.height > window.innerHeight) y = y >= rect.height ? y - rect.height : Math.max(0, window.innerHeight - rect.height);
     }
     
     const timeoutId = setTimeout(() => {
       isReady = true;
       window.addEventListener("click", handleClickOutside, true);
-      window.addEventListener("contextmenu", handleContextMenuOutside);
+      // Before what was right-clicked opens its own, so that there's only ever one menu.
+      window.addEventListener("contextmenu", handleContextMenuOutside, true);
     }, 0);
     
     return () => {
       clearTimeout(timeoutId);
       window.removeEventListener("click", handleClickOutside, true);
-      window.removeEventListener("contextmenu", handleContextMenuOutside);
+      window.removeEventListener("contextmenu", handleContextMenuOutside, true);
     };
   });
 </script>
@@ -103,9 +105,13 @@
     padding: 4px 0;
     display: flex;
     flex-direction: column;
+    box-sizing: border-box;
+    max-height: 100vh;
+    overflow-y: auto;
   }
 
   .menu-item {
+    flex: none;
     background: transparent;
     border: none;
     text-align: left;
@@ -142,6 +148,7 @@
   }
 
   .separator {
+    flex: none;
     height: 1px;
     background: var(--border);
     margin: 4px 0;

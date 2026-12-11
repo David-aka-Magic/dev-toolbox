@@ -204,7 +204,7 @@
       row.count > 1
         ? `End all ${row.count} "${row.name}" processes?\n\nAnything unsaved in them will be lost.`
         : `End "${row.name}" (PID ${row.pids[0]})?\n\nAnything unsaved in it will be lost.`;
-    if (!(await confirmAction(message, { title: 'End task', danger: true }))) return;
+    if (!(await confirmAction(message, { title: 'End task', confirm: 'End task', danger: true }))) return;
     const failed: string[] = [];
     for (const pid of row.pids) {
       try {

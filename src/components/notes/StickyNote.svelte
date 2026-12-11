@@ -2,8 +2,9 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { confirmAction } from '$lib/utils/confirmDialog';
+  import { continueChecklist, toggleItem } from '$lib/utils/checklist';
   import { fitsDimensions, fullNotice, overflows, trimToFit } from '$lib/utils/noteFit';
-  import { parseNote } from '$lib/utils/noteMarkup';
+  import { parseNote, type NoteTextPart } from '$lib/utils/noteMarkup';
   import { linkTargetFor, matchNotes, noteName, parentOf } from '$lib/utils/vaultLinks';
   import { linkablePaths, stickyLinkStatus, wantLinkablePaths } from '$lib/stores/vaultStickyLinks';
   import { settings } from '$lib/stores/settingsStore';
@@ -53,10 +54,10 @@
   let textarea = $state<HTMLTextAreaElement>();
   let rendered = $state<HTMLElement>();
 
-  // While reading, ``` fences show as code; click in and the note is plain text again.
+  // While reading, ``` fences show as code and - [ ] lines as checkboxes; click in and the note is plain text again.
   // The text box stays in place underneath, since it decides how much a note can hold.
   let segments = $derived(editing ? [] : parseNote(text));
-  let showsCode = $derived(segments.some((segment) => segment.kind === 'code' || segment.parts.some((part) => part.target)));
+  let formatted = $derived(segments.some((segment) => segment.kind === 'code' || segment.lines.some((line) => line.kind === 'task' || line.parts.some((part) => part.target))));
 
   // Whether a link leads anywhere can only be told from the vault, which isn't read until a note has one.
   $effect(() => {
@@ -188,6 +189,7 @@
         return;
       }
     }
+    if (textarea && continueChecklist(e, textarea)) return;
     if (e.key === 'Escape') textarea?.blur();
   }
 
@@ -202,7 +204,7 @@
   let overfull = $state(false);
 
   $effect(() => {
-    void [text, editing, showsCode, note.size, $settings.notesFontFamily, $settings.notesFontSize];
+    void [text, editing, formatted, note.size, $settings.notesFontFamily, $settings.notesFontSize];
     tick().then(() => {
       const el = rendered ?? textarea;
       if (el) overfull = overflows(el);
@@ -227,6 +229,11 @@
     saveText();
     linkQuery = null;
     editing = false;
+  }
+
+  function tickOff(mark: number) {
+    text = toggleItem(text, mark);
+    saveText();
   }
 
   onDestroy(() => {
@@ -315,11 +322,18 @@
   }
 
   async function remove() {
-    if (text.trim() && !(await confirmAction('Delete this sticky note?', { title: 'Delete note', danger: true }))) return;
+    if (text.trim() && !(await confirmAction('Delete this sticky note?', { title: 'Delete note', confirm: 'Delete', danger: true }))) return;
     clearTimeout(saveTimer);
     deleteStickyNote(note.id).catch(report('delete'));
   }
 </script>
+
+{#snippet words(parts: NoteTextPart[])}{#each parts as part}{#if part.target}{@const status = stickyLinkStatus(part.target, $linkablePaths)}<button
+  class="vault-link"
+  class:missing={status === 'missing'}
+  title={status === 'missing' ? `No note called ${part.target} in the Vault` : `Open ${part.target} in the Vault`}
+  onclick={() => part.target && openVaultLink(part.target).catch(report('follow a link from'))}
+>{part.text}</button>{:else}{part.text}{/if}{/each}{/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -327,7 +341,7 @@
   class:floating
   class:editing
   class:overfull
-  class:shows-code={showsCode}
+  class:formatted
   style:background-color={note.color}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
@@ -381,16 +395,24 @@
     spellcheck="false"
   ></textarea>
 
-  {#if showsCode}
+  {#if formatted}
     <div class="note-paper-text rendered" bind:this={rendered}>
       {#each segments as segment}
         {#if segment.kind === 'text'}
-          <div class="plain">{#each segment.parts as part}{#if part.target}{@const status = stickyLinkStatus(part.target, $linkablePaths)}<button
-                class="vault-link"
-                class:missing={status === 'missing'}
-                title={status === 'missing' ? `No note called ${part.target} in the Vault` : `Open ${part.target} in the Vault`}
-                onclick={() => part.target && openVaultLink(part.target).catch(report('follow a link from'))}
-              >{part.text}</button>{:else}{part.text}{/if}{/each}</div>
+          <div class="plain">
+            {#each segment.lines as line}
+              {#if line.kind === 'task'}
+                <div class="task" class:done={line.done} style:padding-left="{line.indent * 0.6}em">
+                  <button class="check" role="checkbox" aria-checked={line.done} aria-label={line.words || 'Empty item'} onclick={() => tickOff(line.mark)}>
+                    <span class="box">{#if line.done}<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="5 13 10 18 19 7"></polyline></svg>{/if}</span>
+                  </button>
+                  <div class="task-words">{@render words(line.parts)}</div>
+                </div>
+              {:else}
+                <div>{@render words(line.parts)}</div>
+              {/if}
+            {/each}
+          </div>
         {:else}
           <div class="code" class:command={segment.isCommand}>
             <pre><code class="hljs">{@html segment.html}</code></pre>
@@ -540,7 +562,7 @@
     pointer-events: auto;
   }
 
-  .shows-code textarea {
+  .formatted textarea {
     visibility: hidden;
   }
 
@@ -568,6 +590,70 @@
 
   .plain {
     flex: none;
+    /* Only the words' own spaces and line breaks count, not those of the markup around them. */
+    white-space: normal;
+  }
+
+  .plain > div {
+    white-space: pre-wrap;
+  }
+
+  .plain > .task {
+    display: flex;
+    white-space: normal;
+  }
+
+  /* As tall as a line of text, so a ticked list takes up no more room than it did while typing it. */
+  .check {
+    flex: none;
+    display: grid;
+    width: 1.5em;
+    height: 1.35em;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    place-items: center start;
+  }
+
+  .box {
+    display: block;
+    box-sizing: border-box;
+    width: 1em;
+    height: 1em;
+    border: 1.5px solid rgba(43, 36, 24, 0.6);
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.35);
+  }
+
+  .check:hover .box {
+    border-color: #2b2418;
+    background: rgba(255, 255, 255, 0.65);
+  }
+
+  .box svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: #2b2418;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 4;
+  }
+
+  .task-words {
+    flex: 1;
+    min-width: 0;
+    min-height: 1.35em;
+    white-space: pre-wrap;
+  }
+
+  .done .task-words {
+    opacity: 0.55;
+    text-decoration: line-through;
   }
 
   .vault-link {
@@ -645,6 +731,8 @@
   .code {
     position: relative;
     flex: none;
+    /* Or the gap before the send button shows as an empty line. */
+    white-space: normal;
   }
 
   pre {

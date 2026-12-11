@@ -5,6 +5,7 @@
   import { isSettingsOpen, settings, settingsSection } from '$lib/stores/settingsStore';
 import { currentView } from '$lib/stores/viewStore';
   import { theme, themeOptions } from '$lib/stores/theme';
+  import FfmpegSetup from './FfmpegSetup.svelte';
   import ThemeBuilder from './ThemeBuilder.svelte';
   import VaultColors from '../vault/VaultColors.svelte';
   import { viewMode, sortConfig } from '$lib/stores/viewModeStore';
@@ -355,6 +356,12 @@ import { currentView } from '$lib/stores/viewStore';
             Clicking X quits the app.
           {/if}
         </p>
+
+        <Checkbox label="Play a soft sound with pop-ups" bind:checked={$settings.popupSound} />
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Video and sound</h4>
+        <FfmpegSetup />
       </section>
 
       <hr class="divider" />
@@ -527,7 +534,7 @@ import { currentView } from '$lib/stores/viewStore';
           </div>
         </div>
 
-        <Checkbox label="Show Hidden Files (.*)" bind:checked={$settings.fileShowHidden} />
+        <Checkbox label="Show Hidden Files (like .env and AppData)" bind:checked={$settings.fileShowHidden} />
         <Checkbox label="Show File Extensions" bind:checked={$settings.fileShowExtensions} />
         
         <div class="spacer-sm"></div>

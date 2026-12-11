@@ -181,7 +181,7 @@ import FileIcon from '../ui/FileIcon.svelte';
     if (isNode && (inside || $vaultNodes.some((node) => node.startsWith(`${path}/`)))) {
       const sure = await confirmAction(
         `Delete "${noteName(path)}" and everything in it (${inside} note${inside === 1 ? '' : 's'})? It goes to the Recycle Bin.`,
-        { title: 'Delete node', danger: true },
+        { title: 'Delete node', confirm: 'Delete', danger: true },
       );
       if (!sure) return;
     }

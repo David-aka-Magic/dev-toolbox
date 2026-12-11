@@ -6,6 +6,7 @@
   import "$lib/stores/theme"; // Puts the saved theme on the page.
   import { settings } from "$lib/stores/settingsStore";
   import { startNotificationScheduler, stopNotificationScheduler } from "$lib/services/notificationService";
+  import ConfirmDialog from "../components/ui/ConfirmDialog.svelte";
   import { startVaultBackups, stopVaultBackups } from "$lib/services/vaultBackupService";
 
   onMount(() => {
@@ -34,5 +35,8 @@
     stopVaultBackups();
   });
 </script>
+
+<!-- Before the page, so it hears keys and clicks first. -->
+<ConfirmDialog />
 
 <slot />

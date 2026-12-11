@@ -85,6 +85,7 @@
     if (!pendingCount) return true;
     return confirmAction(`Discard ${pendingCount} change${pendingCount === 1 ? '' : 's'} that haven't been applied?`, {
       title: 'Unapplied changes',
+      confirm: 'Discard',
       danger: true,
     });
   }

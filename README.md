@@ -8,15 +8,15 @@ An all-in-one desktop app for everyday development work, with a terminal, file m
 
 | Tool | What it does |
 | --- | --- |
-| **Terminal** | Tabbed terminal with PowerShell, Command Prompt, Git Bash and WSL; in PowerShell, the folder tree beside it follows `cd` and opens the folder you're in, so you can see its files without `ls`. Split a tab to run an app and type commands side by side: the split buttons next to **+** (or Alt+Shift++ and Alt+Shift+-) add a terminal to the right or below, in the same folder if it's PowerShell, and the split icons in the **+** menu open a different shell beside it. Or drag a tab into another one, to mix PowerShell, WSL, Git Bash and Command Prompt in a tab; drag a terminal by its bar to move it, or up to the tabs to give it its own again. What's running keeps running. Drag the line between them to resize, go between them with Alt and the arrow keys, and close one with Ctrl+Shift+W |
-| **File Manager** | Browse files in grid, list or details view, with search, thumbnails, Git status and a folder tree with file type icons and guide lines. Pin favorite folders and files with the pin button next to the address bar or by right-clicking them; they show at the top of the side bar, and the arrow next to it lists them all. Each section of the side bar (Pinned, Playlists, Drives and Recent) can be closed by clicking its name, and resized by dragging the line above it; double-click a line for the usual sizes. Right-click a folder, or the empty space in one, to open a terminal there |
+| **Terminal** | Tabbed terminal with PowerShell, Command Prompt, Git Bash and WSL; in PowerShell, the folder tree beside it follows `cd` and opens the folder you're in, so you can see its files without `ls`. Split a tab to run an app and type commands side by side: the split buttons next to **+** (or Alt+Shift++ and Alt+Shift+-) add a terminal to the right or below, in the same folder if it's PowerShell, and the split icons in the **+** menu open a different shell beside it. Or drag a tab into another one, to mix PowerShell, WSL, Git Bash and Command Prompt in a tab; drag a terminal by its bar to move it, or up to the tabs to give it its own again. What's running keeps running. Drag the line between them to resize, go between them with Alt and the arrow keys, and close one with Ctrl+Shift+W. Save the commands you use a lot under **Commands** in the side bar, and click one to run it in the terminal you're using, or only type it in for you to finish; right-click it to run it in a new tab, change it or move it. A command can be tied to a folder: it's at the top of the list when you `cd` into that folder (in PowerShell), and from anywhere else it's under **Other folders**, where clicking it opens a new tab in its folder |
+| **File Manager** | Browse files in grid, list or details view, with search, thumbnails, Git status and a folder tree with file type icons and guide lines. The side bar on the left is for going straight to things, and the one on the right for looking around in your drives; either can be made smaller. The button next to Back shrinks the left one to icons and back, and dragging its edge makes it any width. **Places**, on the left, goes to your Desktop, Downloads, Documents, Pictures, Music, Videos and the Recycle Bin, where deleted files can be put back or deleted for good; drag files onto it to delete them. Pin favorite folders and files with the pin button next to the address bar or by right-clicking them; they show on the left under Places, and the arrow next to it lists them all. Each section of the side bars (Places, Pinned and Playlists on the left, Drives and Recent on the right) can be closed by clicking its name. Drag the line between Drives and Recent to resize them, and double-click it for the usual sizes. Hidden files, like `.env` and `AppData`, show when that's turned on in Settings. Right-click a folder, or the empty space in one, to open a terminal there, and anything to copy its path (all of them when several are selected). **Open With…** opens a file or a whole folder in another app. Files get the apps that Windows has for their type, and folders and text files get the code editors on your computer, like VS Code, Zed and the JetBrains ones. Any other app can be chosen too. The one a folder was last opened in gets its own place in the menu. What's in the side bars can be right-clicked too: to open, pin, copy, rename, delete and more on the right, and on the left to open things, copy their path, move or unpin your pins, or empty the Recycle Bin |
 | **Editor** | Tabbed text editor with syntax highlighting |
 | **Media Viewer** | View images, play videos, read PDFs, and play MP3, WAV, FLAC and M4A files with a sound wave you can click to jump around in and bars that move with the music. Go to the next or previous file in the folder without closing it, in the order the file explorer shows: Left and Right for pictures and videos, which are mixed together, and N and P for those, sound files and PDFs. Scroll to zoom pictures and videos and drag to move around; the fit button in a video's bar (or **0**) makes it fill the window again, and double-clicking a picture zooms in or back out. Songs play one after another, with shuffle and repeat. Make playlists by right-clicking songs in the file explorer, or from the list in the player, where you can drag songs into order; play one from the file explorer's side bar. PDFs scroll from page to page, with text you can select and search (Ctrl+F), zoom (Ctrl and the mouse wheel), links that work, and a box to jump to a page; Left and Right turn the pages. PDFs with a password ask for it. To print one or fill in a form, use the button that opens it in the default app |
-| **Vault** | Linked notes in plain Markdown that render as you type, organized into folders called nodes, with colored text, clickable task lists, tables, pictures you can paste in, and tags. Link with `[[Note name]]` or to files and folders on your computer. Work in tabs and two side-by-side panes, with an outline, backlinks and tags on the side, and a graph of how your notes link together, with every note tied to the Vault (through its node, when nodes are shown), circles sized by file size, and circles you can drag into place. Each vault can have its own named text colors, and is backed up once a day as a zip in `Documents\Vault Backups` (kept for 30 days; see Settings → Vault). Code blocks can go on a sticky note or run in the terminal, including Python and Lua. The ? button lists the Markdown and shortcuts, with a search. Kept in `Documents\Vault` |
+| **Vault** | Linked notes in plain Markdown that render as you type, organized into folders called nodes, with colored text (press Tab to get out of the braces), clickable task lists, tables, pictures you can paste in, and tags. Link with `[[Note name]]` or to files and folders on your computer. Work in tabs and two side-by-side panes, with an outline, backlinks and tags on the side, and a graph of how your notes link together, with every note tied to the Vault (through its node, when nodes are shown), circles sized by file size, and circles you can drag into place or right-click to change their color, one at a time or a whole node at once. Each vault can have its own named text colors, and is backed up once a day as a zip in `Documents\Vault Backups` (kept for 30 days; see Settings → Vault). Code blocks can go on a sticky note or run in the terminal, including Python and Lua. The ? button lists the Markdown and shortcuts, with a search. Kept in `Documents\Vault` |
 | **Planner** | Calendar with day and week views, events, tasks and time blocks. Gantt tasks and milestones appear on it too, with a toggle for each project, and clicking one opens it in the chart |
-| **Sticky Notes** | Arrange small, medium or large notes on a board, or drag them off it to float on top of anything on your screen. Drop a note on another to stack them, on the board or floating, then flip through, take one out or spread the stack out; notes taken out stay tied to their stack, and **Stack again** puts it back together. A whole stack can be dragged off the board to float too. A note holds what fits on it; when one is full, **New note →** carries on writing on a new note on top of it. Wrap code in ``` to highlight it, and send command blocks, even multi-line scripts, to a new terminal tab. Link to a Vault note with `[[Note name]]`, and link back from the Vault the same way |
+| **Sticky Notes** | Arrange small, medium or large notes on a board, or drag them off it to float on top of anything on your screen. Drop a note on another to stack them, on the board or floating, then flip through, take one out or spread the stack out; notes taken out stay tied to their stack, and **Stack again** puts it back together. A whole stack can be dragged off the board to float too. A note holds what fits on it; when one is full, **New note →** carries on writing on a new note on top of it. Start a line with `- [ ]` to make a checklist: Enter adds the next item, and clicking a box ticks it off. Wrap code in ``` to highlight it, and send command blocks, even multi-line scripts, to a new terminal tab. Link to a Vault note with `[[Note name]]`, and link back from the Vault the same way |
 | **Gantt Chart** | Create projects and lay out their tasks on a timeline |
-| **API Tester** | Send HTTP requests and save them in collections |
+| **API Tester** | Send HTTP requests to any server, including ones that don't allow requests from web pages (CORS), and save them in collections. Write variables like `{{baseUrl}}` and `{{token}}` in the address, parameters, headers or body, give them a value for each environment (Local and Staging to start with), and switch between those with the list at the top |
 | **SQL** | Connect to a running Postgres database, such as one in Docker. Browse and edit tables, or run queries |
 | **Git** | See repository status and diffs |
 | **System Monitor** | Live CPU, memory, disk, network, process and GPU stats. **Storage** on a drive shows what its space is going to, like a phone does: photos, videos, music, documents, games, apps, developer files and more, with the biggest folders and files in each |
@@ -36,15 +36,19 @@ Fonts, note sizes and most other behavior can be changed in **Settings**, where 
 
 ### FFmpeg
 
-**FFmpeg must be installed separately** because it is not bundled with the app. It is used for video thumbnails and previews, for playing video formats other than MP4, WebM and Ogg, and for playing Apple Lossless M4A files. Everything else works without it.
+FFmpeg is used for video thumbnails and previews, for playing video formats other than MP4, WebM and Ogg, and for playing Apple Lossless M4A files. Everything else works without it.
 
-The easiest way to install it is with winget:
+**The app can install it for you.** If FFmpeg isn't found the first time the app opens, a setup window offers to install it with one click. You can also do it later in **Settings → General**, or from a video or sound file that needs it. It's a download of about 120 MB, needs no administrator rights or restart, and is kept in `%LOCALAPPDATA%\com.dcarl.dev-toolkit\ffmpeg`.
+
+FFmpeg is not bundled with the app. It is downloaded from [gyan.dev's builds on GitHub](https://github.com/GyanD/codexffmpeg/releases), which are under the GPL, and checked against a known SHA-256 before it's used. The version is set at the top of `src-tauri/src/ffmpeg.rs`.
+
+If you already have FFmpeg, the app uses that instead. To install it yourself with winget:
 
 ```powershell
 winget install Gyan.FFmpeg
 ```
 
-The app looks for `ffmpeg` on your `PATH` first, then in these locations:
+The app looks for `ffmpeg` on your `PATH` first, then in these locations, then where winget puts it:
 
 ```text
 C:\ffmpeg\ffmpeg.exe
@@ -53,7 +57,7 @@ C:\Program Files\ffmpeg\bin\ffmpeg.exe
 C:\Program Files (x86)\ffmpeg\bin\ffmpeg.exe
 ```
 
-Restart the app after installing FFmpeg so it can find it.
+If the app is open while you install FFmpeg, click **Check again** in **Settings → General**. If it still isn't found, restart the app.
 
 ### PowerShell 7 (recommended)
 
@@ -90,6 +94,13 @@ bun install
 Run the app in development mode:
 
 ```powershell
+bun run tauri dev
+```
+
+To try the FFmpeg setup on a computer that already has FFmpeg, set `DEV_TOOLKIT_IGNORE_FFMPEG` first. It only works in development mode, and makes the app use only an FFmpeg it installed itself. The setup window opens until it has been closed once:
+
+```powershell
+$env:DEV_TOOLKIT_IGNORE_FFMPEG = "1"
 bun run tauri dev
 ```
 

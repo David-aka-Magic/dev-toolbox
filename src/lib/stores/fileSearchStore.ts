@@ -1,5 +1,6 @@
 import { writable, get } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
+import { settings } from '$lib/stores/settingsStore';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 
 /**
@@ -111,7 +112,7 @@ export async function startDeepSearch(root: string) {
   deepSearch.set({ id: null, root, query, hits: [], scanned: 0, running: true, truncated: false, error: null });
   try {
     await ensureListening();
-    const id = await invoke<number>('file_search_start', { root, query });
+    const id = await invoke<number>('file_search_start', { root, query, showHidden: get(settings).fileShowHidden });
     const cur = get(deepSearch);
     if (cur && cur.root === root && cur.query === query && cur.id === null) {
       deepSearch.set({ ...cur, id });

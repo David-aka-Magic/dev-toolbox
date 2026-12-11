@@ -15,6 +15,7 @@ import {
   stickyNoteToShow,
   type StickyNoteSize,
 } from '$lib/stores/stickyNoteStore';
+import { checklistItem } from '$lib/utils/checklist';
 import { sizeThatFits } from '$lib/utils/noteFit';
 import { linkTargetFor, noteName, resolveLink } from '$lib/utils/vaultLinks';
 
@@ -71,7 +72,7 @@ export function stickyLinkStatus(target: string, paths: string[] | null) {
 export function stickyTitle(text: string): string {
   const line = text
     .split(/\r?\n/)
-    .map((part) => part.trim())
+    .map((part) => (checklistItem(part)?.words ?? part).trim())
     .find((part) => part && !/^```\S*$/.test(part) && !/^\[\[[^\]]*\]\]$/.test(part));
   return (line ?? '').replace(/```/g, '').replace(/[[\]]/g, '').trim().slice(0, TITLE_LENGTH);
 }

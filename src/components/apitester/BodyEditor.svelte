@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { variableValues } from '$lib/stores/environmentStore';
+  import { fillIn } from '$lib/utils/apiVariables';
+
   type BodyType = 'none' | 'json' | 'text' | 'form';
 
   let { 
@@ -47,7 +50,9 @@
   let isValidJson = $derived((() => {
     if (bodyType !== 'json' || !body.trim()) return true;
     try {
-      JSON.parse(body);
+      // As it's sent, since "count": {{count}} is fine when that's a number. One that has no
+      // value yet could be one too.
+      JSON.parse(fillIn(body, $variableValues).replace(/\{\{[^{}]*\}\}/g, '0'));
       return true;
     } catch {
       return false;
@@ -170,6 +175,7 @@
   }
 
   .body-textarea {
+    box-sizing: border-box;
     width: 100%;
     min-height: 200px;
     padding: 12px;

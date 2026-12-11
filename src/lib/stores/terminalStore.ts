@@ -78,6 +78,9 @@ function folderOf(pane: TerminalPane | undefined): string | undefined {
   return pane && (get(paneFolders)[pane.id] ?? pane.folder);
 }
 
+/** The folder of the terminal in use, if it's known. */
+export const folderInUse = derived([activePane, paneFolders], ([$pane, $folders]) => $pane && ($folders[$pane.id] ?? $pane.folder));
+
 // The folder tree beside the terminals follows the one in use.
 activePane.subscribe((pane) => {
   const folder = folderOf(pane);
@@ -244,6 +247,7 @@ export function resizeSplit(tabId: string, splitId: string, share: number) {
 
 function endShell(id: string) {
   waitingInput.delete(id);
+  takesInput.delete(id);
   invoke('close_terminal', { id });
   paneFolders.update(({ [id]: _, ...others }) => others);
 }
@@ -280,6 +284,8 @@ export function closeTerminal(id: string) {
 // announces its prompt by turning on bracketed paste, so it's given until then, or
 // until the limit if it has that turned off.
 const waitingInput = new Map<string, string>();
+/** The terminals that can be written to. */
+const takesInput = new Set<string>();
 const BASH_PROMPT_UP = '\x1b[?2004h';
 const BASH_START_LIMIT_MS = 5000;
 
@@ -292,6 +298,7 @@ function shellOf(profile: string) {
 }
 
 function writeWaitingInput(id: string) {
+  takesInput.add(id);
   const waiting = waitingInput.get(id);
   if (waiting) {
     waitingInput.delete(id);
@@ -300,7 +307,12 @@ function writeWaitingInput(id: string) {
 }
 
 export function markTerminalReady(id: string) {
-  if (isBash(id)) setTimeout(() => writeWaitingInput(id), BASH_START_LIMIT_MS);
+  if (isBash(id)) {
+    setTimeout(() => {
+      // Unless it was closed in the meantime.
+      if (tabOfPane(id)) writeWaitingInput(id);
+    }, BASH_START_LIMIT_MS);
+  }
   else writeWaitingInput(id);
 }
 
@@ -323,6 +335,30 @@ export function sendCommandToTerminal(command: string, pressEnter: boolean, lang
   const data = commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : '');
 
   waitingInput.set(id, data);
+}
+
+/** Goes to the end of what a terminal shows, and types there. Each one adds its own. */
+export const terminalFocus = new Map<string, () => void>();
+
+/** Type a command into the terminal in use, or into a new one if there's none. */
+export function sendToTerminalInUse(command: string, pressEnter: boolean) {
+  const pane = get(activePane);
+  if (!pane) {
+    sendCommandToTerminal(command, pressEnter);
+    return;
+  }
+  const { id, profile } = pane;
+  const data = commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : '');
+  if (takesInput.has(id)) invoke('write_to_terminal', { id, data });
+  else waitingInput.set(id, (waitingInput.get(id) ?? '') + data);
+  terminalFocus.get(id)?.();
+}
+
+/** Type a command into a new tab, with the same shell as the terminal in use, and the same folder unless another is asked for. */
+export function sendToNewTerminal(command: string, pressEnter: boolean, folder = get(folderInUse)) {
+  const profile = profileInUse();
+  const id = createTerminal(profile, folder);
+  waitingInput.set(id, commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : ''));
 }
 
 /**

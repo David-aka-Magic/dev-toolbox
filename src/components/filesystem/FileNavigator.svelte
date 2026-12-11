@@ -1,18 +1,20 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
+  import { writable } from 'svelte/store';
+  import { directoryCache, onFolderChange } from '$lib/stores/directoryCacheStore';
   import { fileTabs } from '$lib/stores/fileTabStore';
   import { fileDragDrop } from './hooks/useFileDragDrop';
   import Sidebar from '../ui/SideBar.svelte';
   import FileNode from './FileNode.svelte';
   import FileIcon from '../ui/FileIcon.svelte';
-  import { isSamePath, isInsidePath } from './hooks/fileUtils';
+  import SideBarMenu from './SideBarMenu.svelte';
+  import SavedCommands from '../terminal/SavedCommands.svelte';
+  import { setSideBarMenu, type SideBarItem } from './hooks/sideBarMenu';
+  import { isSamePath, isInsidePath, isShown } from './hooks/fileUtils';
   import { openWithDoubleClickAction } from './hooks/useFileActions';
   import { explorerRecentFiles, type RecentFile } from '$lib/stores/recentFileStore';
-  import { playlists, type Playlist } from '$lib/stores/playlistStore';
-  import { openPlaylist } from '$lib/utils/openMediaWindow';
-  import { confirmAction } from '$lib/utils/confirmDialog';
-  import { pinnedItems, type PinnedItem } from '$lib/stores/pinnedStore';
+  import { settings } from '$lib/stores/settingsStore';
   import { sidebarSections, type SidebarSection } from '$lib/stores/sidebarSectionStore';
 
   /**
@@ -20,7 +22,8 @@
    * active tab; the terminal side bar passes the terminal's current folder.
    */
   export let trackPath: string | null = null;
-  export let showRecent: boolean = true;
+  /** What's under the drives. */
+  export let below: 'recent' | 'commands' = 'recent';
 
   interface DriveInfo {
     letter: string;
@@ -33,6 +36,7 @@
     name: string;
     path: string;
     is_dir: boolean;
+    hidden: boolean;
   }
 
   let drives: DriveInfo[] = [];
@@ -71,7 +75,12 @@
     toggleDrive(drivePath);
   }
 
-  onMount(async () => {
+  let menu: SideBarMenu;
+  const menuTarget = writable<SideBarItem | null>(null);
+  const renaming = writable<string | null>(null);
+  setSideBarMenu({ open: (event, item) => menu.open(event, item), target: menuTarget, renaming });
+
+  async function loadDrives() {
     try {
       drives = await invoke<DriveInfo[]>('get_available_drives');
     } catch (err) {
@@ -79,6 +88,27 @@
     } finally {
       loading = false;
     }
+  }
+
+  function refresh() {
+    loadDrives();
+    directoryCache.invalidateAll();
+  }
+
+  onMount(() => {
+    loadDrives();
+    // The folders in the drives do this themselves (see FileNode).
+    return onFolderChange(async (folder) => {
+      for (const path of [...driveContents.keys()]) {
+        if (folder !== null && !isSamePath(folder, path)) continue;
+        try {
+          driveContents.set(path, await invoke<FileEntry[]>('read_directory', { path }));
+          driveContents = driveContents;
+        } catch {
+          // Such as a USB stick that was taken out.
+        }
+      }
+    });
   });
 
   async function toggleDrive(drivePath: string) {
@@ -114,55 +144,34 @@
     }
   }
 
-  // Pinned folders open in the file manager; pinned files show their folder.
-  function openPin(pin: PinnedItem) {
-    if (pin.is_dir) fileTabs.updateActivePath(pin.path);
-    else showRecentFileFolder({ path: pin.path, name: pin.name, lastOpened: 0 });
-  }
-  function openPinFile(pin: PinnedItem) {
-    if (!pin.is_dir) openWithDoubleClickAction({ path: pin.path, name: pin.name, is_dir: false });
-  }
-
-  async function deletePlaylist(playlist: Playlist) {
-    if (await confirmAction(`Delete the playlist "${playlist.name}"? The songs themselves are kept.`, { title: 'Delete Playlist' })) {
-      playlists.remove(playlist.id);
-    }
-  }
-
   // Double click: open the file, same as double-clicking it in the file manager.
   function openRecentFile(file: RecentFile) {
     openWithDoubleClickAction({ path: file.path, name: file.name, is_dir: false });
   }
 
-  // ── Sizes of the sections (file manager only) ──
+  // ── Sizes of the sections ──
 
   /** The smallest an open section gets: its header and about one row. */
   const MIN_HEIGHT = 64;
-  const USUAL_SHARES: Partial<Record<SidebarSection, number>> = { drives: 0.75, recent: 0.25 };
+  const USUAL_SHARES: Partial<Record<SidebarSection, number>> = { drives: 0.75, recent: 0.25, terminalDrives: 0.65, commands: 0.35 };
+  const LABELS: Partial<Record<SidebarSection, string>> = { terminalDrives: 'drives' };
 
   let content: HTMLDivElement;
   let resizing: SidebarSection | null = null;
 
-  $: sections = (['pinned', 'playlists', 'drives', 'recent'] as SidebarSection[]).filter((id) => id !== 'playlists' || $playlists.length > 0);
+  // The terminal's drives have their own size, and can be closed on their own.
+  const drivesId: SidebarSection = below === 'commands' ? 'terminalDrives' : 'drives';
+  const sections: SidebarSection[] = [drivesId, below];
+
+  let commands: SavedCommands;
   $: isOpen = Object.fromEntries(sections.map((id) => [id, !$sidebarSections.closed.includes(id)])) as Record<SidebarSection, boolean>;
   $: openSections = sections.filter((id) => isOpen[id]);
-  $: shares = getShares(openSections, $sidebarSections.shares);
+  $: shares = { ...USUAL_SHARES, ...$sidebarSections.shares };
 
-  /**
-   * Pinned and Playlists have no share until they're resized. They only take the room they
-   * need, unless there's nothing below them to use the rest.
-   */
-  function getShares(open: SidebarSection[], chosen: typeof $sidebarSections.shares) {
-    const restIsUsed = open.includes('drives') || open.includes('recent');
-    return Object.fromEntries(
-      open.map((id) => [id, chosen[id] ?? USUAL_SHARES[id] ?? (restIsUsed ? undefined : 0.25)]),
-    ) as Partial<Record<SidebarSection, number>>;
-  }
-
-  function sectionStyle(id: SidebarSection, open: boolean, share: number | undefined): string {
+  function sectionStyle(open: boolean, share: number | undefined): string {
     if (!open) return 'flex: none';
     // Times 1000, as shares that add up to less than 1 wouldn't fill the side bar.
-    return share === undefined ? 'flex: none; max-height: 33%' : `flex: ${share * 1000} 1 0px; min-height: ${MIN_HEIGHT}px`;
+    return `flex: ${(share ?? 0.5) * 1000} 1 0px; min-height: ${MIN_HEIGHT}px`;
   }
 
   function heightOf(id: SidebarSection): number {
@@ -176,7 +185,7 @@
     // Shares of the whole side bar, so a closed section still gets its part when it's opened.
     // From the heights on screen, as a small window can keep some taller than their share.
     const perPixel = 1 / content.clientHeight;
-    const current = Object.fromEntries(openSections.filter((id) => shares[id] !== undefined).map((id) => [id, heightOf(id) * perPixel]));
+    const current = Object.fromEntries(openSections.map((id) => [id, heightOf(id) * perPixel]));
     const aboveHeight = heightOf(above);
     const height = aboveHeight + heightOf(below);
     return (distance) => {
@@ -244,8 +253,9 @@
     return `${days}d ago`;
   }
 
-  function getDriveContents(drivePath: string): FileEntry[] {
-    return driveContents.get(drivePath) || [];
+  function shownInDrive(contents: FileEntry[], showHidden: boolean, current: string): FileEntry[] {
+    // A hidden folder still shows while you're in it.
+    return contents.filter((f) => isShown(f, showHidden) || isSamePath(current, f.path) || isInsidePath(current, f.path));
   }
 
   function handleDriveDragEnter(event: DragEvent, drive: DriveInfo) {
@@ -351,11 +361,11 @@
       class:active={resizing === id}
       role="separator"
       aria-orientation="horizontal"
-      aria-label="Resize {id}"
+      aria-label="Resize {LABELS[id] ?? id}"
       tabindex="0"
       title="Drag to resize, double-click for the usual sizes"
       on:pointerdown={(e) => startResize(e, id)}
-      on:dblclick={() => sidebarSections.resetShares()}
+      on:dblclick={() => sidebarSections.resetShares(sections)}
       on:keydown={(e) => resizeWithKeys(e, id)}
     ></div>
   {/if}
@@ -364,101 +374,26 @@
 {#snippet toggle(id: SidebarSection, count: number)}
   <button class="header-toggle" on:click={() => sidebarSections.toggle(id)} aria-expanded={isOpen[id]}>
     <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class:turned={!isOpen[id]} aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
-    {id}{#if count}&nbsp;({count}){/if}
+    {LABELS[id] ?? id}{#if count}&nbsp;({count}){/if}
   </button>
 {/snippet}
 
+<div class="menu-area" role="presentation" on:contextmenu={(e) => menu.openOther(e, [{ label: 'Refresh', action: 'refresh', run: refresh }])}>
 <Sidebar title="Explorer" width={250}>
   {#if loading}
     <div class="loading">Loading...</div>
   {:else}
-    <!-- With Recent shown (file manager), the side bar is split into sections that scroll on
-         their own, can be closed and resized. Without it (terminal), the tree fills the side bar. -->
-    <div class="navigator-content" class:split={showRecent} bind:this={content}>
-      <!-- Pinned Section (file manager only) -->
-      {#if showRecent}
-      <div class="section" data-section="pinned" style={sectionStyle('pinned', isOpen.pinned, shares.pinned)}>
-        <div class="section-header">
-          {@render line('pinned')}
-          {@render toggle('pinned', $pinnedItems.length)}
-        </div>
-        {#if isOpen.pinned}
-        <div class="scroll-area">
-          {#if $pinnedItems.length === 0}
-            <div class="empty-message">Right-click a folder or file and choose Pin to Sidebar</div>
-          {:else}
-            <div class="recent-list">
-              {#each $pinnedItems as pin, i (pin.path)}
-                <div class="pin-row">
-                  <button
-                    class="recent-item pin-item"
-                    class:active={pin.is_dir && isSamePath(currentPath, pin.path)}
-                    on:click={() => openPin(pin)}
-                    on:dblclick={() => openPinFile(pin)}
-                    title={pin.is_dir ? `${pin.path}\nClick to open` : `${pin.path}\nClick to show in folder, double-click to open`}
-                  >
-                    <FileIcon name={pin.name} isDir={pin.is_dir} />
-                    <span class="recent-name">{pin.name}</span>
-                  </button>
-                  <div class="pin-actions">
-                    <button class="pin-btn" disabled={i === 0} on:click={() => pinnedItems.move(pin.path, -1)} title="Move up" aria-label="Move {pin.name} up">↑</button>
-                    <button class="pin-btn" disabled={i === $pinnedItems.length - 1} on:click={() => pinnedItems.move(pin.path, 1)} title="Move down" aria-label="Move {pin.name} down">↓</button>
-                    <button class="pin-btn" on:click={() => pinnedItems.unpin(pin.path)} title="Unpin" aria-label="Unpin {pin.name}">✕</button>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-        {/if}
-      </div>
-      {/if}
-
-      <!-- Playlists, once there are any (file manager only) -->
-      {#if showRecent && $playlists.length}
-      <div class="section" data-section="playlists" style={sectionStyle('playlists', isOpen.playlists, shares.playlists)}>
-        <div class="section-header">
-          {@render line('playlists')}
-          {@render toggle('playlists', $playlists.length)}
-        </div>
-        {#if isOpen.playlists}
-        <div class="scroll-area">
-          <div class="recent-list">
-            {#each $playlists as playlist (playlist.id)}
-              <div class="pin-row">
-                <button
-                  class="recent-item pin-item"
-                  disabled={!playlist.songs.length}
-                  on:click={() => openPlaylist(playlist)}
-                  title={playlist.songs.length ? `Play ${playlist.name} (${playlist.songs.length} song${playlist.songs.length === 1 ? '' : 's'})` : 'No songs in it yet'}
-                >
-                  <svg class="drive-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 12.5V3l7.5-1.5V11"/><circle cx="4" cy="12.5" r="2"/><circle cx="11.5" cy="11" r="2"/></svg>
-                  <span class="recent-name">{playlist.name}</span>
-                </button>
-                <div class="pin-actions">
-                  <button class="pin-btn" on:click={() => deletePlaylist(playlist)} title="Delete playlist" aria-label="Delete playlist {playlist.name}">✕</button>
-                </div>
-              </div>
-            {/each}
-          </div>
-        </div>
-        {/if}
-      </div>
-      {/if}
-
+    <!-- Split into sections that scroll on their own, and can be closed and resized. -->
+    <div class="navigator-content" bind:this={content}>
       <!-- Drives Section -->
-      <div class="section" data-section="drives" style={showRecent ? sectionStyle('drives', isOpen.drives, shares.drives) : undefined}>
+      <div class="section" data-section={drivesId} style={sectionStyle(isOpen[drivesId], shares[drivesId])}>
         <div class="section-header">
-          {#if showRecent}
-            {@render line('drives')}
-            {@render toggle('drives', 0)}
-          {:else}
-            DRIVES
-          {/if}
+          {@render line(drivesId)}
+          {@render toggle(drivesId, 0)}
         </div>
         <!-- Only hidden when closed, so the folders opened in it stay open. -->
-        <div class="drives-list scroll-area" class:hidden={showRecent && !isOpen.drives}>
-          {#each drives as drive}
+        <div class="drives-list scroll-area" class:hidden={!isOpen[drivesId]}>
+          {#each drives as drive (drive.path)}
             <div class="drive-container">
               <div class="drive-header">
                 <button 
@@ -479,7 +414,9 @@
                   class="drive-item"
                   class:drag-over={dragOverDrive === drive.path}
                   class:active={isSamePath(currentPath, drive.path) || isInsidePath(currentPath, drive.path)}
+                  class:menu-open={$menuTarget?.kind === 'drive' && $menuTarget.path === drive.path}
                   on:click={() => navigateToDrive(drive)}
+                  on:contextmenu={(e) => menu.open(e, { path: drive.path, name: getDriveLabel(drive), is_dir: true, kind: 'drive' })}
                   on:dragenter={(e) => handleDriveDragEnter(e, drive)}
                   on:dragover={(e) => handleDriveDragOver(e, drive)}
                   on:dragleave={handleDriveDragLeave}
@@ -494,7 +431,7 @@
               {#if expandedDrives.has(drive.path)}
                 <div class="drive-contents">
                   {#if driveContents.has(drive.path)}
-                    {#each getDriveContents(drive.path) as child}
+                    {#each shownInDrive(driveContents.get(drive.path) ?? [], $settings.fileShowHidden, currentPath) as child (child.path)}
                       <FileNode 
                         name={child.name} 
                         path={child.path} 
@@ -514,9 +451,24 @@
         </div>
       </div>
 
+      {#if below === 'commands'}
+      <div class="section" data-section="commands" style={sectionStyle(isOpen.commands, shares.commands)}>
+        <div class="section-header">
+          {@render line('commands')}
+          {@render toggle('commands', 0)}
+          {#if isOpen.commands}
+            <button class="clear-btn" on:click={() => commands.add()} title="Save a command">+ New</button>
+          {/if}
+        </div>
+        {#if isOpen.commands}
+        <div class="scroll-area">
+          <SavedCommands bind:this={commands} />
+        </div>
+        {/if}
+      </div>
+      {:else}
       <!-- Recent Files Section -->
-      {#if showRecent}
-      <div class="section" data-section="recent" style={sectionStyle('recent', isOpen.recent, shares.recent)}>
+      <div class="section" data-section="recent" style={sectionStyle(isOpen.recent, shares.recent)}>
         <div class="section-header">
           {@render line('recent')}
           {@render toggle('recent', $explorerRecentFiles.length)}
@@ -533,7 +485,11 @@
               {#each $explorerRecentFiles as file (file.path)}
                 <button
                   class="recent-item"
+                  class:menu-open={$menuTarget?.kind === 'recent' && $menuTarget.path === file.path}
                   on:click={() => showRecentFileFolder(file)}
+                  on:contextmenu={(e) => menu.open(e, { path: file.path, name: file.name, is_dir: false, kind: 'recent' }, [
+                    { label: 'Remove from Recent', action: 'forget', run: () => explorerRecentFiles.removeFile(file.path) },
+                  ])}
                   on:dblclick={() => openRecentFile(file)}
                   title="{file.path}&#10;Click to show in folder, double-click to open"
                 >
@@ -553,8 +509,19 @@
     </div>
   {/if}
 </Sidebar>
+</div>
+
+<SideBarMenu bind:this={menu} target={menuTarget} {renaming} />
 
 <style>
+  .menu-area { height: 100%; }
+
+  /* What the right-click menu is for */
+  .menu-open {
+    outline: 1px solid var(--border-focus);
+    outline-offset: -1px;
+  }
+
   .loading {
     padding: 16px 12px;
     color: var(--text-muted);
@@ -564,30 +531,19 @@
   .navigator-content {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    padding: 8px 0;
+    height: 100%;
+    box-sizing: border-box;
+    /* For a window too small for all of them. */
+    overflow: hidden auto;
   }
 
   .section {
     display: flex;
     flex-direction: column;
-  }
-
-  /* --- Split layout (file manager side bar only) --- */
-  .navigator-content.split {
-    height: 100%;
-    box-sizing: border-box;
-    padding: 0;
-    gap: 0;
-    /* For a window too small for all of them. */
-    overflow: hidden auto;
-  }
-
-  .split .section {
     position: relative;
     box-sizing: border-box;
   }
-  .split .section + .section { border-top: 1px solid var(--border); }
+  .section + .section { border-top: 1px solid var(--border); }
 
   /* On the edge between two sections, and easier to grab than it looks. */
   .resize-line {
@@ -621,57 +577,20 @@
     gap: 4px;
     background: transparent;
     border: none;
-    padding: 0;
+    flex: 1;
+    margin: -8px 0 -8px -12px;
+    padding: 8px 0 8px 12px;
     color: inherit;
     font: inherit;
     letter-spacing: inherit;
     text-transform: inherit;
     cursor: pointer;
   }
-  .split .header-toggle { flex: 1; margin: -8px 0 -8px -12px; padding: 8px 0 8px 12px; }
   .header-toggle svg { transition: transform 0.15s; }
   .header-toggle svg.turned { transform: rotate(-90deg); }
 
-  .pin-row {
-    position: relative;
-    display: flex;
-  }
-  .pin-item {
-    flex: 1;
-    min-width: 0;
-  }
-  .pin-item.active {
-    background: rgba(59, 130, 246, 0.15);
-    color: #3b82f6;
-  }
-  .pin-actions {
-    position: absolute;
-    right: 4px;
-    top: 50%;
-    transform: translateY(-50%);
-    display: none;
-    gap: 1px;
-    background: var(--bg-panel);
-    border-radius: 4px;
-  }
-  .pin-row:hover .pin-actions,
-  .pin-row:focus-within .pin-actions { display: flex; }
-  .pin-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    font-size: 11px;
-    width: 18px;
-    height: 18px;
-    border-radius: 3px;
-    cursor: pointer;
-    padding: 0;
-  }
-  .pin-btn:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
-  .pin-btn:disabled { opacity: 0.3; cursor: default; }
-
   /* Each part scrolls on its own; the section header stays put. */
-  .split .scroll-area {
+  .scroll-area {
     flex: 1;
     min-height: 0;
     overflow-y: auto;

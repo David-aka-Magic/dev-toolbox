@@ -12,6 +12,10 @@ interface Settings {
   // General / Appearance
   globalFontFamily: string;
   closeToTray: boolean;
+  /** A soft sound when a pop-up asks or says something. */
+  popupSound: boolean;
+  /** Whether the setup window, for installing FFmpeg, has been closed. */
+  setupSeen: boolean;
 
   // Terminal Settings
   termFontSize: number;
@@ -104,6 +108,8 @@ const defaultSettings: Settings = {
   // General / Appearance
   globalFontFamily: 'Segoe UI',
   closeToTray: true,
+  popupSound: true,
+  setupSeen: false,
 
   // Terminal
   termFontSize: 14,

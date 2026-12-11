@@ -9,10 +9,12 @@
   import TitleBar from '../components/layout/TitleBar.svelte';
   import NavBar from '../components/layout/NavBar.svelte';
   import CommandPalette from '../components/layout/CommandPalette.svelte';
+  import SetupWizard from '../components/layout/SetupWizard.svelte';
   import ScreenshotShortcut from '../components/layout/ScreenshotShortcut.svelte';
   // The terminal is what the app opens on
   import TerminalView from '../components/terminal/TerminalView.svelte';
   import FileNavigator from '../components/filesystem/FileNavigator.svelte';
+  import OpenWith from '../components/filesystem/OpenWith.svelte';
 
   // The part of the window the tools fill; Ctrl+Alt+S takes a picture of it.
   let viewport = $state<HTMLElement>();
@@ -85,7 +87,9 @@
 {#if SettingsModal}
   <SettingsModal />
 {/if}
+<SetupWizard />
 <CommandPalette />
+<OpenWith />
 <ScreenshotShortcut area={viewport} />
 
 <div class="app-container">
@@ -106,8 +110,8 @@
           <TerminalView />
         </div>
         <div class="sidebar-panel">
-           <!-- Same drive tree as the file manager, but following the terminal's folder -->
-           <FileNavigator trackPath={$terminalPath} showRecent={false} />
+           <!-- Same drive tree as the file manager, but following the terminal's folder, and with saved commands -->
+           <FileNavigator trackPath={$terminalPath} below="commands" />
         </div>
       </div>
 

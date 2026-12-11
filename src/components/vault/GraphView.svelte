@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { lastNotePath, vaultNodes, vaultNotes, vaultRoot } from '$lib/stores/vaultStore';
+  import { graphColors, lastNotePath, vaultNodes, vaultNotes, vaultRoot } from '$lib/stores/vaultStore';
+  import { opaqueHex } from '$lib/themes/themeModel';
+  import { AUTOMATIC_COLORS, graphColorOf } from '$lib/utils/graphColors';
+  import GraphColorMenu from './GraphColorMenu.svelte';
   import { buildGraph, edgeEnds, placeNodes, tick, VAULT_ID, type GraphEdge, type GraphNode } from '$lib/utils/graphForce';
 
   // The graph moves like a physics toy until it comes to rest. Any circle can be dragged,
@@ -13,7 +16,6 @@
   const MAX_ZOOM = 2.5;
   /** Below this the graph has come to rest and stops moving. */
   const REST = 0.005;
-  const PALETTE = ['#60a5fa', '#34d399', '#f59e0b', '#f472b6', '#a78bfa', '#22d3ee', '#f87171', '#a3e635'];
 
   let { onopen }: { onopen: (path: string, toTheSide: boolean) => void } = $props();
 
@@ -90,13 +92,31 @@
     hovered !== null && (edge.kind !== 'vault' || hovered === VAULT_ID) && (edge.from === hovered || edge.to === hovered);
   const edgeDimmed = (edge: GraphEdge) => wanted !== '' || (hovered !== null && !edgeLit(edge));
 
-  // Each top-level node gets a color, the same one each time.
+  // Each top-level node gets a color, the same one each time, unless one was chosen.
   const groupColors = $derived.by(() => {
     const names = [...new Set($vaultNodes.map((node) => node.split('/')[0]))].sort((a, b) => a.localeCompare(b));
-    return new Map(names.map((name, i) => [name, PALETTE[i % PALETTE.length]]));
+    return new Map(names.map((name, i) => [name, AUTOMATIC_COLORS[i % AUTOMATIC_COLORS.length]]));
   });
-  const colorOf = (node: GraphNode) =>
+  const automaticColor = (node: GraphNode) =>
     node.kind === 'vault' ? 'var(--border-focus)' : (groupColors.get(node.group) ?? 'var(--text-muted)');
+
+  let coloring = $state.raw<{ node: GraphNode; x: number; y: number; automatic: string } | null>(null);
+
+  function openColors(e: MouseEvent & { currentTarget: SVGGElement }, node: GraphNode) {
+    e.preventDefault();
+    hovered = null;
+    // From the keyboard there's no pointer to open it at.
+    const box = e.currentTarget.getBoundingClientRect();
+    const byKey = e.button !== 2;
+    const named = automaticColor(node).match(/^var\((.+)\)$/);
+    const automatic = named ? getComputedStyle(e.currentTarget).getPropertyValue(named[1]).trim() : automaticColor(node);
+    coloring = {
+      node,
+      x: byKey ? box.left + box.width / 2 : e.clientX,
+      y: byKey ? box.top + box.height / 2 : e.clientY,
+      automatic: opaqueHex(automatic),
+    };
+  }
 
   function readPlaces(root: string): Record<string, Place> {
     try {
@@ -374,7 +394,7 @@
     <label title="Show nodes, each tied to what's in it"><input type="checkbox" bind:checked={folders} /> Nodes</label>
     <button onclick={fit} title="Fit everything in view">Fit</button>
     <button onclick={resetLayout} title="Forget where everything was put, including by hand, and lay it out again">Reset layout</button>
-    <span class="hint">Bigger circles are bigger files. Drag a circle to move it.</span>
+    <span class="hint">Bigger circles are bigger files. Drag one to move it, or right-click it to change its color.</span>
   </div>
 
   <div class="stage" bind:clientWidth={boxWidth} bind:clientHeight={boxHeight}>
@@ -409,20 +429,23 @@
           />
         {/each}
         {#each graph.nodes as node (node.id)}
+          {@const color = graphColorOf($graphColors, node.id)}
           <g
             class="node {node.kind}"
             class:current={node.id === $lastNotePath}
             class:dimmed={nodeDimmed(node)}
             class:found={wanted !== '' && matches(node)}
             class:pinned={node.pinned}
+            class:colored={color !== undefined}
             data-path={node.id}
             transform={at(node, frame)}
             role="button"
             tabindex="0"
             aria-label={node.name}
-            style:--node-color={colorOf(node)}
+            style:--node-color={color ?? automaticColor(node)}
             onpointerdown={(e) => grab(e, node)}
             onclick={(e) => clickNode(e, node)}
+            oncontextmenu={(e) => openColors(e, node)}
             onkeydown={(e) => { if (e.key === 'Enter' && node.kind === 'note') onopen(node.id, false); }}
             onpointerenter={() => (hovered = node.id)}
             onpointerleave={() => (hovered = null)}
@@ -440,6 +463,12 @@
     </svg>
   </div>
 </div>
+
+{#if coloring}
+  {#key coloring}
+    <GraphColorMenu {...coloring} onclose={() => (coloring = null)} />
+  {/key}
+{/if}
 
 <style>
   .graph { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -489,8 +518,11 @@
     stroke: var(--node-color);
     stroke-width: 1.4;
   }
+  /* A color that was picked should look like it, not just tint the circle. */
+  .node.colored circle { fill: color-mix(in srgb, var(--node-color) 42%, var(--bg-panel)); }
   .node.folder circle { stroke-dasharray: 5 3; stroke-width: 1.8; }
-  .node.vault circle { fill: color-mix(in srgb, var(--node-color) 30%, var(--bg-panel)); stroke-width: 3; }
+  .node.vault circle { stroke-width: 3; }
+  .node.vault:not(.colored) circle { fill: color-mix(in srgb, var(--node-color) 30%, var(--bg-panel)); }
   .node text { fill: var(--text-main); pointer-events: none; }
   .node.folder text, .node.vault text { font-weight: 600; }
   .node:hover circle, .node:focus-visible circle { stroke-width: 2.5; }

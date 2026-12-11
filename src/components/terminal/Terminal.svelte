@@ -7,7 +7,7 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   
   // Stores
-  import { closePane, goToPane, markTerminalReady, noteTerminalFolder, noteTerminalOutput, setActivePane, splitTerminal } from '$lib/stores/terminalStore';
+  import { closePane, goToPane, markTerminalReady, noteTerminalFolder, noteTerminalOutput, setActivePane, splitTerminal, terminalFocus } from '$lib/stores/terminalStore';
   import { currentView } from '$lib/stores/viewStore';
   import { settings } from '$lib/stores/settingsStore';
   import { get } from 'svelte/store';
@@ -198,6 +198,10 @@
     if (terminalContainer) {
       term.open(terminalContainer);
       term.textarea?.addEventListener('focus', () => setActivePane(terminalId));
+      terminalFocus.set(terminalId, () => {
+        term.scrollToBottom();
+        term.focus();
+      });
       setTimeout(() => fitAndResize(), 100);
     }
 
@@ -260,6 +264,7 @@
 
   onDestroy(() => {
     closed = true;
+    terminalFocus.delete(terminalId);
     clearTimeout(resizeTimer);
     if (unlisten) unlisten();
     if (unsubscribeTheme) unsubscribeTheme();
