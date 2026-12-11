@@ -35,6 +35,7 @@
     gantt: () => import('../components/gantt/GanttView.svelte'),
     api: () => import('../components/apitester/ApiTester.svelte'),
     sql: () => import('../components/sql/SqlView.svelte'),
+    docker: () => import('../components/docker/DockerView.svelte'),
     system: () => import('../components/system/SystemMonitor.svelte'),
     utils: () => import('../components/utils/DevUtils.svelte'),
   };

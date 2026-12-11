@@ -18,7 +18,8 @@ An all-in-one desktop app for everyday development work, with a terminal, file m
 | **Gantt Chart** | Create projects and lay out their tasks on a timeline |
 | **API Tester** | Send HTTP requests to any server, including ones that don't allow requests from web pages (CORS), and save them in collections. Write variables like `{{baseUrl}}` and `{{token}}` in the address, parameters, headers or body, give them a value for each environment (Local and Staging to start with), and switch between those with the list at the top |
 | **SQL** | Connect to a running Postgres database, such as one in Docker. Browse and edit tables, or run queries |
-| **Git** | See repository status and diffs |
+| **Docker** | Run databases in Docker without typing commands: Postgres, MySQL, MariaDB, MongoDB and Redis. **New database** fills in a name, free port and password for you, downloads what's needed and starts it, reachable from this computer only. See which are running, start, stop and restart them, read their logs, copy their connection details or URL, open their own command line in the terminal, or open a Postgres one in the SQL tool with one click. Deleting one keeps its data unless you choose to delete that too. Databases from Docker Compose and your other containers show up as well, and Docker itself can be started and stopped from here. Needs [Docker Desktop](#docker-desktop-optional) |
+| **Git** | See what's changed in a repository, with diffs. **History** draws the commits of all branches, or only the one you're on, as a graph with its branches, merges and tags; click a commit to see its message and what it changed in each file. Click the branch's name at the top to find and switch to another one, including those that are only on the remote, or to make a new one. You can also right-click a commit to start a branch there. When switching would overwrite changes you haven't committed, they can be set aside, with a button to bring them back once you're on that branch again. Files open in the Editor are read again after a switch |
 | **System Monitor** | Live CPU, memory, disk, network, process and GPU stats. **Storage** on a drive shows what its space is going to, like a phone does: photos, videos, music, documents, games, apps, developer files and more, with the biggest folders and files in each |
 | **Dev Utilities** | JSON, Base64/URL, JWT, UUID, hash, timestamp, regex, text diff and color tools |
 
@@ -65,6 +66,14 @@ The terminal uses PowerShell 7 when it is available and otherwise falls back to 
 
 ```powershell
 winget install Microsoft.PowerShell
+```
+
+### Docker Desktop (optional)
+
+Only the Docker tool needs it. The tool runs the same `docker` commands you would type in a terminal.
+
+```powershell
+winget install Docker.DockerDesktop
 ```
 
 ### Python and Lua (optional)

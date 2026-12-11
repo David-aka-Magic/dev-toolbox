@@ -6,7 +6,15 @@
   import { activeTab, fileTabs } from '$lib/stores/fileTabStore';
   import { gitTarget } from '$lib/stores/gitStore';
   import { canOpenInEditor, openInEditor } from '../filesystem/hooks/useFileActions';
-  import { markSeen } from '$lib/stores/gitDecorationStore';
+  import { rereadFilesIn, unsavedIn } from '$lib/stores/editorStore';
+  import { markSeen, refreshGitDecorations } from '$lib/stores/gitDecorationStore';
+  import { confirmAction, showMessage } from '$lib/utils/confirmDialog';
+  import type { Diff } from '$lib/utils/gitDiff';
+  import type { Branches, Commit, SwitchTarget } from '$lib/utils/gitHistory';
+  import Modal from '../ui/Modal.svelte';
+  import BranchMenu from './BranchMenu.svelte';
+  import CommitHistory from './CommitHistory.svelte';
+  import DiffText from './DiffText.svelte';
 
   // ---- Types (match src-tauri/src/git.rs) ---------------------------------
   interface FileChange {
@@ -31,11 +39,6 @@
     files: FileChange[];
     truncated: boolean;
   }
-  interface Diff {
-    text: string;
-    binary: boolean;
-    truncated: boolean;
-  }
   type Group = 'conflicts' | 'staged' | 'changes' | 'untracked';
   interface Row {
     key: string;
@@ -45,13 +48,6 @@
     added: number | null;
     removed: number | null;
   }
-  interface DiffLine {
-    kind: 'add' | 'del' | 'ctx' | 'hunk' | 'meta' | 'note';
-    text: string;
-    old?: number;
-    new?: number;
-  }
-
   const GROUPS: { id: Group; label: string }[] = [
     { id: 'conflicts', label: 'Merge conflicts' },
     { id: 'staged', label: 'Staged' },
@@ -70,8 +66,6 @@
   };
   /** Refresh this often while the panel is on screen and the window has focus. */
   const REFRESH_MS = 5000;
-  /** Diffs longer than this show a "Show all" button instead of rendering everything. */
-  const MAX_LINES = 3000;
 
   // ---- State ----------------------------------------------------------------
   let status = $state<Status | null>(null);
@@ -87,7 +81,14 @@
 
   let diff = $state<Diff | null>(null);
   let diffError = $state<string | null>(null);
-  let showAllLines = $state(false);
+
+  let page = $state<'changes' | 'history'>(localStorage.getItem('git-page') === 'history' ? 'history' : 'changes');
+  let branches = $state.raw<Branches | null>(null);
+  let switching = $state('');
+  let bringingBack = $state(false);
+  let newBranch = $state<{ name: string; from: Commit | null; error: string } | null>(null);
+
+  $effect(() => localStorage.setItem('git-page', page));
 
   let visible = $derived($currentView === 'git');
   let targetPath = $derived($gitTarget.follow ? ($activeTab?.path ?? '') : $gitTarget.path);
@@ -117,8 +118,6 @@
   });
 
   let selectedRow = $derived(rows.find((r) => r.key === selectedKey) ?? null);
-  let diffLines = $derived(diff ? parseDiff(diff.text) : []);
-  let shownLines = $derived(showAllLines ? diffLines : diffLines.slice(0, MAX_LINES));
   let repoName = $derived(status?.root ? status.root.split(/[\\/]/).filter(Boolean).pop() ?? status.root : '');
 
   function makeRow(group: Group, file: FileChange, letter: string, added: number | null, removed: number | null): Row {
@@ -145,8 +144,10 @@
     loading = true;
     try {
       const s = await invoke<Status>('git_status', { path });
+      const b = s.is_repo ? await invoke<Branches>('git_branches', { root: s.root }) : null;
       if (run !== statusRun) return;
       status = s;
+      branches = b;
       error = null;
     } catch (e) {
       if (run !== statusRun) return;
@@ -221,13 +222,90 @@
     };
   });
 
+  // ---- Branches ---------------------------------------------------------------
+  /** Says whether it worked, unless the user changed their mind. Throws why when it couldn't. */
+  async function switchTo(target: SwitchTarget): Promise<boolean> {
+    if (!status || switching) return false;
+    const { root } = status;
+    const from = branches?.branches.find((b) => b.current)?.name;
+    checkSaved(root);
+    if (branches?.loose_commits && target.kind !== 'new') {
+      const sure = await confirmAction(
+        "You have commits here that aren't on any branch, and they're hard to find again once you leave. Make a new branch first to keep them.",
+        { title: 'Commits without a branch', confirm: 'Leave them', danger: true }
+      );
+      if (!sure) return false;
+    }
+    switching = target.name;
+    try {
+      const inTheWay = await invoke<string[]>('git_switch', { root, target, setAside: false });
+      if (!inTheWay.length) return true;
+      const files = inTheWay.slice(0, 8).join('\n') + (inTheWay.length > 8 ? `\nand ${inTheWay.length - 8} more` : '');
+      if (!from) throw `Commit your changes first. Switching would overwrite them in:\n${files}`;
+      const sure = await confirmAction(
+        `Switching would overwrite your changes in:\n${files}\n\nAll your changes can be set aside until you're back on ${from}. There's a button then to bring them back. Or cancel, and commit them first.`,
+        { title: 'Changes in the way', confirm: 'Set aside and switch' }
+      );
+      if (!sure) return false;
+      await invoke('git_switch', { root, target, setAside: true });
+      return true;
+    } finally {
+      await afterChange(root);
+      switching = '';
+    }
+  }
+
+  /** What's in the Editor would be saved over the other branch's file. */
+  function checkSaved(root: string) {
+    const unsaved = unsavedIn(root);
+    if (unsaved.length) throw `Save what you changed in the Editor first: ${unsaved.join(', ')}.`;
+  }
+
+  async function afterChange(root: string) {
+    await rereadFilesIn(root);
+    await refresh(true);
+    refreshGitDecorations(true);
+  }
+
+  const switchOrSay = (target: SwitchTarget) =>
+    switchTo(target).catch((e) => showMessage(String(e), { title: "Couldn't switch" }));
+
+  async function createBranch(e: Event) {
+    e.preventDefault();
+    if (!newBranch) return;
+    newBranch.error = '';
+    try {
+      const target = { kind: 'new' as const, name: newBranch.name.trim(), from: newBranch.from?.hash ?? null };
+      if (await switchTo(target)) newBranch = null;
+    } catch (err) {
+      if (newBranch) newBranch.error = String(err);
+    }
+  }
+
+  async function bringBack() {
+    if (!status || !branches?.set_aside) return;
+    const { root } = status;
+    bringingBack = true;
+    try {
+      checkSaved(root);
+      await invoke('git_bring_back', { root, stash: branches.set_aside });
+    } catch (e) {
+      showMessage(String(e), { title: 'Changes set aside' });
+    } finally {
+      page = 'changes';
+      await afterChange(root);
+      bringingBack = false;
+    }
+  }
+
+  const focus = (node: HTMLElement) => node.focus();
+
   // ---- Actions --------------------------------------------------------------
   function select(key: string | null) {
     if (key === selectedKey) return;
     selectedKey = key;
     diff = null;
     diffError = null;
-    showAllLines = false;
   }
 
   /** You picked this file to look at its diff: clear its dot in the File Manager. */
@@ -321,54 +399,26 @@
     }
   }
 
-  // ---- Diff parsing -----------------------------------------------------------
-  function parseDiff(text: string): DiffLine[] {
-    const out: DiffLine[] = [];
-    if (!text) return out;
-    const lines = text.split('\n');
-    if (lines[lines.length - 1] === '') lines.pop();
-    // Merge conflicts produce a "combined" diff with two prefix columns.
-    const combined = text.startsWith('diff --cc');
-    let inHunk = false;
-    let oldNo = 0;
-    let newNo = 0;
-    for (const raw of lines) {
-      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-      if (line.startsWith('@@')) {
-        inHunk = true;
-        const m = /-(\d+)(?:,\d+)?.*?\+(\d+)/.exec(line);
-        if (m) {
-          oldNo = Number(m[1]);
-          newNo = Number(m[2]);
-        }
-        out.push({ kind: 'hunk', text: line });
-        continue;
-      }
-      if (!inHunk) {
-        if (/^(new file mode|deleted file mode|rename from|rename to|old mode|new mode)/.test(line)) {
-          out.push({ kind: 'meta', text: line });
-        }
-        continue;
-      }
-      if (line.startsWith('\\')) {
-        out.push({ kind: 'note', text: line.slice(2) });
-        continue;
-      }
-      if (combined) {
-        const prefix = line.slice(0, 2);
-        const kind = prefix.includes('+') ? 'add' : prefix.includes('-') ? 'del' : 'ctx';
-        out.push({ kind, text: line.slice(2) });
-        continue;
-      }
-      const c = line[0];
-      const body = line.slice(1);
-      if (c === '+') out.push({ kind: 'add', text: body, new: newNo++ });
-      else if (c === '-') out.push({ kind: 'del', text: body, old: oldNo++ });
-      else out.push({ kind: 'ctx', text: body, old: oldNo++, new: newNo++ });
-    }
-    return out;
-  }
 </script>
+
+{#if newBranch}
+  <Modal open title="New branch" width="420px" on:close={() => (newBranch = null)}>
+    <form onsubmit={createBranch}>
+      <label>Name
+        <input bind:value={newBranch.name} use:focus required spellcheck="false" autocomplete="off" placeholder="my-feature" />
+      </label>
+      <p class="muted from">
+        {#if newBranch.from}Starts at "{newBranch.from.subject}" ({newBranch.from.hash.slice(0, 8)}).{:else}Starts where you are now, on {status?.branch}.{/if}
+        You'll be switched to it{newBranch.from ? '' : ', with any changes you have'}.
+      </p>
+      {#if newBranch.error}<p class="form-error" role="alert">{newBranch.error}</p>{/if}
+      <div class="form-buttons">
+        <button type="button" class="btn" onclick={() => (newBranch = null)}>Cancel</button>
+        <button type="submit" class="btn primary" disabled={!!switching}>Create</button>
+      </div>
+    </form>
+  </Modal>
+{/if}
 
 <div class="git-view">
   <!-- Header -->
@@ -377,12 +427,14 @@
       {#if status?.is_repo}
         <span class="repo-name" title={status.root}>{repoName}</span>
         {#if status.branch}
-          <span class="branch" title={status.upstream ? `Tracking ${status.upstream}` : 'No upstream branch'}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path>
-            </svg>
-            {status.branch}
-          </span>
+          <BranchMenu
+            label={status.branch}
+            upstream={status.upstream}
+            branches={branches?.branches ?? []}
+            busy={switching}
+            onswitch={switchOrSay}
+            onnew={(name) => (newBranch = { name, from: null, error: '' })}
+          />
         {/if}
         {#if status.ahead > 0 || status.behind > 0}
           <span class="sync" title="Commits ahead of / behind {status.upstream}">
@@ -419,6 +471,21 @@
     </div>
   </div>
 
+  {#if status?.is_repo}
+    <div class="pages" role="tablist">
+      <button role="tab" aria-selected={page === 'changes'} class:on={page === 'changes'} onclick={() => (page = 'changes')}>
+        Changes{#if rows.length}<span class="count">{rows.length}</span>{/if}
+      </button>
+      <button role="tab" aria-selected={page === 'history'} class:on={page === 'history'} onclick={() => (page = 'history')}>History</button>
+    </div>
+    {#if branches?.set_aside}
+      <div class="set-aside" role="status">
+        <span>You set changes aside on this branch when you switched to another.</span>
+        <button class="btn" disabled={bringingBack || !!switching} onclick={bringBack}>{bringingBack ? 'Bringing back…' : 'Bring them back'}</button>
+      </div>
+    {/if}
+  {/if}
+
   {#if error}
     <div class="empty">
       <p>Couldn't read Git status.</p>
@@ -432,6 +499,15 @@
       <p class="muted small">{targetPath}</p>
       <button class="btn" onclick={chooseFolder}>Choose folder…</button>
     </div>
+  {:else if status && page === 'history'}
+    <CommitHistory
+      root={status.root}
+      fingerprint={branches?.fingerprint ?? ''}
+      {visible}
+      branches={branches?.branches ?? []}
+      onswitch={switchOrSay}
+      onnew={(from) => (newBranch = { name: '', from, error: '' })}
+    />
   {:else if status}
     <div class="body">
       <!-- Changed files -->
@@ -530,34 +606,8 @@
                 <p class="muted small">Its files aren't listed one by one, the same as <code>git status</code>.</p>
                 <button class="btn" onclick={() => selectedRow && revealRow(selectedRow)}>Show in File Manager</button>
               </div>
-            {:else if diffError}
-              <div class="empty"><p>Couldn't load the diff.</p><p class="muted small">{diffError}</p></div>
-            {:else if !diff}
-              <div class="empty"><p class="muted">Loading…</p></div>
-            {:else if diff.binary}
-              <div class="empty"><p class="muted">Binary file, no text diff.</p></div>
-            {:else if diffLines.length === 0}
-              <div class="empty"><p class="muted">No text changes (for example, only file mode changed).</p></div>
             {:else}
-              <div class="diff-lines">
-                {#each shownLines as line, i (i)}
-                  <div class="line {line.kind}">
-                    <span class="ln">{line.old ?? ''}</span>
-                    <span class="ln">{line.new ?? ''}</span>
-                    <span class="sign">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}</span>
-                    <span class="code">{line.text}</span>
-                  </div>
-                {/each}
-              </div>
-              {#if !showAllLines && diffLines.length > MAX_LINES}
-                <div class="notice">
-                  Showing {MAX_LINES.toLocaleString()} of {diffLines.length.toLocaleString()} lines.
-                  <button class="btn" onclick={() => (showAllLines = true)}>Show all</button>
-                </div>
-              {/if}
-              {#if diff.truncated}
-                <div class="notice">This diff is very large and was cut off at 2 MB.</div>
-              {/if}
+              {#key selectedKey}<DiffText {diff} error={diffError} />{/key}
             {/if}
           </div>
         {:else}
@@ -601,16 +651,6 @@
   .repo-name {
     font-weight: 600;
     font-size: 14px;
-    white-space: nowrap;
-  }
-  .branch {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border-radius: 10px;
-    background: var(--hover-bg);
-    font-size: 12px;
     white-space: nowrap;
   }
   .sync {
@@ -824,55 +864,92 @@
     flex: 1;
     overflow: auto;
   }
-  .diff-lines {
-    font-family: 'Cascadia Mono', Consolas, monospace;
-    font-size: 12px;
-    line-height: 18px;
-    min-width: max-content;
-    tab-size: 4;
-  }
-  .line {
+  /* Changes or History */
+  .pages {
     display: flex;
-    white-space: pre;
+    gap: 4px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
   }
-  .ln {
-    width: 44px;
-    flex-shrink: 0;
-    padding-right: 8px;
-    text-align: right;
+  .pages button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
     color: var(--text-muted);
-    opacity: 0.7;
-    user-select: none;
+    font-size: 13px;
+    cursor: pointer;
   }
-  .sign {
-    width: 16px;
-    flex-shrink: 0;
-    text-align: center;
-    user-select: none;
+  .pages button:hover {
+    color: var(--text-main);
   }
-  .code {
-    padding-right: 16px;
+  .pages .on {
+    color: var(--text-main);
+    border-bottom-color: var(--border-focus);
   }
-  .line.add {
-    background: rgba(46, 160, 67, 0.15);
+  .pages .count {
+    font-size: 11px;
   }
-  .line.add .sign { color: #3fb950; }
-  .line.del {
-    background: rgba(248, 81, 73, 0.15);
+  .set-aside {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--selection);
   }
-  .line.del .sign { color: #f85149; }
-  .line.hunk {
-    background: rgba(56, 139, 253, 0.1);
-    color: var(--text-muted);
+
+  /* New branch */
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
-  .line.hunk .ln,
-  .line.hunk .sign {
-    visibility: hidden;
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
   }
-  .line.meta,
-  .line.note {
-    color: var(--text-muted);
-    font-style: italic;
+  form input {
+    padding: 6px 8px;
+    background: var(--bg-input);
+    color: var(--text-main);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 13px;
+    outline: none;
+  }
+  form input:focus {
+    border-color: var(--border-focus);
+  }
+  form p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .form-error {
+    color: #f87171;
+    white-space: pre-wrap;
+  }
+  .form-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .btn.primary {
+    background: var(--border-focus);
+    border-color: var(--border-focus);
+    color: var(--accent-text);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 
   /* Misc */

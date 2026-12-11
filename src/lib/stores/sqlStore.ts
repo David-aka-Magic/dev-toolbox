@@ -43,6 +43,9 @@ const STORAGE_KEY = 'sql-connections';
 export const sqlConnections = writable<SqlConnection[]>(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]'));
 sqlConnections.subscribe((all) => localStorage.setItem(STORAGE_KEY, JSON.stringify(all)));
 
+/** A connection that another tool wants opened. */
+export const sqlToOpen = writable<SqlConnection | null>(null);
+
 // Passwords entered without "remember" last until the app closes.
 const passwordsThisRun = new Map<string, string>();
 

@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import ConnectionModal from './ConnectionModal.svelte';
   import QueryTab from './QueryTab.svelte';
   import TableTab from './TableTab.svelte';
   import {
-    connect, deleteConnection, disconnect, listDatabases, listTables, sqlConnections,
+    connect, deleteConnection, disconnect, listDatabases, listTables, sqlConnections, sqlToOpen,
     type SqlConnection, type TableEntry,
   } from '$lib/stores/sqlStore';
   import { confirmAction } from '$lib/utils/confirmDialog';
@@ -115,7 +116,10 @@
   }
 
   async function leave() {
-    if (!(await okToCloseTabs())) return;
+    if (await okToCloseTabs()) closeSession();
+  }
+
+  function closeSession() {
     if (sessionId) disconnect(sessionId);
     connection = null;
     sessionId = null;
@@ -123,6 +127,28 @@
     tables = [];
     databases = [];
     pendingTabs = new Set();
+  }
+
+  $effect(() => {
+    const target = $sqlToOpen;
+    if (!target) return;
+    untrack(() => {
+      sqlToOpen.set(null);
+      openFromElsewhere(target);
+    });
+  });
+
+  async function openFromElsewhere(target: SqlConnection) {
+    if (connectingId) return;
+    if (sessionId && connection?.id === target.id) {
+      // It's open already, unless the database was stopped in the meantime.
+      await loadSidebar();
+      if (!sidebarError) return;
+    }
+    if (sessionId && !(await okToCloseTabs())) return;
+    // Shows the list of connections, where it says so if this doesn't work.
+    closeSession();
+    await connectTo(target);
   }
 
   async function removeConnection(target: SqlConnection) {

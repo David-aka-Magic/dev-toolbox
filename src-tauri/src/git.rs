@@ -1,4 +1,5 @@
 //! Read-only Git commands for the Git panel: which files changed, and their diffs.
+//! History and branches are in git_history.rs.
 //!
 //! These shell out to the user's own `git` (so behaviour, config and .gitignore all
 //! match the command line). `GIT_OPTIONAL_LOCKS=0` keeps `git status` from taking
@@ -25,6 +26,8 @@ fn git_command(cwd: &Path) -> Command {
     cmd.current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Some of its messages are looked into, so they're always in English.
+        .env("LC_ALL", "C.UTF-8")
         // Paths with non-ASCII characters come back as-is instead of "\303\251"-quoted.
         .args(["-c", "core.quotepath=false", "-c", "color.ui=false"]);
     #[cfg(target_os = "windows")]
@@ -42,7 +45,16 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Run git and return stdout. `ok_codes` lists exit codes that count as success
 /// (`git diff --no-index` exits 1 when the files differ).
-fn run_git(cwd: &Path, args: &[&str], ok_codes: &[i32]) -> Result<Vec<u8>, String> {
+pub(crate) fn run_git(cwd: &Path, args: &[&str], ok_codes: &[i32]) -> Result<Vec<u8>, String> {
+    run_git_for(cwd, args, ok_codes, GIT_TIMEOUT)
+}
+
+pub(crate) fn run_git_for(
+    cwd: &Path,
+    args: &[&str],
+    ok_codes: &[i32],
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     let mut child = git_command(cwd)
         .args(args)
         .stdin(Stdio::null())
@@ -71,7 +83,7 @@ fn run_git(cwd: &Path, args: &[&str], ok_codes: &[i32]) -> Result<Vec<u8>, Strin
         buf
     });
 
-    let deadline = Instant::now() + GIT_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let exit = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -81,7 +93,7 @@ fn run_git(cwd: &Path, args: &[&str], ok_codes: &[i32]) -> Result<Vec<u8>, Strin
                 return Err(format!(
                     "git took longer than {} seconds here, so it was stopped. \
                      This usually means the repository covers a very large folder.",
-                    GIT_TIMEOUT.as_secs()
+                    timeout.as_secs()
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(15)),
@@ -153,7 +165,7 @@ fn find_repo_root(path: &Path) -> Option<String> {
 }
 
 /// Split NUL-separated output into fields.
-fn nul_fields(bytes: &[u8]) -> Vec<String> {
+pub(crate) fn nul_fields(bytes: &[u8]) -> Vec<String> {
     bytes
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())
@@ -437,6 +449,11 @@ fn repo_entries(root: &str, fresh: bool) -> Result<Vec<(String, Decoration)>, St
     Ok(entries)
 }
 
+/// After something here changed a repository, so that the next look isn't an old one.
+pub(crate) fn forget_status(root: &str) {
+    status_cache().lock().unwrap().remove(&root.to_lowercase());
+}
+
 fn bump(map: &mut HashMap<String, Decoration>, name: String, d: Decoration) {
     let e = map.entry(name).or_insert(d);
     if d > *e {
@@ -693,9 +710,22 @@ fn change(xy: &str, path: &str, orig_path: Option<String>, conflicted: bool) -> 
 #[derive(Serialize)]
 pub struct GitDiff {
     /// Unified diff text. Empty if there is nothing to show.
-    text: String,
-    binary: bool,
+    pub(crate) text: String,
+    pub(crate) binary: bool,
     truncated: bool,
+}
+
+pub(crate) fn to_diff(out: Vec<u8>) -> GitDiff {
+    let truncated = out.len() > MAX_DIFF_BYTES;
+    let text = String::from_utf8_lossy(&out[..out.len().min(MAX_DIFF_BYTES)]).into_owned();
+    let binary = text
+        .lines()
+        .any(|l| l.starts_with("Binary files ") && l.ends_with(" differ"));
+    GitDiff {
+        text,
+        binary,
+        truncated,
+    }
 }
 
 /// Diff one file. `staged`: index vs HEAD; otherwise working tree vs index.
@@ -726,21 +756,7 @@ pub async fn git_diff(
             run_git(root_path, &["diff", "--no-color", "--", &file], &[0])?
         };
 
-        let truncated = out.len() > MAX_DIFF_BYTES;
-        let slice = if truncated {
-            &out[..MAX_DIFF_BYTES]
-        } else {
-            &out[..]
-        };
-        let text = String::from_utf8_lossy(slice).into_owned();
-        let binary = text
-            .lines()
-            .any(|l| l.starts_with("Binary files ") && l.ends_with(" differ"));
-        Ok(GitDiff {
-            text,
-            binary,
-            truncated,
-        })
+        Ok(to_diff(out))
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?

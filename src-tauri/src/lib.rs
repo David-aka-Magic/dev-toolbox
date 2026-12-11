@@ -13,6 +13,7 @@ mod sql_client;
 mod vault;
 mod backup;
 mod git;
+mod git_history;
 mod sysmon;
 mod storage;
 mod search;
@@ -21,6 +22,7 @@ mod screenshot;
 mod open_with;
 mod recycle_bin;
 mod api_request;
+mod docker;
 
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -207,6 +209,12 @@ pub fn run() {
             git::git_diff,
             git::git_decorations,
             git::git_mark_seen,
+            git_history::git_history,
+            git_history::git_commit_details,
+            git_history::git_commit_diff,
+            git_history::git_branches,
+            git_history::git_switch,
+            git_history::git_bring_back,
 
             sysmon::sysmon_subscribe,
             sysmon::sysmon_unsubscribe,
@@ -219,6 +227,16 @@ pub fn run() {
             eyedropper::eyedropper_pick,
 
             api_request::send_api_request,
+            docker::docker_overview,
+            docker::docker_kept_data,
+            docker::docker_free_port,
+            docker::docker_start_desktop,
+            docker::docker_stop_desktop,
+            docker::docker_container,
+            docker::docker_delete,
+            docker::docker_logs,
+            docker::docker_create_database,
+            docker::docker_cancel_create,
             files::read_directory,
             files::open_with_default_app,
             open_with::find_editor_apps,

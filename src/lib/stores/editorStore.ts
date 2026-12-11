@@ -51,3 +51,30 @@ export async function openFileInEditor(path: string, name: string) {
   editorTabs.update((tabs) => [...tabs, tab]);
   activeEditorTabId.set(tab.id);
 }
+
+const isIn = (folder: string, path: string | null) =>
+  !!path && path.replace(/\//g, '\\').toLowerCase().startsWith(`${folder.replace(/\//g, '\\').toLowerCase()}\\`);
+
+/** The files in a folder that are open with changes that aren't saved. */
+export const unsavedIn = (folder: string) =>
+  get(editorTabs).filter((tab) => tab.isDirty && isIn(folder, tab.path)).map((tab) => tab.name);
+
+/**
+ * Read the open files in a folder again, after something else changed them. Otherwise the
+ * old text would be saved over the new one.
+ */
+export async function rereadFilesIn(folder: string) {
+  await Promise.all(
+    get(editorTabs)
+      .filter((tab) => !tab.isDirty && isIn(folder, tab.path))
+      .map(async ({ id, path }) => {
+        const text = await invoke<string>('read_file', { path }).catch(() => null);
+        // A file that's gone stays open, but isn't put back unless it's saved somewhere.
+        const changes: Partial<EditorTab> =
+          text === null
+            ? { path: null, isDirty: true }
+            : { content: fileTextToEditorHtml(text), lineEnding: detectLineEnding(text) };
+        editorTabs.update((tabs) => tabs.map((tab) => (tab.id === id && !tab.isDirty ? { ...tab, ...changes } : tab)));
+      })
+  );
+}

@@ -201,6 +201,7 @@ const defaultSettings: Settings = {
     { id: 'gantt', label: 'Gantt Chart', icon: 'gantt', visible: true },
     { id: 'api', label: 'API Tester', icon: 'api', visible: true },
     { id: 'sql', label: 'SQL', icon: 'sql', visible: true },
+    { id: 'docker', label: 'Docker', icon: 'docker', visible: true },
     { id: 'git', label: 'Git', icon: 'git', visible: true },
     { id: 'system', label: 'System Monitor', icon: 'system', visible: true },
     { id: 'utils', label: 'Dev Utilities', icon: 'utils', visible: true },
