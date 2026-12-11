@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import Modal from '../ui/Modal.svelte';
   import TaskListModal from './TaskListModal.svelte';
   import {
@@ -12,6 +12,8 @@
   // ─── Props ───────────────────────────────────────────────────────────────────
 
   let { initialWidth = 320 }: { initialWidth?: number } = $props();
+
+  const uid = $props.id();
 
   // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -27,7 +29,7 @@
 
   // ─── Panel resize ────────────────────────────────────────────────────────────
 
-  let panelWidth     = $state(initialWidth);
+  let panelWidth     = $state(untrack(() => initialWidth));
   let isResizing     = $state(false);
   let resizeStartX   = 0;
   let resizeStartW   = 0;
@@ -259,30 +261,31 @@
   <div class="detail-form">
 
     <div class="field">
-      <label>Title</label>
-      <input class="text-in" type="text" bind:value={detailTitle} placeholder="Task title" autofocus />
+      <label for="{uid}-title">Title</label>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input id="{uid}-title" class="text-in" type="text" bind:value={detailTitle} placeholder="Task title" autofocus />
     </div>
 
     <div class="field">
-      <label>Description</label>
-      <textarea class="text-in textarea" bind:value={detailDesc} placeholder="Optional description" rows="3"></textarea>
+      <label for="{uid}-desc">Description</label>
+      <textarea id="{uid}-desc" class="text-in textarea" bind:value={detailDesc} placeholder="Optional description" rows="3"></textarea>
     </div>
 
     <div class="field-row">
       <div class="field">
-        <label>Due date</label>
-        <input class="text-in" type="date" bind:value={detailDueDate} />
+        <label for="{uid}-due-date">Due date</label>
+        <input id="{uid}-due-date" class="text-in" type="date" bind:value={detailDueDate} />
       </div>
       <div class="field">
-        <label>Due time</label>
-        <input class="text-in" type="time" bind:value={detailDueTime} />
+        <label for="{uid}-due-time">Due time</label>
+        <input id="{uid}-due-time" class="text-in" type="time" bind:value={detailDueTime} />
       </div>
     </div>
 
     <div class="field-row">
       <div class="field">
-        <label>Priority</label>
-        <select class="text-in" bind:value={detailPriority}>
+        <label for="{uid}-priority">Priority</label>
+        <select id="{uid}-priority" class="text-in" bind:value={detailPriority}>
           <option value={0}>None</option>
           <option value={1}>Low</option>
           <option value={2}>Medium</option>
@@ -290,8 +293,8 @@
         </select>
       </div>
       <div class="field">
-        <label>List</label>
-        <select class="text-in" bind:value={detailListId}>
+        <label for="{uid}-list">List</label>
+        <select id="{uid}-list" class="text-in" bind:value={detailListId}>
           <option value={null}>No list</option>
           {#each $taskLists as list}
             <option value={list.id}>{list.name}</option>
@@ -438,8 +441,7 @@
               </svg>
             </button>
             {#if menuTaskId === task.id}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <div class="task-menu" onclick={(e) => e.stopPropagation()}>
+              <div class="task-menu" role="presentation" onclick={(e) => e.stopPropagation()}>
                 <button onclick={() => openDetail(task)}>Edit</button>
                 <button class="danger" onclick={() => handleDelete(task.id)}>Delete</button>
               </div>
@@ -481,7 +483,7 @@
                 tabindex="0"
               >
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5">
-                  <polyline points="20 6 9 12 4 12"/>
+                  <polyline points="20 6 9 17 4 12"/>
                 </svg>
               </div>
 
@@ -494,14 +496,13 @@
 
               <!-- Context menu -->
               <div class="menu-wrap">
-                <button class="menu-btn" onclick={(e) => toggleMenu(task.id, e)}>
+                <button class="menu-btn" onclick={(e) => toggleMenu(task.id, e)} aria-label="More options">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                     <circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>
                   </svg>
                 </button>
                 {#if menuTaskId === task.id}
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <div class="task-menu" onclick={(e) => e.stopPropagation()}>
+                  <div class="task-menu" role="presentation" onclick={(e) => e.stopPropagation()}>
                     <button onclick={() => openDetail(task)}>Edit</button>
                     <button class="danger" onclick={() => handleDelete(task.id)}>Delete</button>
                   </div>
@@ -718,7 +719,7 @@
   .checkbox.checked {
     background: var(--border-focus);
     border-color: var(--border-focus);
-    color: #fff;
+    color: var(--accent-text);
   }
   .checkbox.checked:hover { opacity: 0.8; }
 
@@ -899,7 +900,7 @@
   button:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-cancel { background: transparent; color: var(--text-muted); }
   .btn-cancel:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
-  .btn-save { background: var(--border-focus); color: #fff; }
+  .btn-save { background: var(--border-focus); color: var(--accent-text); }
   .btn-save:hover:not(:disabled) { opacity: 0.85; }
   .btn-delete { background: transparent; color: #ef4444; border: 1px solid #ef4444 !important; }
   .btn-delete:hover:not(:disabled) { background: #ef4444; color: #fff; }

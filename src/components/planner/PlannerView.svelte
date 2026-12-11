@@ -1,5 +1,9 @@
 <script lang="ts">
   import { calendarView, selectedDate, loadEvents } from '$lib/stores/plannerStore';
+  import { loadProjects, projects } from '$lib/stores/ganttStore';
+  import { hiddenGanttProjects, loadGanttCalendar, setGanttProjectShown } from '$lib/stores/ganttCalendarStore';
+  import { currentView } from '$lib/stores/viewStore';
+  import Checkbox from '../ui/forms/Checkbox.svelte';
   import CalendarView from './CalendarView.svelte';
   import WeekView from './WeekView.svelte';
   import DayView from './DayView.svelte';
@@ -39,6 +43,21 @@
     const [start, end] = visibleRange($calendarView, viewDate);
     loadEvents(start, end);
   });
+
+  // The chart can change at any time while this is out of sight, so it's asked each time
+  // the Planner comes back on screen as well as when the dates change.
+  $effect(() => {
+    if ($currentView !== 'planner') return;
+    const [start, end] = visibleRange($calendarView, viewDate);
+    loadGanttCalendar(start, end).catch((e) => console.error('Could not load Gantt items:', e));
+    loadProjects().catch((e) => console.error('Could not load Gantt projects:', e));
+  });
+
+  let projectsOpen = $state(false);
+
+  function closeProjectsOnClickAway(e: MouseEvent) {
+    if (projectsOpen && !(e.target as Element).closest?.('.projects-holder')) projectsOpen = false;
+  }
 
   function fmt(d: Date): string {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -120,6 +139,11 @@
   }
 </script>
 
+<svelte:window
+  onmousedown={closeProjectsOnClickAway}
+  onkeydown={(e) => { if (projectsOpen && e.key === 'Escape') projectsOpen = false; }}
+/>
+
 <div class="planner">
 
   <!-- ── Toolbar ── -->
@@ -151,6 +175,32 @@
 
       <button class="today-btn" onclick={goToday}>Today</button>
     </div>
+
+    <!-- Which Gantt projects show on the calendar -->
+    {#if $projects.length}
+      <div class="projects-holder">
+        <button
+          class="tasks-toggle projects-toggle"
+          class:active={projectsOpen}
+          onclick={() => (projectsOpen = !projectsOpen)}
+          title="Choose which Gantt projects show on the calendar"
+          aria-expanded={projectsOpen}
+        >
+          Projects
+        </button>
+        {#if projectsOpen}
+          <div class="projects-menu">
+            <div class="projects-heading">Show on the calendar</div>
+            {#each $projects as project (project.id)}
+              <Checkbox
+                label={project.name}
+                bind:checked={() => !$hiddenGanttProjects.has(project.id), (shown) => setGanttProjectShown(project.id, shown)}
+              />
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Task panel toggle -->
     <button
@@ -237,7 +287,7 @@
   }
   .view-switcher button:not(:last-child) { border-right: 1px solid var(--border); }
   .view-switcher button:hover { background: var(--hover-bg); color: var(--text-main); }
-  .view-switcher button.active { background: var(--border-focus); color: #fff; }
+  .view-switcher button.active { background: var(--border-focus); color: var(--accent-text); }
 
   /* Navigation group */
   .nav-group {
@@ -303,6 +353,46 @@
   }
   .tasks-toggle:hover { background: var(--hover-bg); color: var(--text-main); border-color: var(--border-focus); }
   .tasks-toggle.active { background: color-mix(in srgb, var(--border-focus) 15%, transparent); color: var(--border-focus); border-color: var(--border-focus); }
+
+  /* The Tasks button pushes itself to the far right, so this sits beside it. */
+  .projects-holder {
+    position: relative;
+    margin-left: auto;
+  }
+
+  .projects-toggle { margin-left: 0; }
+
+  .projects-holder + .tasks-toggle { margin-left: 0; }
+
+  .projects-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: max-content;
+    min-width: 180px;
+    max-width: 320px;
+    max-height: 320px;
+    padding: 10px 12px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-panel);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    color: var(--text-main);
+    font-size: 0.82rem;
+  }
+
+  .projects-heading {
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+  }
 
   /* ── Body ───────────────────────────────────────────────────────────────── */
   .body {

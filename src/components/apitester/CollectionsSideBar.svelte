@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from '$lib/utils/confirmDialog';
   import { apiStore, type ApiRequest } from '$lib/stores/apiStore';
 
   let { 
@@ -38,8 +39,8 @@
     apiStore.deleteRequestFromCollection(collectionId, requestId);
   }
 
-  function deleteCollection(collectionId: string) {
-    if (confirm('Delete this collection and all its requests?')) {
+  async function deleteCollection(collectionId: string) {
+    if (await confirmAction('Delete this collection and all its requests?', { title: 'Delete', danger: true })) {
       apiStore.deleteCollection(collectionId);
     }
   }
@@ -62,8 +63,8 @@
     editingName = '';
   }
 
-  function clearHistory() {
-    if (confirm('Clear all history?')) {
+  async function clearHistory() {
+    if (await confirmAction('Clear all history?')) {
       apiStore.clearHistory();
     }
   }
@@ -338,7 +339,7 @@
     background: var(--border-focus);
     border: none;
     border-radius: 3px;
-    color: white;
+    color: var(--accent-text);
     font-size: 11px;
     cursor: pointer;
   }

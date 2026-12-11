@@ -1,27 +1,52 @@
+import { get } from 'svelte/store';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
+import type { Playlist } from '$lib/stores/playlistStore';
+import { sortConfig } from '$lib/stores/viewModeStore';
 
-export async function openMediaInNewWindow(filePath: string, fileName: string, type: 'image' | 'video') {
+export type MediaType = 'image' | 'video' | 'audio' | 'pdf';
+
+const WINDOW_SIZES: Record<MediaType, { width: number; height: number }> = {
+  image: { width: 1200, height: 800 },
+  video: { width: 1200, height: 800 },
+  audio: { width: 900, height: 480 },
+  pdf: { width: 1000, height: 900 },
+};
+
+/** Plays a playlist from the start. */
+export function openPlaylist(playlist: Playlist) {
+  const [first] = playlist.songs;
+  if (first) return openMediaInNewWindow(first.path, first.name, 'audio', playlist.id);
+}
+
+export async function openMediaInNewWindow(filePath: string, fileName: string, type: MediaType, playlistId = '') {
   try {
     // Create a unique label for the window
     const label = `media-viewer-${Date.now()}`;
     
     // Encode the data to pass to the new window
+    const sort = get(sortConfig);
     const params = new URLSearchParams({
       filePath,
       fileName,
-      type
+      type,
+      // So that next and previous go in the order the file explorer shows.
+      sortField: sort.field,
+      sortDirection: sort.direction,
+      playlist: playlistId
     });
     
     // Create new window
     const webview = new WebviewWindow(label, {
       url: `/media-viewer?${params.toString()}`,
       title: fileName,
-      width: 1200,
-      height: 800,
+      ...WINDOW_SIZES[type],
       center: true,
       resizable: true,
-      decorations: true,
-      transparent: false
+      // It draws its own title bar, in the app's theme.
+      decorations: false,
+      transparent: false,
+      // Lets the page handle dragging, for changing the order of a playlist.
+      dragDropEnabled: false
     });
 
     console.log('Creating media viewer window for:', fileName);

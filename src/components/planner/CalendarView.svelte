@@ -2,6 +2,10 @@
   import { slide } from 'svelte/transition';
   import { events, selectedDate } from '$lib/stores/plannerStore';
   import EventModal from './EventModal.svelte';
+  import GanttCalendarBar from './GanttCalendarBar.svelte';
+  import {
+    ganttItemDates, ganttItemsOn, layoutGanttBars, openGanttItem, visibleGanttItems, type GanttCalendarItem,
+  } from '$lib/stores/ganttCalendarStore';
   import type { Event as PlannerEvent } from '$lib/stores/plannerStore';
 
   let { year, month }: { year: number; month: number } = $props();
@@ -102,6 +106,37 @@
     return eventMap.get(dateStr) ?? [];
   }
 
+  // ─── Gantt items ─────────────────────────────────────────────────────────────
+  // They run across the days of a week, so they're drawn in a layer over the grid, in the
+  // same rows and columns, and each day's events start below them. They share a day's
+  // room with its events, so a week with a lot on doesn't lose the events altogether.
+
+  const MAX_GANTT_LANES = 2;
+  const MAX_DAY_ROWS = 3;
+  /** The cell's padding, its date and the gap below it. */
+  const GANTT_TOP_PX = 30;
+  const GANTT_ROW_PX = 20;
+
+  let ganttWeeks = $derived(
+    grid.map((week) => layoutGanttBars($visibleGanttItems, week.map((day) => day.dateStr), MAX_GANTT_LANES)),
+  );
+
+  /** How many of a day's events have room, by its position in the grid. */
+  function eventRoom(index: number): number {
+    return Math.max(1, MAX_DAY_ROWS - ganttWeeks[Math.floor(index / 7)].lanes);
+  }
+
+  function hiddenOnDay(index: number, dateStr: string): number {
+    const hiddenItems = ganttWeeks[Math.floor(index / 7)].hidden[index % 7];
+    return hiddenItems + Math.max(0, eventsForDay(dateStr).length - eventRoom(index));
+  }
+
+  function openItem(item: GanttCalendarItem) {
+    openGanttItem(item).catch((e) => console.error('Could not open the Gantt chart:', e));
+  }
+
+  let selectedGanttItems = $derived($selectedDate ? ganttItemsOn($visibleGanttItems, $selectedDate) : []);
+
   // ─── Drag-to-create ──────────────────────────────────────────────────────────
 
   let isMouseDown = $state(false);
@@ -173,7 +208,7 @@
   function closeModal() { showModal = false; editEvent = null; }
 </script>
 
-<svelte:window on:mouseup={onWindowMouseUp} />
+<svelte:window onmouseup={onWindowMouseUp} />
 
 <EventModal
   open={showModal}
@@ -196,8 +231,9 @@
     </div>
 
     <!-- Grid -->
+    <div class="grid-holder">
     <div class="grid" style:--rows={grid.length}>
-      {#each grid.flat() as day (day.dateStr)}
+      {#each grid.flat() as day, index (day.dateStr)}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
@@ -206,10 +242,10 @@
           class:is-today={day.isToday}
           class:is-selected={$selectedDate === day.dateStr}
           class:in-drag={inDragRange(day.dateStr)}
-          on:mousedown={() => onCellMouseDown(day.dateStr)}
-          on:mouseenter={() => onCellMouseEnter(day.dateStr)}
-          on:click={() => onCellClick(day.dateStr)}
-          on:dblclick={() => onCellDblClick(day.dateStr)}
+          onmousedown={() => onCellMouseDown(day.dateStr)}
+          onmouseenter={() => onCellMouseEnter(day.dateStr)}
+          onclick={() => onCellClick(day.dateStr)}
+          ondblclick={() => onCellDblClick(day.dateStr)}
         >
           <!-- Date number -->
           <div class="day-num-row">
@@ -217,25 +253,34 @@
           </div>
 
           <!-- Event bars -->
-          <div class="event-list">
-            {#each eventsForDay(day.dateStr).slice(0, 3) as evt (evt.id)}
+          <div class="event-list" style:margin-top="{ganttWeeks[Math.floor(index / 7)].lanes * GANTT_ROW_PX}px">
+            {#each eventsForDay(day.dateStr).slice(0, eventRoom(index)) as evt (evt.id)}
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <div
                 class="event-bar"
                 style:--evt-color={evt.color}
-                on:click={(e) => openEditModal(evt, e)}
+                onclick={(e) => openEditModal(evt, e)}
                 title={evt.title}
               >
                 {evt.title}
               </div>
             {/each}
-            {#if eventsForDay(day.dateStr).length > 3}
-              <div class="more-label">+{eventsForDay(day.dateStr).length - 3} more</div>
+            {#if hiddenOnDay(index, day.dateStr) > 0}
+              <div class="more-label">+{hiddenOnDay(index, day.dateStr)} more</div>
             {/if}
           </div>
         </div>
       {/each}
+    </div>
+
+    <div class="gantt-layer" style:--rows={grid.length}>
+      {#each ganttWeeks as week, w}
+        {#each week.bars as bar (bar.item.kind + bar.item.id)}
+          <GanttCalendarBar {bar} row={w + 1} top={GANTT_TOP_PX + bar.lane * GANTT_ROW_PX} />
+        {/each}
+      {/each}
+    </div>
     </div>
 
   </div>
@@ -248,14 +293,14 @@
         <div class="panel-actions">
           <button
             class="panel-add"
-            on:click={() => openNewModal($selectedDate!, $selectedDate!)}
+            onclick={() => openNewModal($selectedDate!, $selectedDate!)}
             title="New event"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
           </button>
-          <button class="panel-close" on:click={() => ($selectedDate = null)} title="Close">
+          <button class="panel-close" onclick={() => ($selectedDate = null)} title="Close">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
@@ -264,13 +309,13 @@
       </div>
 
       <div class="panel-body">
-        {#if eventsForDay($selectedDate).length === 0}
+        {#if eventsForDay($selectedDate).length === 0 && selectedGanttItems.length === 0}
           <p class="no-events">No events.<br/>Double-click the day to add one.</p>
         {:else}
           {#each eventsForDay($selectedDate) as evt (evt.id)}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="panel-event" on:click={(e) => openEditModal(evt, e)}>
+            <div class="panel-event" onclick={(e) => openEditModal(evt, e)}>
               <div class="panel-dot" style:background={evt.color}></div>
               <div class="panel-info">
                 <span class="panel-title">{evt.title}</span>
@@ -280,6 +325,18 @@
               </div>
             </div>
           {/each}
+          {#if selectedGanttItems.length}
+            <div class="panel-section">Gantt</div>
+            {#each selectedGanttItems as item (item.kind + item.id)}
+              <button class="panel-event panel-gantt" class:done={item.kind === 'task' && item.progress >= 100} onclick={() => openItem(item)}>
+                <div class="panel-dot" class:panel-diamond={item.kind === 'milestone'} style:background={item.color}></div>
+                <div class="panel-info">
+                  <span class="panel-title">{item.title}</span>
+                  <span class="panel-time">{item.project_name} · {ganttItemDates(item)}{item.kind === 'task' && item.progress > 0 ? ` · ${item.progress}%` : ''}</span>
+                </div>
+              </button>
+            {/each}
+          {/if}
         {/if}
       </div>
     </div>
@@ -325,8 +382,50 @@
   }
 
   /* ── Main grid ─────────────────────────────────────────────────────── */
-  .grid {
+  .grid-holder {
+    position: relative;
     flex: 1;
+    min-height: 0;
+  }
+
+  /* Takes clicks only on the bars, so the days underneath still work around them. */
+  .gantt-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    grid-template-rows: repeat(var(--rows, 6), minmax(0, 1fr));
+    pointer-events: none;
+  }
+
+  .panel-section {
+    margin-top: 8px;
+    padding: 0 10px;
+    color: var(--text-muted);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+  }
+
+  .panel-gantt {
+    width: 100%;
+    background: none;
+    color: inherit;
+    font-family: inherit;
+    text-align: left;
+  }
+
+  .panel-gantt.done { opacity: 0.5; }
+
+  .panel-diamond {
+    border-radius: 1px;
+    transform: rotate(45deg);
+  }
+
+  .grid {
+    height: 100%;
     display: grid;
     grid-template-columns: repeat(7, 1fr);
     grid-template-rows: repeat(var(--rows, 6), 1fr);
@@ -359,9 +458,13 @@
   .day-cell.in-drag { background: color-mix(in srgb, var(--border-focus) 18%, transparent); }
 
   /* Date number */
+  /* The same height with or without today's badge, since Gantt bars line up across the week below it. */
   .day-num-row {
     display: flex;
+    flex: none;
     justify-content: flex-end;
+    box-sizing: border-box;
+    height: 24px;
     padding: 1px 2px;
   }
 
@@ -376,7 +479,7 @@
 
   .today-badge {
     background: var(--border-focus);
-    color: #fff !important;
+    color: var(--accent-text) !important;
     border-radius: 50%;
     width: 22px;
     height: 22px;

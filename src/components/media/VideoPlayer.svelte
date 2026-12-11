@@ -1,8 +1,14 @@
+<script context="module" lang="ts">
+  /** Kept for the next video in the same window. */
+  let remembered: { volume: number; muted: boolean; playbackRate: number } | null = null;
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
   import { invoke } from '@tauri-apps/api/core';
   import { settings } from '$lib/stores/settingsStore';
+  import { zoomedPoint } from '$lib/utils/zoom';
 
   export let src: string = '';
   export let filename: string = 'recording.mp4';
@@ -13,8 +19,8 @@
   let currentTime = 0;
   let paused = true;
   let volume = 1;
-  let playbackRate = 1.0;
-  let muted = false;
+  let playbackRate = remembered?.playbackRate ?? 1.0;
+  let muted = remembered?.muted ?? false;
   
   let scale = 1;
   let panning = false;
@@ -45,16 +51,30 @@
   const FRAME_STEP = 1 / 30;
 
   onMount(() => {
-    volume = $settings.mediaDefaultVolume;
+    volume = remembered?.volume ?? $settings.mediaDefaultVolume;
+    video.muted = muted;
+    checkFullscreen();
     updateContainerSize();
     window.addEventListener('resize', updateContainerSize);
     resetIdleTimer();
+    window.addEventListener('resize', checkFullscreen);
     return () => {
+      remembered = { volume, muted, playbackRate };
+      window.removeEventListener('resize', checkFullscreen);
       window.removeEventListener('resize', updateContainerSize);
       if (mouseIdleTimeout) clearTimeout(mouseIdleTimeout);
       if (volumeHoverTimeout) clearTimeout(volumeHoverTimeout);
     };
   });
+
+  /** It can be full screen already from the last video, and the viewer's Esc key leaves it. */
+  async function checkFullscreen() {
+    try {
+      isFullscreen = (await getCurrentWebviewWindow().isFullscreen()) || !!document.fullscreenElement;
+    } catch (e) {
+      console.error('Could not check for full screen:', e);
+    }
+  }
 
   function resetIdleTimer() {
     showControls = true;
@@ -241,13 +261,8 @@
       const appWindow = getCurrentWebviewWindow();
       isFullscreen = !isFullscreen;
       
-      if (isFullscreen) {
-        await appWindow.setDecorations(false);
-        await appWindow.setFullscreen(true);
-      } else {
-        await appWindow.setFullscreen(false);
-        await appWindow.setDecorations(true);
-      }
+      // The window draws its own title bar, which hides itself while it's full screen.
+      await appWindow.setFullscreen(isFullscreen);
     } catch (e) {
       console.error('Fullscreen toggle failed:', e);
       if (container) {
@@ -288,24 +303,25 @@
   function onWheel(e: WheelEvent) {
     if (isLocked) return;
     e.preventDefault();
-    const xs = (e.clientX - pointX) / scale;
-    const ys = (e.clientY - pointY) / scale;
-    const delta = -e.deltaY;
-    const factor = delta > 0 ? 1.1 : 0.9;
-    
-    let newScale = scale * factor;
-    if (newScale < 0.5) newScale = 0.5;
-    if (newScale > 10) newScale = 10;
-
-    pointX = e.clientX - xs * newScale;
-    pointY = e.clientY - ys * newScale;
+    if (!e.deltaY) return;
+    const newScale = Math.min(10, Math.max(0.5, scale * (e.deltaY < 0 ? 1.1 : 0.9)));
+    const box = container.getBoundingClientRect();
+    pointX = zoomedPoint(pointX, box.width, box.width, e.clientX - box.left, scale, newScale, 1);
+    pointY = zoomedPoint(pointY, box.height, box.height, e.clientY - box.top, scale, newScale, 1);
     scale = newScale;
   }
 
+  $: isFitted = scale === 1 && pointX === 0 && pointY === 0;
+
+  /** Fills the window, like when the video was opened. */
+  function fitView() {
+    scale = 1;
+    pointX = 0;
+    pointY = 0;
+  }
+
   function resetView() {
-    scale = 1; 
-    pointX = 0; 
-    pointY = 0; 
+    fitView();
     playbackRate = 1.0;
   }
 
@@ -317,8 +333,8 @@
     if (e.key.toLowerCase() === 'l') toggleLock();
     if (e.key.toLowerCase() === 'f') toggleFullscreen();
     if (e.key.toLowerCase() === 'm') toggleMute();
+    if (e.key === '0' && !e.ctrlKey && !(e.target as HTMLElement).matches('select')) fitView();
     if (e.key === ' ') { e.preventDefault(); togglePlay(); }
-    if (e.key === 'Escape' && isFullscreen) toggleFullscreen();
   }
 </script>
 
@@ -329,6 +345,7 @@
   class:locked={isLocked}
   class:hide-cursor={!showControls && !paused}
   bind:this={container}
+  role="presentation"
   on:mousedown={onMouseDown}
   on:wheel|nonpassive={onWheel}
 >
@@ -350,7 +367,7 @@
       on:click|stopPropagation={togglePlay}
       class:fit-width={fitMode === 'width'}
       class:fit-height={fitMode === 'height'}
-    ></video>
+    ><track kind="captions" /></video>
   </div>
 
   {#if showSnapshotMessage}
@@ -370,7 +387,7 @@
     {/if}
   </div>
 
-  <div class="hud bottom" class:hidden={!showControls} on:mousedown|stopPropagation>
+  <div class="hud bottom" class:hidden={!showControls} role="presentation" on:mousedown|stopPropagation>
     
     <div class="scrubber-track">
       {#if isLooping && duration > 0}
@@ -395,7 +412,7 @@
 
     <div class="controls-row">
       <div class="group">
-        <button class="icon-btn" on:click={togglePlay}>
+        <button class="icon-btn" on:click={togglePlay} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'}>
           {#if paused}
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           {:else}
@@ -419,6 +436,7 @@
         <div 
           class="volume-control"
           class:expanded={showVolumeSlider}
+          role="presentation"
           on:mouseenter={handleVolumeMouseEnter}
           on:mouseleave={handleVolumeMouseLeave}
         >
@@ -463,6 +481,10 @@
           {:else}
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
           {/if}
+        </button>
+
+        <button class="icon-btn sm" disabled={isFitted} on:click={fitView} title="Fit to Window (0)" aria-label="Fit to window">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 8H6v3M15 8h3v3M9 16H6v-3M15 16h3v-3"/></svg>
         </button>
 
         <button class="icon-btn sm" on:click={toggleFullscreen} title="Fullscreen Borderless (F)">
@@ -662,7 +684,12 @@
     background: rgba(255,255,255,0.1); 
     color: #fff; 
   }
-  .icon-btn.active { 
+  .icon-btn:disabled {
+    opacity: 0.35;
+    background: transparent;
+    cursor: default;
+  }
+  .icon-btn.active {
     color: #3b82f6; 
     background: rgba(59, 130, 246, 0.15); 
   }

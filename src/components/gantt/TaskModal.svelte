@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { confirmAction } from '$lib/utils/confirmDialog';
+  import { get } from 'svelte/store';
+  import { settings } from '$lib/stores/settingsStore';
   import Modal from '../ui/Modal.svelte';
   import {
     tasks, createTask, updateTask, deleteTask,
@@ -47,11 +50,15 @@
 
   $effect(() => {
     if (open) {
+      // New tasks use the Gantt defaults from Settings. Read with get() so that
+      // changing settings while the dialog is open doesn't reset the form.
+      const s = get(settings);
+      const defaultDays = Math.max(0, Number(s.ganttDefaultTaskDuration) || 7);
       title      = task?.title          ?? 'New Task';
       startDate  = task?.start_date     ?? isoToday();
-      endDate    = task?.end_date       ?? addDays(isoToday(), 7);
+      endDate    = task?.end_date       ?? addDays(isoToday(), defaultDays);
       progress   = task?.progress       ?? 0;
-      color      = task?.color          ?? '#3b82f6';
+      color      = task?.color          ?? (s.ganttDefaultTaskColor || '#3b82f6');
       groupName  = task?.group_name     ?? '';
       parentId   = task?.parent_task_id ?? defaultParentId ?? '';
       assignedTo = task?.assigned_to    ?? '';
@@ -136,7 +143,7 @@
 
   async function remove() {
     if (!task) return;
-    if (!confirm(`Delete "${task.title}"?`)) return;
+    if (!(await confirmAction(`Delete "${task.title}"?`, { title: 'Delete', danger: true }))) return;
     saving = true;
     try {
       await deleteTask(task.id);
@@ -164,6 +171,7 @@
 
     <label>
       <span>Title</span>
+      <!-- svelte-ignore a11y_autofocus -->
       <input type="text" bind:value={title} placeholder="Task name" autofocus />
     </label>
 
@@ -370,7 +378,7 @@
   }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
 
-  .btn-save   { background: var(--border-focus); color: #fff; }
+  .btn-save   { background: var(--border-focus); color: var(--accent-text); }
   .btn-save:hover:not(:disabled) { opacity: 0.85; }
   .btn-cancel { background: var(--hover-bg); color: var(--text-muted); border: 1px solid var(--border); }
   .btn-cancel:hover:not(:disabled) { color: var(--text-main); }

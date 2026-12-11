@@ -5,17 +5,19 @@
   export let step: number = 1;
   export let label: string = '';
   export let unit: string = '';
+
+  const id = `range-${Math.random().toString(36).slice(2, 10)}`;
 </script>
 
 <div class="form-group">
   {#if label}
     <div class="header">
-      <label>{label}</label>
+      <label for={id}>{label}</label>
       <span class="value">{value}{unit}</span>
     </div>
   {/if}
 
-  <input type="range" {min} {max} {step} bind:value />
+  <input type="range" {id} {min} {max} {step} bind:value />
 </div>
 
 <style>

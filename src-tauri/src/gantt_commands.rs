@@ -1,6 +1,6 @@
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use tauri::State;
 use uuid::Uuid;
 
@@ -250,6 +250,84 @@ fn detect_cycles(
     }
 
     warnings
+}
+
+// ─── The Planner's calendar ───────────────────────────────────────────────────
+
+/// A task or milestone as the calendar shows it. A milestone starts and ends on its date.
+#[derive(Debug, Serialize)]
+pub struct GanttCalendarItem {
+    pub kind:         &'static str,
+    pub id:           String,
+    pub project_id:   String,
+    pub project_name: String,
+    pub title:        String,
+    pub start_date:   String,
+    pub end_date:     String,
+    pub color:        String,
+    pub progress:     i32,
+}
+
+/// Every task and milestone, in any project, that falls within these days.
+fn calendar_items(conn: &rusqlite::Connection, start: &str, end: &str) -> rusqlite::Result<Vec<GanttCalendarItem>> {
+    let mut items = Vec::new();
+
+    let mut tasks = conn.prepare(
+        "SELECT t.id, t.project_id, p.name, t.title, t.start_date, t.end_date, t.color, t.progress
+         FROM   gantt_tasks t JOIN gantt_projects p ON p.id = t.project_id
+         WHERE  t.start_date <= ?2 AND t.end_date >= ?1
+         ORDER  BY t.start_date, t.sort_order",
+    )?;
+    for item in tasks.query_map(params![start, end], |row| {
+        Ok(GanttCalendarItem {
+            kind:         "task",
+            id:           row.get(0)?,
+            project_id:   row.get(1)?,
+            project_name: row.get(2)?,
+            title:        row.get(3)?,
+            start_date:   row.get(4)?,
+            end_date:     row.get(5)?,
+            color:        row.get(6)?,
+            progress:     row.get(7)?,
+        })
+    })? {
+        items.push(item?);
+    }
+
+    let mut milestones = conn.prepare(
+        "SELECT m.id, m.project_id, p.name, m.title, m.date, m.color
+         FROM   gantt_milestones m JOIN gantt_projects p ON p.id = m.project_id
+         WHERE  m.date >= ?1 AND m.date <= ?2
+         ORDER  BY m.date, m.sort_order",
+    )?;
+    for item in milestones.query_map(params![start, end], |row| {
+        let date: String = row.get(4)?;
+        Ok(GanttCalendarItem {
+            kind:         "milestone",
+            id:           row.get(0)?,
+            project_id:   row.get(1)?,
+            project_name: row.get(2)?,
+            title:        row.get(3)?,
+            start_date:   date.clone(),
+            end_date:     date,
+            color:        row.get(5)?,
+            progress:     0,
+        })
+    })? {
+        items.push(item?);
+    }
+
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn get_gantt_calendar_items(
+    state: State<'_, GanttDb>,
+    start_date: String,
+    end_date: String,
+) -> Result<Vec<GanttCalendarItem>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    calendar_items(&conn, &start_date, &end_date).map_err(|e| e.to_string())
 }
 
 // ─── Project commands ─────────────────────────────────────────────────────────
@@ -888,4 +966,43 @@ pub fn delete_gantt_milestone(
     conn.execute("DELETE FROM gantt_milestones WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn db() -> rusqlite::Connection {
+        let conn = crate::gantt_db::initialize(Path::new(":memory:")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO gantt_projects (id, name, start_date) VALUES ('p', 'Launch', '2026-03-01');
+             INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, progress, color)
+                 VALUES ('before', 'p', 'Ends the day before', '2026-02-20', '2026-02-28', 0, '#111111'),
+                        ('touch',  'p', 'Ends on the first',   '2026-02-20', '2026-03-01', 50, '#222222'),
+                        ('within', 'p', 'Inside',              '2026-03-10', '2026-03-12', 100, '#333333'),
+                        ('after',  'p', 'Starts the day after','2026-04-01', '2026-04-05', 0, '#444444');
+             INSERT INTO gantt_milestones (id, project_id, title, date, color)
+                 VALUES ('in',  'p', 'Ship', '2026-03-31', '#555555'),
+                        ('out', 'p', 'Late', '2026-04-01', '#666666');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn only_items_touching_the_days_come_back() {
+        let items = calendar_items(&db(), "2026-03-01", "2026-03-31").unwrap();
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["touch", "within", "in"]);
+    }
+
+    #[test]
+    fn an_item_carries_its_project_and_a_milestone_is_one_day() {
+        let items = calendar_items(&db(), "2026-03-01", "2026-03-31").unwrap();
+        assert_eq!(items[0].project_name, "Launch");
+        assert_eq!(items[0].progress, 50);
+        let milestone = items.iter().find(|item| item.kind == "milestone").unwrap();
+        assert_eq!((milestone.start_date.as_str(), milestone.end_date.as_str()), ("2026-03-31", "2026-03-31"));
+    }
 }

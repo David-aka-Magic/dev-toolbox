@@ -27,7 +27,11 @@
     }
   }
 
-  function handleFileClick(file: any) {
+  // A single click opens a folder or selects a file. Opening a folder redraws the
+  // list right away, so the rest of a double-click lands on a different row:
+  // e.detail > 1 ignores that second click.
+  function handleFileClick(file: any, e?: MouseEvent) {
+    if (e && e.detail > 1) return;
     if (file.is_dir) {
       loadFiles(file.path);
       selectedFile = null;
@@ -39,10 +43,9 @@
   }
 
   function handleFileDblClick(file: any) {
-    if (file.is_dir) {
-      loadFiles(file.path);
-    } else {
-      // Double-click opens file immediately
+    // Only open a file that the first click of this double-click selected. If that
+    // click opened a folder instead, the row under the mouse is from the new folder.
+    if (!file.is_dir && selectedFile === file.name) {
       confirm();
     }
   }
@@ -83,8 +86,8 @@
   }
 </script>
 
-<div class="modal-backdrop" on:click={cancel}>
-  <div class="modal" on:click|stopPropagation>
+<div class="modal-backdrop" on:click={cancel} role="presentation">
+  <div class="modal" on:click|stopPropagation role="presentation">
     <div class="modal-header">
       <h3>{mode === 'open' ? 'Open File' : 'Save File'}</h3>
       <button class="close-btn" on:click={cancel}>×</button>
@@ -108,8 +111,9 @@
           <div 
             class="file-item"
             class:selected={selectedFile === file.name}
-            on:click={() => handleFileClick(file)}
+            on:click={(e) => handleFileClick(file, e)}
             on:dblclick={() => handleFileDblClick(file)}
+            on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleFileClick(file); } }}
             role="button"
             tabindex="0"
           >
@@ -122,9 +126,10 @@
       <!-- File name input (for save mode) -->
       {#if mode === 'save'}
         <div class="filename-bar">
-          <label>File name:</label>
+          <label for="file-picker-filename">File name:</label>
           <input 
             type="text" 
+            id="file-picker-filename"
             bind:value={fileName}
             on:keydown={(e) => e.key === 'Enter' && confirm()}
             class="filename-input"
@@ -336,7 +341,7 @@
 
   .btn-primary {
     background: var(--border-focus);
-    color: white;
+    color: var(--accent-text);
   }
 
   .btn-primary:hover {

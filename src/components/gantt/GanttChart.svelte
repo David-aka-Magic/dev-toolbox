@@ -8,11 +8,13 @@
     type GanttTask, type GanttMilestone, type GanttDependency, type GanttTaskInput,
   } from '$lib/stores/ganttStore';
   import { settings } from '$lib/stores/settingsStore';
+  import { tick } from 'svelte';
+  import { ganttFocus } from '$lib/stores/ganttCalendarStore';
   import GanttTaskBar from './GanttTaskBar.svelte';
   import ProjectModal from './ProjectModal.svelte';
   import TaskModal    from './TaskModal.svelte';
-  import html2canvas from 'html2canvas';
   import { save, open as openDialog } from '@tauri-apps/plugin-dialog';
+  import { confirmAction } from '$lib/utils/confirmDialog';
   import { invoke } from '@tauri-apps/api/core';
 
   // ─── Constants ───────────────────────────────────────────────────────────────
@@ -168,7 +170,9 @@
   let editingName     = $state(false);
   let nameInput       = $state('');
 
-  let timelineEl:  HTMLElement;
+  let timelineEl = $state<HTMLElement>();
+  const uid = $props.id();
+  const timelineBodyId = `gantt-timeline-${uid}`;
   let leftEl:      HTMLElement;
   let headerInner: HTMLElement;
 
@@ -586,7 +590,7 @@
   async function ctxDelete() {
     const taskId = contextMenu?.taskId; if (!taskId) return;
     contextMenu = null;
-    if (confirm('Delete this task?')) await deleteTask(taskId);
+    if (await confirmAction('Delete this task?', { title: 'Delete', danger: true })) await deleteTask(taskId);
   }
 
   function taskToInput(t: GanttTask, overrides: Partial<GanttTaskInput> = {}): GanttTaskInput {
@@ -819,6 +823,20 @@
 
   // ─── Toolbar actions ─────────────────────────────────────────────────────────
 
+  // Something outside the chart, like the calendar, asked to see an item.
+  $effect(() => {
+    const focus = $ganttFocus;
+    if (!focus || !timelineEl) return;
+    $ganttFocus = null;
+    // The chart may have only just come on screen, and has no width to scroll in until it's drawn.
+    tick().then(() => {
+      if (!timelineEl) return;
+      timelineEl.scrollLeft = Math.max(0, dateToX(parseDate(focus.date)) - timelineEl.clientWidth / 3);
+      const selector = focus.taskId ? `[data-task-id="${focus.taskId}"]` : `[data-milestone-id="${focus.milestoneId}"]`;
+      leftEl?.querySelector(selector)?.scrollIntoView({ block: 'nearest' });
+    });
+  });
+
   function scrollToToday() {
     if (!timelineEl) return;
     timelineEl.scrollLeft = Math.max(0, todayX - timelineEl.clientWidth / 2);
@@ -888,7 +906,11 @@
         if ($selectedTaskId) {
           e.preventDefault();
           const t = $tasks.find(t => t.id === $selectedTaskId);
-          if (t && confirm(`Delete "${t.title}"?`)) { void deleteTask($selectedTaskId); }
+          const id = $selectedTaskId;
+          if (t) {
+            void confirmAction(`Delete "${t.title}"?`, { title: 'Delete', danger: true })
+              .then(ok => { if (ok) return deleteTask(id); });
+          }
         }
         break;
       case 'Enter':
@@ -972,6 +994,7 @@
     if (!chartBodyEl) return;
     isExporting = true; exportDropdownOpen = false;
     try {
+      const { default: html2canvas } = await import('html2canvas');
       const canvas = await html2canvas(chartBodyEl, { scale: 2, useCORS: true, logging: false });
       const base64 = canvas.toDataURL('image/png').split(',')[1];
       const filePath = await save({
@@ -1223,6 +1246,7 @@
     </button>
 
     {#if editingName}
+      <!-- svelte-ignore a11y_autofocus -->
       <input
         class="name-input"
         bind:value={nameInput}
@@ -1312,7 +1336,7 @@
     </button>
 
     <!-- Export dropdown -->
-    <div class="export-wrapper" onclick={(e) => e.stopPropagation()}>
+    <div class="export-wrapper" role="presentation" onclick={(e) => e.stopPropagation()}>
       <button
         class="tb-btn export-btn"
         class:active={exportDropdownOpen}
@@ -1440,7 +1464,7 @@
 
           {:else}
             <!-- Milestone row -->
-            <div class="task-row milestone-row" style:height="{ROW_H}px">
+            <div class="task-row milestone-row" style:height="{ROW_H}px" data-milestone-id={row.milestone.id}>
               <svg width="11" height="11" viewBox="0 0 24 24" fill={row.milestone.color} stroke="none">
                 <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
               </svg>
@@ -1456,7 +1480,7 @@
     </div>
 
     <!-- Resize handle -->
-    <div class="resize-handle" onmousedown={onResizeMouseDown} role="separator" aria-orientation="vertical" tabindex="-1"></div>
+    <div class="resize-handle" onmousedown={onResizeMouseDown} role="presentation" tabindex="-1"></div>
 
     <!-- RIGHT PANEL -->
     <div class="right-panel">
@@ -1478,7 +1502,7 @@
       </div>
 
       <!-- Scrollable timeline -->
-      <div class="timeline-body" bind:this={timelineEl} onscroll={onTimelineScroll} onmousemove={onTimelineBodyMouseMove} onwheel={onTimelineWheel}>
+      <div class="timeline-body" id={timelineBodyId} role="presentation" bind:this={timelineEl} onscroll={onTimelineScroll} onmousemove={onTimelineBodyMouseMove} onwheel={onTimelineWheel}>
         <div
           class="grid-bg"
           style:width="{columns.length * colW}px"
@@ -1599,6 +1623,7 @@
                 stroke="transparent"
                 stroke-width="12"
                 style="pointer-events: stroke; cursor: pointer"
+                role="presentation"
                 onmouseenter={() => (hoveredDepId = a.dep.id)}
                 onmouseleave={() => (hoveredDepId = null)}
                 oncontextmenu={(e) => onDepContextMenu(e, a.dep)}
@@ -1733,6 +1758,7 @@
             e.preventDefault();
           }}
           role="scrollbar"
+          aria-controls={timelineBodyId}
           aria-orientation="horizontal"
           tabindex="-1"
           aria-valuenow={timelineScrollLeft}
@@ -1745,9 +1771,8 @@
 
   <!-- ── Auto-schedule confirm ── -->
   {#if autoScheduleConfirm}
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div class="autosched-overlay" onclick={() => (autoScheduleConfirm = null)}>
-      <div class="autosched-popover" onclick={(e) => e.stopPropagation()}>
+    <div class="autosched-overlay" role="presentation" onclick={() => (autoScheduleConfirm = null)}>
+      <div class="autosched-popover" role="presentation" onclick={(e) => e.stopPropagation()}>
         <p class="autosched-msg">
           This will shift <strong>{autoScheduleConfirm.affectedIds.length}</strong> dependent
           task{autoScheduleConfirm.affectedIds.length > 1 ? 's' : ''} forward by
@@ -1763,8 +1788,7 @@
 
   <!-- ── Context menu (fixed) ── -->
   {#if contextMenu}
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div class="ctx-menu" style:left="{contextMenu.x}px" style:top="{contextMenu.y}px" onclick={(e) => e.stopPropagation()}>
+    <div class="ctx-menu" role="presentation" style:left="{contextMenu.x}px" style:top="{contextMenu.y}px" onclick={(e) => e.stopPropagation()}>
 
       {#if contextMenu.page === 'main'}
         <button class="ctx-item" onclick={ctxEdit}>
@@ -1823,8 +1847,7 @@
 
   <!-- ── Dep context menu (fixed) ── -->
   {#if depCtxMenu}
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <div class="ctx-menu" style:left="{depCtxMenu.x}px" style:top="{depCtxMenu.y}px" onclick={(e) => e.stopPropagation()}>
+    <div class="ctx-menu" role="presentation" style:left="{depCtxMenu.x}px" style:top="{depCtxMenu.y}px" onclick={(e) => e.stopPropagation()}>
 
       {#if depCtxMenu.page === 'main'}
         {@const fromTask = $tasks.find(t => t.id === depCtxMenu!.dep.from_task_id)}
@@ -1980,7 +2003,7 @@
   }
   .zoom-btn { border-radius: 0; border: none; padding: 4px 12px; }
   .zoom-btn:not(:last-child) { border-right: 1px solid var(--border); }
-  .zoom-btn.active { background: var(--border-focus); color: #fff; }
+  .zoom-btn.active { background: var(--border-focus); color: var(--accent-text); }
   .zoom-btn.active:hover { background: var(--border-focus); }
 
   .action-btn { border: 1px solid var(--border); }
@@ -2393,7 +2416,7 @@
     background: var(--border-focus);
     border: none;
     border-radius: 5px;
-    color: #fff;
+    color: var(--accent-text);
     cursor: pointer;
     font-family: inherit;
     font-size: 0.82rem;
@@ -2599,7 +2622,7 @@
     background: var(--border-focus);
     border: none;
     border-radius: 6px;
-    color: #fff;
+    color: var(--accent-text);
     cursor: pointer;
     font-family: inherit;
     font-size: 0.84rem;

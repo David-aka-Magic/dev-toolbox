@@ -12,6 +12,8 @@
     list?: TaskList | null;
   } = $props();
 
+  const uid = $props.id();
+
   const dispatch = createEventDispatcher<{ close: void }>();
 
   const PRESET_COLORS = [
@@ -70,12 +72,13 @@
 <Modal {open} title={list ? 'Edit List' : 'New List'} width="360px" on:close={handleClose}>
   <div class="form">
     <div class="field">
-      <label>Name</label>
-      <input class="text-in" type="text" bind:value={name} placeholder="List name" autofocus />
+      <label for="{uid}-name">Name</label>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input id="{uid}-name" class="text-in" type="text" bind:value={name} placeholder="List name" autofocus />
     </div>
 
     <div class="field">
-      <label>Color</label>
+      <span class="field-label">Color</span>
       <div class="swatches">
         {#each PRESET_COLORS as c}
           <button
@@ -114,7 +117,7 @@
   }
 
   .field { display: flex; flex-direction: column; gap: 6px; }
-  .field label { font-size: 0.82rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .field label, .field .field-label { font-size: 0.82rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
 
   .text-in {
     background: var(--bg-main);
@@ -147,7 +150,7 @@
   button:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-cancel { background: transparent; color: var(--text-muted); }
   .btn-cancel:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
-  .btn-save { background: var(--border-focus); color: #fff; }
+  .btn-save { background: var(--border-focus); color: var(--accent-text); }
   .btn-save:hover:not(:disabled) { opacity: 0.85; }
   .btn-delete { background: transparent; color: #ef4444; border: 1px solid #ef4444; }
   .btn-delete:hover:not(:disabled) { background: #ef4444; color: #fff; }

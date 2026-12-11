@@ -1,9 +1,18 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
-  import { convertFileSrc } from "@tauri-apps/api/core";
+  import { onMount, onDestroy } from 'svelte';
+  import {
+    requestPreview,
+    forgetPreview,
+    previewKey,
+    acquirePlaybackSlot,
+    observeVisibility,
+    type PreviewOptions,
+  } from '../filesystem/hooks/videoPreviewQueue';
   import { thumbnailLoader } from '../filesystem/hooks/useThumbnailLoader';
-  import { isVideoFile } from '../filesystem/hooks/fileUtils';
+  import { isVideoFile, getDisplayName } from '../filesystem/hooks/fileUtils';
+  import FileIcon from '../ui/FileIcon.svelte';
   import { settings } from '$lib/stores/settingsStore';
+  import GitDot from './GitDot.svelte';
 
   export let file: any;
   export let index: number;
@@ -29,11 +38,19 @@
 
   let renameInput: HTMLInputElement;
 
-  // Video hover state
-  let videoPreviewPath: string | null = null;
-  let isGeneratingPreview = false;
-  let hoverTimeout: number | null = null;
+  // Video preview state
   const HOVER_DELAY = 250;
+  const PREVIEW_FPS = 15;
+  let videoEl: HTMLVideoElement | undefined;
+  let hoverTimeout: number | null = null;
+  let hoverReady = false;
+  let inView = false;
+  let pageVisible = typeof document === 'undefined' ? true : !document.hidden;
+  let isPlaying = false;
+  let activeKey: string | null = null;
+  let playingOpts: PreviewOptions | null = null;
+  let runId = 0;
+  let releaseSlot: (() => void) | null = null;
 
   $: if (isRenaming && renameInput) {
     renameInput.focus();
@@ -44,11 +61,13 @@
   $: isLoadingThumbnail = $thumbnailLoader.loadingSet.has(file.name);
   $: isVideo = isVideoFile(file.name);
   $: iconSize = $settings.fileGridIconSize;
+  $: showExtensions = $settings.fileShowExtensions;
   $: showFolderSize = $settings.fileShowFolderSize;
   $: videoPreviewEnabled = $settings.fileEnableVideoPreview;
   $: videoPreviewDuration = $settings.fileVideoPreviewDuration;
   $: videoPreviewResolution = $settings.fileVideoPreviewResolution;
   $: useHardwareAccel = $settings.fileUseHardwareAccel;
+  $: autoplayEnabled = $settings.fileVideoAutoplay;
 
   // Format size for display
   function formatSize(bytes: number | null | undefined): string {
@@ -60,53 +79,110 @@
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   }
 
-  // Video preview generation
-  async function generateVideoPreview(): Promise<string | null> {
-    if (videoPreviewPath) return videoPreviewPath;
-    if (isGeneratingPreview) return null;
+  // --- Video previews -------------------------------------------------------
+  // A tile plays its preview clip while it is on screen (autoplay) or hovered.
+  // The clip comes from a shared queue backed by an on-disk cache, and a shared
+  // cap limits how many play at once. Off-screen tiles release everything.
 
-    isGeneratingPreview = true;
-    try {
-      const previewPath = await invoke<string>('generate_video_preview', {
-        path: file.path,
-        maxDuration: videoPreviewDuration,
-        resolution: videoPreviewResolution,
-        fps: 15,
-        useHardwareAccel: useHardwareAccel
-      });
-      videoPreviewPath = previewPath;
-      return previewPath;
-    } catch (err) {
-      console.error('Failed to generate video preview:', err);
-      return null;
-    } finally {
-      isGeneratingPreview = false;
+  $: wantPlay =
+    isVideo &&
+    pageVisible &&
+    ((autoplayEnabled && inView) || (videoPreviewEnabled && hoverReady));
+  let previewOpts: PreviewOptions;
+  $: previewOpts = {
+    path: file.path,
+    maxDuration: videoPreviewDuration,
+    resolution: videoPreviewResolution,
+    fps: PREVIEW_FPS,
+    useHardwareAccel,
+  };
+  $: syncPlayback(wantPlay, previewKey(previewOpts), hoverReady);
+
+  function syncPlayback(want: boolean, key: string, hovered: boolean) {
+    // Restart when the clip changes, or when a hovered tile is still waiting for a
+    // playback slot (hover skips the cap, so it should start right away).
+    if (want && (key !== activeKey || (hovered && !playingOpts))) {
+      stopPlayback();
+      startPlayback(key);
+    } else if (!want && activeKey) {
+      stopPlayback();
     }
   }
 
-  async function handleVideoHoverStart(videoEl: HTMLVideoElement) {
-    if (!videoPreviewEnabled) return;
-    
-    hoverTimeout = window.setTimeout(async () => {
-      const previewPath = await generateVideoPreview();
-      if (previewPath && videoEl) {
-        videoEl.src = convertFileSrc(previewPath);
-        videoEl.play().catch(() => {});
-      }
-    }, HOVER_DELAY);
+  async function startPlayback(key: string) {
+    activeKey = key;
+    const run = ++runId;
+    const opts = previewOpts;
+    const url = await requestPreview(opts, () => run === runId && wantPlay);
+    if (run !== runId || !url) return;
+
+    releaseSlot = acquirePlaybackSlot(() => {
+      if (run !== runId || !videoEl) return;
+      playingOpts = opts;
+      videoEl.src = url;
+      videoEl.play().catch(() => {});
+    }, hoverReady);
   }
 
-  function handleVideoHoverEnd(videoEl: HTMLVideoElement) {
+  function stopPlayback() {
+    runId++;
+    activeKey = null;
+    playingOpts = null;
+    releaseSlot?.();
+    releaseSlot = null;
+    isPlaying = false;
+    if (videoEl && videoEl.hasAttribute('src')) {
+      videoEl.pause();
+      // Dropping the src and calling load() frees the decoder, not just the frame.
+      videoEl.removeAttribute('src');
+      videoEl.load();
+    }
+  }
+
+  function handleVideoError() {
+    // A cached clip that no longer exists (e.g. the cache was cleared): forget it
+    // so the next attempt makes it again.
+    if (playingOpts) forgetPreview(playingOpts);
+    stopPlayback();
+  }
+
+  function handleHoverStart() {
+    if (!videoPreviewEnabled || !isVideo) return;
+    hoverTimeout = window.setTimeout(() => (hoverReady = true), HOVER_DELAY);
+  }
+
+  function handleHoverEnd() {
     if (hoverTimeout) {
       clearTimeout(hoverTimeout);
       hoverTimeout = null;
     }
-    if (videoEl) {
-      videoEl.pause();
-      videoEl.currentTime = 0;
-      videoEl.src = '';
-    }
+    hoverReady = false;
   }
+
+  function handlePageVisibility() {
+    pageVisible = !document.hidden;
+  }
+
+  /** Action: report whether the video tile is on (or near) screen. */
+  function trackVisibility(node: Element) {
+    const unobserve = observeVisibility(node, (v) => (inView = v));
+    return {
+      destroy() {
+        unobserve();
+        inView = false;
+      },
+    };
+  }
+
+  onMount(() => {
+    document.addEventListener('visibilitychange', handlePageVisibility);
+    return () => document.removeEventListener('visibilitychange', handlePageVisibility);
+  });
+
+  onDestroy(() => {
+    handleHoverEnd();
+    stopPlayback();
+  });
 
   function handleClick(event: MouseEvent) {
     onclick?.({ event, index, fileName: file.name });
@@ -187,12 +263,20 @@
   <div class="item-content" class:selected={isSelected}>
     <div 
       class="icon" 
-      style="font-size: {iconSize * 0.67}px; min-width: {iconSize}px; height: {iconSize}px;"
+      style="min-width: {iconSize}px; height: {iconSize}px;"
     >
+      <GitDot path={file.path} name={file.name} isDir={file.is_dir} corner />
       {#if file.is_dir}
-        📁
+        <FileIcon name={file.name} isDir={file.is_dir} size={Math.round(iconSize * 0.75)} />
       {:else if isVideo}
-        <div class="video-container" style="width: {iconSize}px; height: {iconSize}px;">
+        <div
+          class="video-container"
+          style="width: {iconSize}px; height: {iconSize}px;"
+          use:trackVisibility
+          on:mouseenter={handleHoverStart}
+          on:mouseleave={handleHoverEnd}
+          role="presentation"
+        >
           {#if thumbnail}
             <img 
               src={thumbnail} 
@@ -203,16 +287,20 @@
           {:else if isLoadingThumbnail}
             <div class="loading-indicator">⏳</div>
           {:else}
-            🎬
+            <FileIcon name={file.name} isDir={file.is_dir} size={Math.round(iconSize * 0.75)} />
           {/if}
           
           <video
             class="thumbnail video-preview"
+            class:playing={isPlaying}
+            bind:this={videoEl}
             muted
             loop
+            playsinline
+            disablepictureinpicture
             preload="none"
-            on:mouseenter={(e) => handleVideoHoverStart(e.currentTarget)}
-            on:mouseleave={(e) => handleVideoHoverEnd(e.currentTarget)}
+            on:playing={() => (isPlaying = true)}
+            on:error={handleVideoError}
           >
             <track kind="captions" />
           </video>
@@ -227,7 +315,7 @@
       {:else if isLoadingThumbnail}
         <div class="loading-indicator">⏳</div>
       {:else}
-        📄
+        <FileIcon name={file.name} isDir={file.is_dir} size={Math.round(iconSize * 0.75)} />
       {/if}
     </div>
 
@@ -242,9 +330,12 @@
         on:keydown={handleRenameKeydown}
       />
     {:else}
-      <span class="label" title={file.name}>{file.name}</span>
+      <span class="label" title={file.name}>{getDisplayName(file, showExtensions)}</span>
       {#if file.is_dir && showFolderSize && folderSize !== undefined}
-        <span class="folder-size">{formatSize(folderSize)}</span>
+        <span
+          class="folder-size"
+          title={folderSize === null ? 'Not measured: too many files, or no access' : undefined}
+        >{formatSize(folderSize)}</span>
       {/if}
     {/if}
   </div>
@@ -271,6 +362,12 @@
     -webkit-user-select: none;
     transition: opacity 0.2s, transform 0.2s;
     overflow: visible;
+  }
+
+  /* Tiles that are scrolled out of sight aren't drawn, for folders with thousands of files.
+     This also clips a tile to its edges, which a selected one goes over. */
+  .grid-item:not(.selected) {
+    content-visibility: auto;
   }
 
   .grid-item.being-dragged {
@@ -309,6 +406,7 @@
 
   .item-content.selected .label {
     -webkit-line-clamp: unset;
+    line-clamp: unset;
     display: block;
     white-space: normal;
     overflow: visible;
@@ -316,21 +414,19 @@
     text-align: center;
   }
 
-  .grid-item.focused {
-    /* No dotted border - rely on selection state */
-  }
-
   .grid-item.selected.focused {
     background-color: transparent;
   }
 
-  .grid-item.drag-over {
+  /* drag-over is added via classList in hooks/useFileDragDrop.ts */
+  .grid-item:global(.drag-over) {
     background-color: rgba(59, 130, 246, 0.3);
     border: 2px dashed #3b82f6;
     transform: scale(1.05);
   }
 
   .icon {
+    position: relative;
     margin-bottom: 5px;
     display: flex;
     align-items: center;
@@ -370,8 +466,14 @@
     object-fit: cover;
     border-radius: 2px;
     z-index: 2;
-    opacity: 1 !important;
-    pointer-events: auto !important;
+    /* Stay invisible until the first frame is up, so the poster never flashes black. */
+    opacity: 0;
+    transition: opacity 0.15s;
+    pointer-events: none;
+  }
+
+  .video-preview.playing {
+    opacity: 1;
   }
 
   .loading-indicator {
@@ -392,6 +494,7 @@
     text-overflow: ellipsis;
     display: -webkit-box;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
   }
 

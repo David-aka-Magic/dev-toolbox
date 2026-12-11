@@ -1,6 +1,5 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { openPath } from "@tauri-apps/plugin-opener";
   import { tick } from "svelte";
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
@@ -9,20 +8,27 @@
   import { viewMode, sortConfig, sortFiles } from '$lib/stores/viewModeStore';
   import { settings } from '$lib/stores/settingsStore';
   import { directoryCache } from '$lib/stores/directoryCacheStore';
+  import { watchFolder, refreshGitDecorations, markSeen, gitDecorations, decorationFor, folderKey } from '$lib/stores/gitDecorationStore';
+  import { searchQuery, deepSearch, searchFocusRequest, clearSearch, startDeepSearch, type SearchHit } from '$lib/stores/fileSearchStore';
+  import { currentView } from '$lib/stores/viewStore';
+  import { pinnedItems } from '$lib/stores/pinnedStore';
 
   import FileGrid from './FileGrid.svelte';
   import FileListView from './FileListView.svelte';
   import FileDetailsView from './FileDetailsView.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import FileDetailsModal from './FileDetailsModal.svelte';
+  import SearchResults from './SearchResults.svelte';
 
   import { fileSelection, selectedFiles } from './hooks/useFileSelection';
   import { fileDragDrop } from './hooks/useFileDragDrop';
   import { thumbnailLoader } from './hooks/useThumbnailLoader';
-  import { joinPath } from './hooks/fileUtils';
+  import { openTerminalIn } from '$lib/stores/terminalStore';
+  import AddToPlaylist from '../media/AddToPlaylist.svelte';
+  import { isAudioFile, joinPath, parentPath } from './hooks/fileUtils';
 
   import { getMenuOptions } from './hooks/useContextMenu';
-  import { openFile, openInPreview, openInEditor, createItem, renameFile } from './hooks/useFileActions';
+  import { canOpenInEditor, openFile, openInEditor, openWithDoubleClickAction, openWithDefaultApp, createItem, renameFile, deleteFiles } from './hooks/useFileActions';
   import { copySelectedFiles, cutSelectedFiles, pasteFiles } from './hooks/useClipboardActions';
   import { handleKeyDown as onKeyDown } from './hooks/useKeyboardShortcuts';
   import type { KeyboardContext } from './hooks/useKeyboardShortcuts';
@@ -36,9 +42,15 @@
   let menuY = 0;
   let menuTargetFile: string | null = null;
   let menuSelection: Set<string> = new Set();
+  // Bumped on every right-click so the menu is rebuilt for the new target,
+  // even when a menu is already open.
+  let menuKey = 0;
+  let menuCanEdit = false;
 
   let renamingFile: string | null = null;
   let creationType: 'folder' | 'file' | null = null;
+
+  let songsToAdd: { path: string; name: string }[] = [];
 
   let showDetailsModal = false;
   let detailsModalFile: any = null;
@@ -53,11 +65,92 @@
     ? files
     : files.filter(f => !f.name.startsWith('.'));
 
-  $: sortedFiles = sortFiles(visibleFiles, $sortConfig);
+  $: allSortedFiles = sortFiles(visibleFiles, $sortConfig);
+
+  // ---- Search: typing filters this folder (best matches first, then the
+  // chosen sort); Enter shows SearchResults for every subfolder instead.
+  // Matching lives in Rust (search.rs) so both kinds of search agree.
+  let ranks: Map<string, number> | null = null;
+  let rankRun = 0;
+  $: updateRanks($searchQuery.trim(), visibleFiles);
+
+  async function updateRanks(query: string, list: any[]) {
+    const run = ++rankRun;
+    if (!query) {
+      ranks = null;
+      return;
+    }
+    try {
+      const scores = await invoke<(number | null)[]>('rank_file_names', {
+        query,
+        names: list.map(f => [f.name, f.is_dir]),
+      });
+      if (run !== rankRun) return;
+      const m = new Map<string, number>();
+      list.forEach((f, i) => { if (scores[i] !== null) m.set(f.name, scores[i] as number); });
+      ranks = m;
+    } catch (err) {
+      console.error('Search failed:', err);
+    }
+  }
+
+  $: sortedFiles = ranks
+    ? allSortedFiles.filter(f => ranks!.has(f.name)).sort((a, b) => ranks!.get(a.name)! - ranks!.get(b.name)!)
+    : allSortedFiles;
+
+  // Leaving the folder (or switching tabs) ends the search.
+  let searchPath: string | null = null;
+  $: if (($activeTab?.path ?? null) !== searchPath) {
+    if (searchPath !== null && ($searchQuery || $deepSearch)) clearSearch();
+    searchPath = $activeTab?.path ?? null;
+  }
+
+  // "Show in folder" from the results: select that item once its folder loads.
+  let pendingSelect: string | null = null;
 
   $: if ($activeTab?.path && ($activeTab.path !== lastLoadedPath || $activeTab.refreshCounter !== lastRefreshCounter)) {
-    loadFiles($activeTab.path);
+    loadFiles($activeTab.path, takePendingSelect());
     lastRefreshCounter = $activeTab.refreshCounter;
+  }
+
+  function takePendingSelect() {
+    const name = pendingSelect;
+    pendingSelect = null;
+    return name;
+  }
+
+  function openHit(hit: SearchHit) {
+    if (hit.is_dir) fileTabs.updateActivePath(hit.path);
+    else openWithDoubleClickAction(hit);
+  }
+
+  function revealHit(hit: SearchHit) {
+    const parent = parentPath(hit.path);
+    clearSearch();
+    if (parent === $activeTab?.path) {
+      loadFiles(parent, hit.name);
+    } else {
+      pendingSelect = hit.name;
+      fileTabs.updateActivePath(parent);
+    }
+  }
+
+  // Whether the right-clicked item (or, on empty space, anything here) has a Git dot.
+  $: menuHasGitDot = (() => {
+    const here = $activeTab?.path;
+    if (!here) return false;
+    if (menuTargetFile) return !!decorationFor($gitDecorations, joinPath(here, menuTargetFile), menuTargetFile);
+    const map = $gitDecorations.get(folderKey(here));
+    return !!map && Object.keys(map).length > 0;
+  })();
+
+  // Git dots for the folder on screen.
+  let unwatchGit: (() => void) | null = null;
+  let gitWatchedPath = '';
+  $: if (($activeTab?.path ?? '') !== gitWatchedPath) {
+    unwatchGit?.();
+    gitWatchedPath = $activeTab?.path ?? '';
+    unwatchGit = gitWatchedPath ? watchFolder(gitWatchedPath) : null;
   }
 
   $: if ($settings.fileShowFolderSize && files.length > 0) {
@@ -76,28 +169,42 @@
   });
 
   onDestroy(() => {
+    unwatchGit?.();
     if (forceRefreshListener) {
       window.removeEventListener('force-file-refresh', forceRefreshListener);
     }
   });
 
+  let folderSizeRun = 0;
+
   async function calculateFolderSizes() {
+    // Each new folder (or refresh) starts a new run; an older run stops at its
+    // next step instead of measuring folders that are no longer on screen.
+    const run = ++folderSizeRun;
+    const sizes = folderSizes;
     const folders = files.filter(f => f.is_dir);
     for (const folder of folders) {
-      if (folderSizes.has(folder.path)) continue;
+      if (run !== folderSizeRun) return;
+      if (sizes.has(folder.path)) continue;
+      let size: number | null = null;
       try {
-        const size = await invoke<number | null>("get_directory_size", { path: folder.path });
-        folderSizes.set(folder.path, size);
-        folderSizes = folderSizes;
-      } catch (err) {
-        folderSizes.set(folder.path, null);
-        folderSizes = folderSizes;
+        size = await invoke<number | null>("get_directory_size", {
+          path: folder.path,
+          maxFiles: $settings.fileFolderSizeThreshold,
+        });
+      } catch {
+        size = null;
       }
+      if (run !== folderSizeRun) return;
+      sizes.set(folder.path, size);
+      folderSizes = sizes;
     }
   }
 
   async function loadFiles(path: string, targetSelect: string | null = null, forceRefresh: boolean = false) {
     if (path === lastLoadedPath && !targetSelect && !forceRefresh) return;
+    // Something changed in this folder (create, rename, delete...): update the dots now.
+    if (forceRefresh || targetSelect) refreshGitDecorations(true);
 
     if (!forceRefresh && !targetSelect) {
       const cached = directoryCache.get(path);
@@ -157,25 +264,18 @@
     if (file.is_dir) {
       fileTabs.updateActivePath(file.path);
     } else {
-      switch ($settings.fileDoubleClickAction) {
-        case 'preview':
-          openInPreview(file);
-          break;
-        case 'editor':
-          openInEditor(file);
-          break;
-        case 'open':
-        default:
-          openFile(file);
-          break;
-      }
+      openWithDoubleClickAction(file);
     }
   }
 
-  function handleItemContextMenu(detail: any) {
+  async function handleItemContextMenu(detail: any) {
     const { event: mouseEvent, fileName } = detail;
+    // Stop the event here so it doesn't also reach the background handler
+    // (handleContextMenu), which would reset the target and show the background menu.
+    mouseEvent.stopPropagation();
     if (creationType) return;
 
+    menuKey++;
     menuX = mouseEvent.clientX;
     menuY = mouseEvent.clientY;
     menuTargetFile = fileName;
@@ -192,6 +292,14 @@
       menuSelection = new Set(currentSelection);
     }
 
+    // The menu waits for this, so that its options don't move once it's open.
+    showMenu = false;
+    const opening = menuKey;
+    const file = files.find(f => f.name === fileName);
+    const canEdit = !!file && !file.is_dir && await canOpenInEditor(file);
+    // Something else was right-clicked in the meantime.
+    if (opening !== menuKey) return;
+    menuCanEdit = canEdit;
     showMenu = true;
   }
 
@@ -200,6 +308,7 @@
     event.stopPropagation();
     if (creationType) return;
 
+    menuKey++;
     menuX = event.clientX;
     menuY = event.clientY;
     menuTargetFile = null;
@@ -290,6 +399,31 @@
       return;
     }
 
+    if (action === 'mark_all_seen') {
+      markSeen([currentPath]);
+      return;
+    }
+
+    if (action === 'mark_seen' && targetFileName) {
+      // With several items selected (including this one), mark them all.
+      const names = currentSelection.size > 1 && currentSelection.has(targetFileName)
+        ? [...currentSelection]
+        : [targetFileName];
+      markSeen(names.map(n => joinPath(currentPath, n)));
+      return;
+    }
+
+    if (action === 'toggle_pin') {
+      if (targetFile) pinnedItems.toggle(targetFile.path, targetFile.is_dir);
+      else if (!targetFileName) pinnedItems.toggle(currentPath, true);
+      return;
+    }
+
+    if (action === 'open_terminal') {
+      openTerminalIn(targetFile?.is_dir ? targetFile.path : currentPath);
+      return;
+    }
+
     if (!targetFileName) return;
 
     if (action === 'paste_into' && targetFile?.is_dir) {
@@ -311,18 +445,20 @@
       return;
     }
 
+    if (action === 'add_to_playlist') {
+      // With several files selected (including this one), all the songs among them.
+      const several = currentSelection.has(targetFileName);
+      songsToAdd = sortedFiles.filter(f => !f.is_dir && isAudioFile(f.name) && (several ? currentSelection.has(f.name) : f.name === targetFileName));
+      return;
+    }
+
     if (action === 'open_in_editor' && targetFile) {
       openInEditor(targetFile);
       return;
     }
 
     if (action === 'open_default' && targetFileName) {
-      try {
-        const fullPath = joinPath(currentPath, targetFileName);
-        await openPath(fullPath);
-      } catch (e) {
-        console.error('Failed to open with default app:', e);
-      }
+      await openWithDefaultApp({ path: joinPath(currentPath, targetFileName), name: targetFileName });
       return;
     }
 
@@ -341,8 +477,7 @@
 
       if (filesToDelete.length === 0) return;
 
-      const { deleteFiles } = await import('./hooks/useFileActions');
-      deleteFiles(filesToDelete, currentPath, $settings.fileConfirmDelete, loadFiles);
+      await deleteFiles(filesToDelete, currentPath, loadFiles);
       return;
     }
 
@@ -355,14 +490,34 @@
     }
   }
 
+  function isTyping(target: EventTarget | null) {
+    const el = target as HTMLElement | null;
+    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+  }
+
   function handleKeyDown(event: KeyboardEvent) {
+    // This listens on the whole window: only act while the File Manager is on
+    // screen, and never while typing in a text box (Backspace, Delete, Ctrl+A...).
+    if ($currentView !== 'files') return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      searchFocusRequest.update(n => n + 1);
+      return;
+    }
+    // (Renaming/creating still gets through: Escape there is handled below.)
+    if (isTyping(event.target) && !renamingFile && !creationType) return;
+    if (event.key === 'Escape' && ($searchQuery || $deepSearch) && !renamingFile && !creationType) {
+      clearSearch();
+      return;
+    }
+    // Search results have their own keys; the folder shortcuts don't apply to them.
+    if ($deepSearch) return;
     const ctx: KeyboardContext = {
       renamingFile,
       creationType,
       currentPath: $activeTab?.path,
       sortedFiles,
       fileGridRef,
-      confirmDeleteSetting: $settings.fileConfirmDelete,
       setRenamingFile: (name) => { renamingFile = name; },
       setCreationType: (type) => { creationType = type; },
       loadFiles,
@@ -382,6 +537,27 @@
   on:contextmenu={handleContextMenu}
   role="presentation"
 >
+  {#if $deepSearch}
+    <SearchResults
+      search={$deepSearch}
+      onopen={openHit}
+      onreveal={revealHit}
+      ondetails={(hit) => { detailsModalFile = hit; showDetailsModal = true; }}
+      onaddtoplaylist={(hit) => { songsToAdd = [hit]; }}
+    />
+  {:else}
+  {#if $searchQuery.trim() && ranks}
+    <div class="filter-bar">
+      <span>
+        {sortedFiles.length} match{sortedFiles.length === 1 ? '' : 'es'} in this folder
+      </span>
+      <button class="link" on:click={() => $activeTab && startDeepSearch($activeTab.path)}>
+        Search subfolders too <kbd>Enter</kbd>
+      </button>
+      <span class="spacer"></span>
+      <button class="link" on:click={clearSearch}>Clear <kbd>Esc</kbd></button>
+    </div>
+  {/if}
   {#if $viewMode === 'grid'}
     <FileGrid
       bind:this={fileGridRef}
@@ -429,16 +605,23 @@
       oncreationcancel={handleCreationCancel}
     />
   {/if}
+  {/if}
 
   {#if showMenu}
-    <ContextMenu
-      x={menuX}
-      y={menuY}
-      options={getMenuOptions(menuTargetFile, files)}
-      targetFile={menuTargetFile}
-      onclose={() => { showMenu = false; }}
-      onclick={handleMenuAction}
-    />
+    {#key menuKey}
+      <ContextMenu
+        x={menuX}
+        y={menuY}
+        options={getMenuOptions(menuTargetFile, files, menuHasGitDot, $activeTab?.path ?? '', menuCanEdit)}
+        targetFile={menuTargetFile}
+        onclose={() => { showMenu = false; }}
+        onclick={handleMenuAction}
+      />
+    {/key}
+  {/if}
+
+  {#if songsToAdd.length}
+    <AddToPlaylist songs={songsToAdd} onclose={() => { songsToAdd = []; }} />
   {/if}
 
   <FileDetailsModal
@@ -459,5 +642,39 @@
     background-color: var(--bg-main);
     color: var(--text-main);
     position: relative;
+  }
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 5px 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .filter-bar .spacer {
+    flex: 1;
+  }
+  .link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--text-main);
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .link:hover {
+    text-decoration: underline;
+  }
+  kbd {
+    font-family: inherit;
+    font-size: 10px;
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    color: var(--text-muted);
+    margin-left: 2px;
   }
 </style>

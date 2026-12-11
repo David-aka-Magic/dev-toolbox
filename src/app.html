@@ -5,6 +5,13 @@
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Tauri + SvelteKit + Typescript App</title>
+    <script>
+      // The main window's background before any of the app has loaded, so that it doesn't
+      // open in the wrong color. The theme saves the color in src/lib/stores/theme.ts.
+      if (location.pathname === '/') {
+        document.documentElement.style.background = localStorage.getItem('theme-background') || '#1e1e1e';
+      }
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

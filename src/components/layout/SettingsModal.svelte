@@ -2,18 +2,24 @@
   import { tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   
-  import { isSettingsOpen, settings } from '$lib/stores/settingsStore';
-  import { currentView } from '$lib/stores/viewStore';
-  import { theme } from '$lib/stores/theme';
+  import { isSettingsOpen, settings, settingsSection } from '$lib/stores/settingsStore';
+import { currentView } from '$lib/stores/viewStore';
+  import { theme, themeOptions } from '$lib/stores/theme';
+  import ThemeBuilder from './ThemeBuilder.svelte';
+  import VaultColors from '../vault/VaultColors.svelte';
   import { viewMode, sortConfig } from '$lib/stores/viewModeStore';
 
   import Modal from '../ui/Modal.svelte';
-  import SettingsSidebar from './SettingsSidebar.svelte';
+  import SettingsSidebar, { SETTINGS_SECTIONS } from './SettingsSidebar.svelte';
   import Input from '../ui/forms/Input.svelte';
   import Select from '../ui/forms/Select.svelte';
   import Checkbox from '../ui/forms/Checkbox.svelte';
   import FolderPickerModal from '../editor/FolderPickerModal.svelte';
+  import { backUpVault, backingUp, backupError, backupStatus, refreshBackupStatus } from '$lib/services/vaultBackupService';
   import FontPicker from '../ui/forms/FontPicker.svelte';
+  import Range from '../ui/forms/Range.svelte';
+  import { NOTE_COLORS, NOTE_COLOR_NAMES, NOTE_SIZES } from '$lib/stores/stickyNoteStore';
+  import '../notes/notePaper.css';
 
   let activeSection = $state('general');
   let scrollContainer: HTMLElement | undefined = $state();
@@ -21,13 +27,34 @@
   let cacheSize = $state('Calculating...');
   let isClearingCache = $state(false);
   let showFolderPicker = $state(false);
+  let showVaultPicker = $state(false);
+  let showBackupPicker = $state(false);
 
-  const themeOptions = [
-    { value: 'dark', label: 'Dark (Default)' },
-    { value: 'light', label: 'Light' },
-    { value: 'dracula', label: 'Dracula' },
-    { value: 'monokai', label: 'Monokai' }
-  ];
+  // The newest backup, found again when the backups folder changes.
+  $effect(() => {
+    if (!$isSettingsOpen) return;
+    void $settings.vaultBackupPath;
+    void $settings.vaultPath;
+    refreshBackupStatus();
+  });
+
+  function backupSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  const backupWhen = (made: number) =>
+    new Date(made).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  async function openBackupsFolder() {
+    try {
+      await invoke('vault_backup_open_folder', { folder: $settings.vaultBackupPath });
+    } catch (error) {
+      $backupError = String(error);
+    }
+  }
+
   
   const cursorOptions = [
     { value: 'block', label: 'Block █' },
@@ -72,9 +99,9 @@
   ];
 
   const iconThemeOptions = [
-    { value: 'material', label: 'Material Icons' },
-    { value: 'minimal', label: 'Minimal' },
-    { value: 'none', label: 'None' }
+    { value: 'material', label: 'Detailed (icon per file type)' },
+    { value: 'minimal', label: 'Minimal (folder / file)' },
+    { value: 'none', label: 'None (thumbnails only)' }
   ];
   
   const contentTypeOptions = [
@@ -87,6 +114,13 @@
     { value: 'days',   label: 'Days' },
     { value: 'weeks',  label: 'Weeks' },
     { value: 'months', label: 'Months' },
+  ];
+
+  const noteSizeOptions = Object.entries(NOTE_SIZES).map(([value, { label }]) => ({ value, label }));
+
+  const noteColorOptions = [
+    { value: 'rotate', label: 'Go through the colors in turn' },
+    ...NOTE_COLORS.map((value, i) => ({ value, label: NOTE_COLOR_NAMES[i] })),
   ];
 
   const ganttRowHeightOptions = [
@@ -105,10 +139,22 @@
       else if ($currentView === 'api')  startSection = 'api';
       else if ($currentView === 'planner') startSection = 'planner';
       else if ($currentView === 'gantt') startSection = 'gantt';
+      else if ($currentView === 'notes') startSection = 'notes';
+      else if ($currentView === 'vault') startSection = 'vault';
       
       activeSection = startSection;
       scrollToSection(startSection);
       loadCacheSize();
+    }
+  });
+
+  // Asked for by name, such as from the command palette. This comes after the effect above,
+  // so it has the last word on where Settings opens.
+  $effect(() => {
+    const requested = $settingsSection;
+    if (requested && $isSettingsOpen) {
+      $settingsSection = null;
+      handleSidebarSelect(requested);
     }
   });
 
@@ -153,21 +199,25 @@
     await tick();
     const element = document.getElementById(`section-${id}`);
     if (element && scrollContainer) {
-      const top = element.offsetTop - scrollContainer.offsetTop; 
-      scrollContainer.scrollTo({ top, behavior: 'smooth' });
+      scrollContainer.scrollTo({ top: element.offsetTop - 16, behavior: 'smooth' });
     }
   }
 
   function handleScroll() {
     if (isManualScroll || !scrollContainer) return;
-    const sections = ['general', 'toolbar', 'terminal', 'files', 'editor', 'api', 'planner', 'gantt'];
-    const scrollPos = scrollContainer.scrollTop + 100;
+    const { scrollTop, scrollHeight, clientHeight } = scrollContainer;
 
-    for (const id of sections) {
+    // The last section may be too short to ever reach the top, so the very end counts as it.
+    if (scrollTop + clientHeight >= scrollHeight - 2) {
+      activeSection = SETTINGS_SECTIONS[SETTINGS_SECTIONS.length - 1].id;
+      return;
+    }
+
+    // The section at the top of the view: the last one that starts above this line.
+    const line = scrollTop + 100;
+    for (const { id } of SETTINGS_SECTIONS) {
       const el = document.getElementById(`section-${id}`);
-      if (el && el.offsetTop <= scrollPos && (el.offsetTop + el.offsetHeight) > scrollPos) {
-        if (activeSection !== id) activeSection = id;
-      }
+      if (el && el.offsetTop <= line) activeSection = id;
     }
   }
 
@@ -231,6 +281,22 @@
   function close() { $isSettingsOpen = false; }
 </script>
 
+{#if showBackupPicker}
+  <FolderPickerModal
+    initialPath={$settings.vaultBackupPath || $backupStatus?.folder || 'C:\\'}
+    on:select={(e) => { $settings.vaultBackupPath = e.detail; showBackupPicker = false; }}
+    on:cancel={() => showBackupPicker = false}
+  />
+{/if}
+
+{#if showVaultPicker}
+  <FolderPickerModal
+    initialPath={$settings.vaultPath || 'C:\\'}
+    on:select={(e) => { $settings.vaultPath = e.detail; showVaultPicker = false; }}
+    on:cancel={() => showVaultPicker = false}
+  />
+{/if}
+
 {#if showFolderPicker}
   <FolderPickerModal 
     initialPath={$settings.mediaScreenshotPath || 'C:\\'}
@@ -242,8 +308,8 @@
 <Modal 
   open={$isSettingsOpen} 
   title="Settings" 
-  width="70vw"
-  height="70vh"
+  width="min(980px, 94vw)"
+  height="min(760px, 90vh)"
   on:close={close}
 >
   <div class="settings-layout">
@@ -263,13 +329,13 @@
       <!-- GENERAL -->
       <section id="section-general">
         <div class="section-header">
-          <h3>Appearance & Behavior</h3>
+          <h3>General</h3>
           <p>Customize the look and feel of the toolkit.</p>
         </div>
 
         <Select 
           label="Color Theme" 
-          options={themeOptions} 
+          options={$themeOptions} 
           bind:value={$theme} 
         />
 
@@ -281,7 +347,25 @@
         <div class="spacer-sm"></div>
         <h4 class="subsection-header">Window</h4>
 
-        <Checkbox label="Minimize to system tray on close" bind:checked={$settings.closeToTray} />
+        <Checkbox label="Close button (X) minimizes to system tray" bind:checked={$settings.closeToTray} />
+        <p class="hint">
+          {#if $settings.closeToTray}
+            Clicking X hides the window; it keeps running in the tray. Use the tray icon's "Quit" to exit.
+          {:else}
+            Clicking X quits the app.
+          {/if}
+        </p>
+      </section>
+
+      <hr class="divider" />
+
+      <!-- THEMES -->
+      <section id="section-themes">
+        <div class="section-header">
+          <h3>Themes</h3>
+          <p>Make your own color theme. Colors can follow a palette from Dev Utilities.</p>
+        </div>
+        <ThemeBuilder />
       </section>
 
       <hr class="divider" />
@@ -290,7 +374,7 @@
       <section id="section-toolbar">
         <div class="section-header">
           <h3>Toolbar</h3>
-          <p>Customize which tools appear in the navigation bar and their order.</p>
+          <p>Customize which tools appear in the navigation bar and their order. You can also hold a button in the bar and drag it up or down.</p>
         </div>
 
         {#each $settings.navItems as item, i}
@@ -339,7 +423,7 @@
       <!-- TERMINAL -->
       <section id="section-terminal">
         <div class="section-header">
-          <h3>Terminal Configuration</h3>
+          <h3>Terminal</h3>
           <p>Manage your integrated shell environment.</p>
         </div>
 
@@ -372,8 +456,8 @@
         <div class="row">
           <div class="half">
             <div class="form-group">
-              <label>Default View</label>
-              <select 
+              <label for="settings-file-default-view">Default View</label>
+              <select id="settings-file-default-view" 
                 class="select-input"
                 value={$settings.fileDefaultView}
                 onchange={handleDefaultViewChange}
@@ -396,8 +480,8 @@
         <div class="row">
           <div class="half">
             <div class="form-group">
-              <label>Sort By</label>
-              <select 
+              <label for="settings-file-sort-field">Sort By</label>
+              <select id="settings-file-sort-field" 
                 class="select-input"
                 value={$settings.fileDefaultSortField}
                 onchange={handleDefaultSortFieldChange}
@@ -410,8 +494,8 @@
           </div>
           <div class="half">
             <div class="form-group">
-              <label>Sort Direction</label>
-              <select 
+              <label for="settings-file-sort-direction">Sort Direction</label>
+              <select id="settings-file-sort-direction" 
                 class="select-input"
                 value={$settings.fileDefaultSortDirection}
                 onchange={handleDefaultSortDirectionChange}
@@ -425,11 +509,11 @@
         </div>
 
         <div class="slider-group">
-          <label class="slider-label">
+          <label for="settings-file-grid-icon-size" class="slider-label">
             Grid Icon Size
             <span class="slider-value">{$settings.fileGridIconSize}px</span>
           </label>
-          <input 
+          <input id="settings-file-grid-icon-size" 
             type="range" 
             min="32" 
             max="128" 
@@ -456,8 +540,6 @@
           bind:value={$settings.fileDoubleClickAction}
         />
 
-        <Checkbox label="Confirm before deleting" bind:checked={$settings.fileConfirmDelete} />
-
         <div class="spacer-sm"></div>
 
         <h4 class="subsection-header">Start Location</h4>
@@ -478,16 +560,24 @@
 
         <h4 class="subsection-header">Folder Size Calculation</h4>
         
+        <Checkbox label="Show Git status dots" bind:checked={$settings.fileShowGitStatus} />
+        <p class="hint">
+          In Git repositories, files and folders get a dot: green for new, yellow for modified,
+          red for deleted inside, orange for a merge conflict. Folders show what's inside them.
+          Opening a file clears its dot; right-click → "Mark Changes as Seen" clears a file or
+          a whole folder. A dot comes back when the file changes again.
+        </p>
+
         <Checkbox label="Show folder size" bind:checked={$settings.fileShowFolderSize} />
         
         {#if $settings.fileShowFolderSize}
           <div class="indent-group">
             <div class="slider-group">
-              <label class="slider-label">
+              <label for="settings-file-folder-size-threshold" class="slider-label">
                 Skip calculation if folder has more than
                 <span class="slider-value">{$settings.fileFolderSizeThreshold.toLocaleString()} files</span>
               </label>
-              <input 
+              <input id="settings-file-folder-size-threshold" 
                 type="range" 
                 min="100" 
                 max="10000" 
@@ -509,11 +599,11 @@
         <h4 class="subsection-header">Thumbnails & Previews</h4>
 
         <div class="slider-group">
-          <label class="slider-label">
+          <label for="settings-file-thumbnail-size" class="slider-label">
             Thumbnail Size
             <span class="slider-value">{$settings.fileThumbnailSize}px</span>
           </label>
-          <input 
+          <input id="settings-file-thumbnail-size" 
             type="range" 
             min="32" 
             max="128" 
@@ -530,8 +620,8 @@
         <div class="row">
           <div class="half">
             <div class="form-group">
-              <label>Max Concurrent Thumbnails</label>
-              <input 
+              <label for="settings-file-max-concurrent-thumbnails">Max Concurrent Thumbnails</label>
+              <input id="settings-file-max-concurrent-thumbnails" 
                 type="number" 
                 bind:value={$settings.fileMaxConcurrentThumbnails}
                 min="1"
@@ -542,11 +632,11 @@
           </div>
           <div class="half">
             <div class="slider-group">
-              <label class="slider-label">
+              <label for="settings-file-thumbnail-cache-size" class="slider-label">
                 Cache Size Limit
                 <span class="slider-value">{$settings.fileThumbnailCacheSize} MB</span>
               </label>
-              <input 
+              <input id="settings-file-thumbnail-cache-size" 
                 type="range" 
                 min="50" 
                 max="2000" 
@@ -563,17 +653,45 @@
         </div>
 
         <Checkbox label="Enable video hover preview" bind:checked={$settings.fileEnableVideoPreview} />
-        
-        {#if $settings.fileEnableVideoPreview}
+        <Checkbox label="Autoplay video previews" bind:checked={$settings.fileVideoAutoplay} />
+        <p class="hint">
+          Grid view only. Videos on screen play a short, muted clip. Each clip is made once
+          and cached.
+        </p>
+
+        {#if $settings.fileVideoAutoplay}
+          <div class="indent-group">
+            <div class="slider-group">
+              <label for="settings-file-video-max-playing" class="slider-label">
+                Max videos playing at once
+                <span class="slider-value">{$settings.fileVideoMaxPlaying}</span>
+              </label>
+              <input id="settings-file-video-max-playing"
+                type="range"
+                min="5"
+                max="60"
+                step="5"
+                bind:value={$settings.fileVideoMaxPlaying}
+                class="slider"
+              />
+              <div class="slider-range">
+                <span>5</span>
+                <span>60</span>
+              </div>
+            </div>
+          </div>
+        {/if}
+
+        {#if $settings.fileEnableVideoPreview || $settings.fileVideoAutoplay}
           <div class="indent-group">
             <div class="row">
               <div class="half">
                 <div class="slider-group">
-                  <label class="slider-label">
+                  <label for="settings-file-video-preview-duration" class="slider-label">
                     Preview Duration
                     <span class="slider-value">{$settings.fileVideoPreviewDuration}s</span>
                   </label>
-                  <input 
+                  <input id="settings-file-video-preview-duration" 
                     type="range" 
                     min="1" 
                     max="10" 
@@ -585,11 +703,11 @@
               </div>
               <div class="half">
                 <div class="slider-group">
-                  <label class="slider-label">
+                  <label for="settings-file-video-preview-resolution" class="slider-label">
                     Preview Resolution
                     <span class="slider-value">{$settings.fileVideoPreviewResolution}px</span>
                   </label>
-                  <input 
+                  <input id="settings-file-video-preview-resolution" 
                     type="range" 
                     min="80" 
                     max="480" 
@@ -626,9 +744,9 @@
         <h4 class="subsection-header">Media Player</h4>
 
         <div class="form-group">
-          <label>Screenshot Save Path</label>
+          <label for="settings-media-screenshot-path">Screenshot Save Path</label>
           <div class="path-input-group">
-            <input 
+            <input id="settings-media-screenshot-path" 
               type="text" 
               class="text-input"
               bind:value={$settings.mediaScreenshotPath}
@@ -646,11 +764,11 @@
         </div>
 
         <div class="slider-group">
-          <label class="slider-label">
+          <label for="settings-media-default-volume" class="slider-label">
             Default Volume
             <span class="slider-value">{Math.round($settings.mediaDefaultVolume * 100)}%</span>
           </label>
-          <input 
+          <input id="settings-media-default-volume" 
             type="range" 
             min="0" 
             max="1" 
@@ -670,7 +788,7 @@
       <!-- EDITOR -->
       <section id="section-editor">
         <div class="section-header">
-          <h3>Text Editor</h3>
+          <h3>Editor</h3>
           <p>Settings for code editing and viewing.</p>
         </div>
         
@@ -703,11 +821,6 @@
         />
         
         <Checkbox 
-          label="Show Minimap" 
-          bind:checked={$settings.editorShowMinimap} 
-        />
-        
-        <Checkbox 
           label="Auto-Save" 
           bind:checked={$settings.editorAutoSave} 
         />
@@ -737,8 +850,8 @@
         <div class="row">
           <div class="half">
             <div class="form-group">
-              <label>Default Timeout (ms)</label>
-              <input 
+              <label for="settings-api-default-timeout">Default Timeout (ms)</label>
+              <input id="settings-api-default-timeout" 
                 type="number" 
                 class="number-input"
                 bind:value={$settings.apiDefaultTimeout}
@@ -762,11 +875,6 @@
           bind:checked={$settings.apiFollowRedirects} 
         />
         
-        <Checkbox 
-          label="Validate SSL certificates" 
-          bind:checked={$settings.apiValidateSSL} 
-        />
-        
         <div class="spacer-sm"></div>
         
         <h4 class="subsection-header">Response Handling</h4>
@@ -788,11 +896,11 @@
         {#if $settings.apiSaveToHistory}
           <div class="indent-group">
             <div class="slider-group">
-              <label class="slider-label">
+              <label for="settings-api-max-history-items" class="slider-label">
                 Maximum history items
                 <span class="slider-value">{$settings.apiMaxHistoryItems}</span>
               </label>
-              <input 
+              <input id="settings-api-max-history-items" 
                 type="range" 
                 min="10" 
                 max="200" 
@@ -823,8 +931,8 @@
         <Checkbox label="Enable desktop notifications" bind:checked={$settings.plannerNotificationsEnabled} />
 
         <div class="form-group">
-          <label>Notify before event (minutes)</label>
-          <input
+          <label for="settings-planner-notify-minutes">Notify before event (minutes)</label>
+          <input id="settings-planner-notify-minutes"
             type="number"
             class="number-input"
             bind:value={$settings.plannerNotifyMinutesBefore}
@@ -833,6 +941,153 @@
             disabled={!$settings.plannerNotificationsEnabled}
           />
         </div>
+      </section>
+
+      <hr class="divider" />
+
+      <!-- VAULT -->
+      <section id="section-vault">
+        <div class="section-header">
+          <h3>Vault</h3>
+          <p>Where your linked notes are kept.</p>
+        </div>
+
+        <div class="form-group">
+          <label for="settings-vault-path">Vault folder</label>
+          <div class="path-input-group">
+            <input id="settings-vault-path"
+              type="text"
+              class="text-input"
+              value={$settings.vaultPath}
+              readonly
+              placeholder="The Vault folder in Documents"
+            />
+            <button class="browse-btn" onclick={() => showVaultPicker = true} title="Browse for folder">📁</button>
+            {#if $settings.vaultPath}
+              <button class="browse-btn" onclick={() => $settings.vaultPath = ''} title="Go back to the Vault folder in Documents">✕</button>
+            {/if}
+          </div>
+          <p class="hint">Changing this opens the folder you pick. Notes already in the old folder stay there.</p>
+        </div>
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Text colors</h4>
+        <VaultColors />
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Code blocks</h4>
+        <Checkbox label="Run commands right away" bind:checked={$settings.vaultRunPressEnter} />
+        <p class="hint">
+          {#if $settings.vaultRunPressEnter}
+            The Run button on a shell, Python or Lua code block runs it in a new terminal tab as soon as you click.
+          {:else}
+            The Terminal button on a shell, Python or Lua code block sets it up in a new terminal tab and waits for you to press Enter.
+          {/if}
+        </p>
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Backups</h4>
+        <Checkbox label="Back up the vault every day" bind:checked={$settings.vaultBackups} />
+        <p class="hint">
+          While the app is open, the whole vault is zipped into the backups folder once a day, if anything in it has
+          changed. To get notes back, open the folder and unzip the day you want.
+        </p>
+
+        <div class="form-group">
+          <label for="settings-vault-backup-days">Keep backups for (days)</label>
+          <input id="settings-vault-backup-days"
+            type="number"
+            class="number-input"
+            bind:value={$settings.vaultBackupDays}
+            min="0"
+            max="3650"
+          />
+          <p class="hint">Older backups are deleted, but the newest one is always kept. 0 keeps them all.</p>
+        </div>
+
+        <div class="form-group">
+          <label for="settings-vault-backup-path">Backups folder</label>
+          <div class="path-input-group">
+            <input id="settings-vault-backup-path"
+              type="text"
+              class="text-input"
+              value={$settings.vaultBackupPath}
+              readonly
+              placeholder="The Vault Backups folder in Documents"
+            />
+            <button class="browse-btn" onclick={() => showBackupPicker = true} title="Browse for folder">📁</button>
+            {#if $settings.vaultBackupPath}
+              <button class="browse-btn" onclick={() => $settings.vaultBackupPath = ''} title="Go back to the Vault Backups folder in Documents">✕</button>
+            {/if}
+          </div>
+          <p class="hint">Not inside the vault itself. Another drive or a synced folder keeps them safe if this one fails.</p>
+        </div>
+
+        <div class="backup-actions">
+          <button class="btn-plain" onclick={() => backUpVault(true)} disabled={$backingUp}>
+            {$backingUp ? 'Backing up…' : 'Back up now'}
+          </button>
+          <button class="btn-plain" onclick={openBackupsFolder}>Open backups folder</button>
+        </div>
+        {#if $backupError}
+          <p class="hint backup-error">The last backup didn't work: {$backupError}</p>
+        {:else if $backupStatus?.latest}
+          <p class="hint">
+            Last backup {backupWhen($backupStatus.latest.made)}, {backupSize($backupStatus.latest.bytes)}.
+            {$backupStatus.count} {$backupStatus.count === 1 ? 'backup' : 'backups'} kept.
+          </p>
+        {:else}
+          <p class="hint">No backups yet.</p>
+        {/if}
+      </section>
+
+      <hr class="divider" />
+
+      <!-- STICKY NOTES -->
+      <section id="section-notes">
+        <div class="section-header">
+          <h3>Sticky Notes</h3>
+          <p>Choose how notes look and what new notes start with.</p>
+        </div>
+
+        <h4 class="subsection-header">Text</h4>
+
+        <FontPicker label="Font" bind:value={$settings.notesFontFamily} />
+        <Range label="Font Size" min={10} max={28} unit="px" bind:value={$settings.notesFontSize} />
+
+        <div class="note-paper note-sample" style:background-color={NOTE_COLORS[0]}>
+          <div class="note-paper-text">Call the dentist<br />npm run dev</div>
+        </div>
+        <p class="hint">Bigger text fits fewer words on a note. A note that ends up too full keeps all its text and shows "more...", and you can scroll it while editing.</p>
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">New Notes</h4>
+
+        <div class="row">
+          <div class="half">
+            <Select label="Size" options={noteSizeOptions} bind:value={$settings.notesDefaultSize} />
+          </div>
+          <div class="half">
+            <Select label="Color" options={noteColorOptions} bind:value={$settings.notesDefaultColor} />
+          </div>
+        </div>
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Board</h4>
+
+        <Checkbox label="Tilt notes slightly on the board" bind:checked={$settings.notesTilt} />
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Commands</h4>
+
+        <Checkbox label="Press Enter after sending a command to the terminal" bind:checked={$settings.notesPressEnter} />
+        <p class="hint">
+          {#if $settings.notesPressEnter}
+            Commands open in a new terminal tab and run right away, all lines together.
+          {:else}
+            Commands open in a new terminal tab and wait for you to press Enter, then all their lines run together.
+          {/if}
+        </p>
       </section>
 
       <hr class="divider" />
@@ -856,8 +1111,8 @@
           </div>
           <div class="half">
             <div class="form-group">
-              <label>Default Task Duration (days)</label>
-              <input
+              <label for="settings-gantt-default-task-duration">Default Task Duration (days)</label>
+              <input id="settings-gantt-default-task-duration"
                 type="number"
                 class="number-input"
                 bind:value={$settings.ganttDefaultTaskDuration}
@@ -869,9 +1124,9 @@
         </div>
 
         <div class="form-group">
-          <label>Default Task Color</label>
+          <label for="settings-gantt-default-task-color">Default Task Color</label>
           <div class="color-row">
-            <input type="color" class="color-swatch-input" bind:value={$settings.ganttDefaultTaskColor} />
+            <input id="settings-gantt-default-task-color" type="color" class="color-swatch-input" bind:value={$settings.ganttDefaultTaskColor} />
             <span class="color-hex">{$settings.ganttDefaultTaskColor}</span>
           </div>
         </div>
@@ -894,25 +1149,23 @@
   </div>
 
   <div slot="footer">
-    <button class="btn-cancel" onclick={close}>Cancel</button>
-    <button class="btn-save" onclick={close}>Save Changes</button>
+    <button class="btn-save" onclick={close}>Done</button>
   </div>
 </Modal>
 
 <style>
   .settings-layout { display: flex; margin: -20px; width: calc(100% + 40px); height: calc(100% + 40px); }
-  .sidebar-col { width: 220px; background: var(--bg-panel); border-right: 1px solid var(--border); flex-shrink: 0; padding-top: 10px; }
-  .content-col { flex: 1; padding: 40px; overflow-y: auto; scroll-behavior: smooth; position: relative; display: flex; flex-direction: column; gap: 10px; }
+  .sidebar-col { width: 190px; background: var(--bg-panel); border-right: 1px solid var(--border); flex-shrink: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+  .content-col { flex: 1; min-width: 0; padding: 28px 32px; overflow-x: hidden; overflow-y: auto; position: relative; display: flex; flex-direction: column; gap: 10px; }
   .content-col::-webkit-scrollbar { width: 10px; }
   .content-col::-webkit-scrollbar-track { background: transparent; }
   .content-col::-webkit-scrollbar-thumb { background-color: var(--border); border-radius: 5px; border: 2px solid var(--bg-header); }
   .content-col::-webkit-scrollbar-thumb:hover { background-color: var(--text-muted); }
-  section { margin-bottom: 20px; display: flex; flex-direction: column; gap: 15px; }
+  section { width: 100%; max-width: 720px; margin-bottom: 20px; display: flex; flex-direction: column; flex-shrink: 0; gap: 15px; }
   
-  .divider { border: 0; border-top: 1px solid var(--border); margin: 30px 0; opacity: 0.5; }
+  .divider { width: 100%; max-width: 720px; border: 0; border-top: 1px solid var(--border); margin: 16px 0 24px; opacity: 0.5; flex-shrink: 0; }
   
   .spacer-sm { height: 10px; }
-  .spacer-lg { height: 300px; }
   
   .section-header { margin-bottom: 10px; }
   .section-header h3 { margin: 0 0 5px 0; font-size: 1.2rem; font-weight: 600; }
@@ -927,8 +1180,8 @@
     letter-spacing: 0.5px;
   }
   
-  .row { display: flex; gap: 20px; width: 100%; }
-  .half { flex: 1; }
+  .row { display: flex; flex-wrap: wrap; gap: 15px 20px; width: 100%; }
+  .half { flex: 1 1 200px; min-width: 0; }
   
   .slider-group {
     display: flex;
@@ -1002,13 +1255,13 @@
     font-size: 0.8rem;
     color: var(--text-muted);
     margin: 4px 0 0 0;
-    font-style: italic;
   }
   
   button { padding: 8px 16px; border-radius: 4px; cursor: pointer; font-weight: 500; border: none; font-size: 0.9rem; }
-  .btn-cancel { background: transparent; color: var(--text-muted); }
-  .btn-cancel:hover { background: var(--hover-bg); color: var(--text-main); }
-  .btn-save { background: var(--border-focus); color: white; }
+  .btn-save { background: var(--border-focus); color: var(--accent-text); }
+
+  .note-sample { width: 240px; height: auto; min-height: 90px; }
+  .note-sample .note-paper-text { overflow: visible; }
 
   .form-group { display: flex; flex-direction: column; gap: 8px; width: 100%; }
   .form-group label { font-size: 0.85rem; font-weight: 500; color: var(--text-main); }
@@ -1084,6 +1337,17 @@
     color: var(--text-main);
     font-family: monospace;
   }
+
+  .backup-actions { display: flex; gap: 8px; margin-top: 4px; }
+  .btn-plain {
+    background: var(--bg-input);
+    color: var(--text-main);
+    border: 1px solid var(--border);
+    font-size: 0.85rem;
+  }
+  .btn-plain:hover:not(:disabled) { border-color: var(--border-focus); }
+  .btn-plain:disabled { opacity: 0.6; cursor: default; }
+  .backup-error { color: #f85149; }
 
   .btn-danger {
     background: #dc2626;

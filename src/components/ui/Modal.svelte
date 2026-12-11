@@ -24,6 +24,7 @@
 {#if open}
   <div 
     class="backdrop" 
+    role="presentation"
     on:click={close} 
     transition:fade={{ duration: 200 }}
   >
@@ -31,12 +32,13 @@
       class="modal-window" 
       style:width={width}
       style:height={height}
+      role="presentation"
       on:click|stopPropagation 
       transition:scale={{ duration: 200, start: 0.95 }}
     >
       <header>
         <h2>{title}</h2>
-        <button class="close-btn" on:click={close}>
+        <button class="close-btn" on:click={close} aria-label="Close" title="Close">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -76,7 +78,7 @@
     box-shadow: 0 10px 25px rgba(0,0,0,0.5);
     display: flex;
     flex-direction: column;
-    max-width: 95vh; /* Safety margin */
+    max-width: 95vw; /* Safety margin */
     max-height: 95vh; /* Safety margin */
     overflow: hidden;
     color: var(--text-main);

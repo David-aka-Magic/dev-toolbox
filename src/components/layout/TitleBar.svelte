@@ -39,7 +39,7 @@
         </div>
         <div class="drag-spacer" data-tauri-drag-region></div>
         
-        <div class="address-section">
+        <div class="address-section" data-tauri-drag-region>
            <AddressBar />
         </div>
       </div>
@@ -153,12 +153,16 @@
     height: 100%;
     display: flex;
     align-items: center;
-    min-width: 100px;
-    padding: 4px 0; 
+    /* Room for the path box (120px) plus the view and back/forward buttons. */
+    min-width: 290px;
+    /* .titlebar already has 4px padding-top; 4px at the bottom here balances it,
+       so the controls sit centered in the full 38px bar.
+       The whole section is a drag region, so the space above and below still drags. */
+    padding: 0 0 4px;
   }
 
   .spacer { width: 100%; display: flex; align-items: center; justify-content: center; }
-  .view-title { color: #52525b; font-size: 12px; font-weight: 600; }
+  .view-title { color: #52525b; font-size: 12px; font-weight: 600; user-select: none; }
   
   .window-controls { 
     display: flex; 

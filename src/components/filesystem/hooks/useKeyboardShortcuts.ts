@@ -12,7 +12,6 @@ export interface KeyboardContext {
   currentPath: string | undefined;
   sortedFiles: any[];
   fileGridRef: any;
-  confirmDeleteSetting: boolean;
   setRenamingFile: (name: string | null) => void;
   setCreationType: (type: 'folder' | 'file' | null) => void;
   loadFiles: (path: string, target: string | null, force: boolean) => Promise<void>;
@@ -72,7 +71,7 @@ export function handleKeyDown(event: KeyboardEvent, ctx: KeyboardContext) {
     if (!ctx.currentPath || selected.size === 0) return;
 
     const filesToDelete = Array.from(selected);
-    deleteFiles(filesToDelete, ctx.currentPath, ctx.confirmDeleteSetting, ctx.loadFiles);
+    deleteFiles(filesToDelete, ctx.currentPath, ctx.loadFiles);
     return;
   }
 

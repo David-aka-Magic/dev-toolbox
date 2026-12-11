@@ -132,7 +132,7 @@
   .type-btn.active {
     background: var(--border-focus);
     border-color: var(--border-focus);
-    color: white;
+    color: var(--accent-text);
   }
 
   .json-actions {

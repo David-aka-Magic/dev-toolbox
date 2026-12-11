@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { events } from '$lib/stores/plannerStore';
   import EventModal from './EventModal.svelte';
+  import GanttStrip from './GanttStrip.svelte';
   import type { Event as PlannerEvent } from '$lib/stores/plannerStore';
 
   let { date }: { date: Date } = $props();
@@ -252,6 +253,8 @@
     </div>
   {/if}
 
+  <GanttStrip days={[date]} />
+
   <!-- ── Time grid ── -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="body" bind:this={bodyEl}>
@@ -375,7 +378,7 @@
 
   .today-badge {
     background: var(--border-focus);
-    color: #fff !important;
+    color: var(--accent-text) !important;
   }
 
   .month-yr {
@@ -530,6 +533,7 @@
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
   }
 

@@ -4,6 +4,11 @@
   import { thumbnails } from './hooks/useThumbnailLoader';
   import { sortConfig, toggleSort, type SortField } from '$lib/stores/viewModeStore';
   import FileCreationDialog from './FileCreationDialog.svelte';
+  import HistoryButtons from './HistoryButtons.svelte';
+  import { settings } from '$lib/stores/settingsStore';
+  import { getDisplayName } from './hooks/fileUtils';
+  import FileIcon from '../ui/FileIcon.svelte';
+  import GitDot from './GitDot.svelte';
 
   export let files: any[] = [];
   export let isLoading: boolean = false;
@@ -29,22 +34,7 @@
     { value: 'type', label: 'Type', icon: '📎' }
   ];
 
-  function getIcon(file: any): string {
-    if (file.is_dir) return '📁';
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    const iconMap: Record<string, string> = {
-      'txt': '📄', 'md': '📝', 'pdf': '📕',
-      'doc': '📘', 'docx': '📘', 'xls': '📗', 'xlsx': '📗',
-      'jpg': '🖼️', 'jpeg': '🖼️', 'png': '🖼️', 'gif': '🖼️', 'webp': '🖼️', 'svg': '🖼️',
-      'mp4': '🎬', 'mkv': '🎬', 'avi': '🎬', 'mov': '🎬', 'webm': '🎬',
-      'mp3': '🎵', 'wav': '🎵', 'flac': '🎵', 'ogg': '🎵',
-      'zip': '📦', 'rar': '📦', '7z': '📦', 'tar': '📦', 'gz': '📦',
-      'js': '📜', 'ts': '📜', 'py': '🐍', 'rs': '🦀', 'go': '🔵',
-      'html': '🌐', 'css': '🎨', 'json': '📋', 'xml': '📋', 'yaml': '📋',
-      'exe': '⚙️', 'msi': '⚙️', 'dll': '⚙️',
-    };
-    return iconMap[ext] || '📄';
-  }
+  $: showExtensions = $settings.fileShowExtensions;
 
   function formatSize(bytes: number | undefined): string {
     if (bytes === undefined || bytes === null) return '';
@@ -68,6 +58,18 @@
   function handleItemDblClick(file: any) {
     if (renamingFile || creationType) return;
     onitemdblclick?.({ file });
+  }
+
+  function handleItemKeyDown(event: KeyboardEvent, index: number, file: any) {
+    // Mirrors FileGrid: Enter opens, Space toggles selection. Ignore keys bubbling from the rename input.
+    if (event.target !== event.currentTarget) return;
+    if (event.key === 'Enter') {
+      if ($selectedFiles.size > 0) handleItemDblClick(file);
+    }
+    if (event.key === ' ') {
+      event.preventDefault();
+      fileSelection.handleClick(new MouseEvent('click'), index, file.name, files);
+    }
   }
 
   function handleItemContextMenu(event: MouseEvent, fileName: string) {
@@ -132,6 +134,7 @@
 
 <div class="list-wrapper">
   <div class="list-toolbar">
+    <HistoryButtons />
     <div class="sort-buttons">
       {#each sortOptions as option}
         <button 
@@ -174,6 +177,7 @@
           draggable={true}
           on:click={(e) => handleItemClick(e, i, file.name)}
           on:dblclick={() => handleItemDblClick(file)}
+          on:keydown={(e) => handleItemKeyDown(e, i, file)}
           on:contextmenu={(e) => handleItemContextMenu(e, file.name)}
           on:dragstart={(e) => handleDragStart(e, file)}
           on:dragend={handleDragEnd}
@@ -185,10 +189,10 @@
           tabindex="0"
         >
           <span class="icon">
-            {#if $thumbnails.has(file.path)}
-              <img src={$thumbnails.get(file.path)} alt="" class="thumbnail" />
+            {#if $thumbnails.has(file.name)}
+              <img src={$thumbnails.get(file.name)} alt="" class="thumbnail" />
             {:else}
-              {getIcon(file)}
+              <FileIcon name={file.name} isDir={file.is_dir} size={20} />
             {/if}
           </span>
           
@@ -203,7 +207,8 @@
               on:click|stopPropagation
             />
           {:else}
-            <span class="name" title={file.name}>{file.name}</span>
+            <span class="name" title={file.name}>{getDisplayName(file, showExtensions)}</span>
+          <GitDot path={file.path} name={file.name} isDir={file.is_dir} />
           {/if}
           
           <span class="size">{file.is_dir ? '' : formatSize(file.size)}</span>
@@ -232,7 +237,6 @@
   .list-toolbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     padding: 4px 8px;
     background: var(--bg-main);
     border-bottom: 1px solid var(--border);
@@ -288,6 +292,7 @@
 
   .toolbar-right {
     display: flex;
+    margin-left: auto;
     align-items: center;
     gap: 12px;
   }

@@ -1,30 +1,108 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { tick, onDestroy } from "svelte";
   import { fileTabs } from "$lib/stores/fileTabStore";
   import { fileDragDrop } from './hooks/useFileDragDrop';
+  import { isSamePath, isInsidePath } from './hooks/fileUtils';
+  import { watchFolder } from '$lib/stores/gitDecorationStore';
+  import GitDot from './GitDot.svelte';
+  import FileIcon from '../ui/FileIcon.svelte';
 
   export let name: string;
   export let path: string;
   export let isDir: boolean;
   export let depth: number = 0;
   export let isRoot: boolean = false;
+  /**
+   * The folder this tree should follow (the file manager's folder, or the terminal's).
+   * Folders on the way to it open automatically and it gets highlighted and scrolled to.
+   */
+  export let trackPath: string = '';
+  /**
+   * Also open the tracked folder itself, so its files show (the terminal's tree:
+   * cd into a folder and see what's in it without ls). The file manager leaves
+   * it closed, since its main view already shows those files.
+   */
+  export let openTracked: boolean = false;
 
   let isOpen = isRoot;
   let children: any[] = [];
   let loading = false;
   let isDragOver = false;
-  let isActive = false;
+  let rowEl: HTMLButtonElement;
+  // True when this folder was opened by tracking (not by the user clicking it),
+  // so it can be closed again when the tracked folder moves elsewhere.
+  let autoOpened = false;
 
-  $: currentPath = $fileTabs.tabs.find(t => t.id === $fileTabs.activeId)?.path || '';
-  
-  $: {
-    const normCurrent = currentPath.toLowerCase().replace(/\//g, '\\');
-    const normThis = path.toLowerCase().replace(/\//g, '\\');
-    isActive = normCurrent === normThis || (isDir && normCurrent.startsWith(normThis + '\\'));
+  // Git dots for this folder's children, only while it's open.
+  let unwatchGit: (() => void) | null = null;
+  $: if (isDir && isOpen && !unwatchGit) {
+    unwatchGit = watchFolder(path);
+  } else if (!(isDir && isOpen) && unwatchGit) {
+    unwatchGit();
+    unwatchGit = null;
+  }
+  onDestroy(() => unwatchGit?.());
+
+  $: isCurrent = isSamePath(trackPath, path);
+  $: isActive = isCurrent || (isDir && isInsidePath(trackPath, path));
+
+  // Re-run whenever the tracked folder changes.
+  $: syncWithTrackPath(trackPath);
+
+  // Bring the current folder into view once it's rendered.
+  // When the folder is opened too (terminal), put it at the top of the side bar
+  // so its files show below it; otherwise just scroll it into view.
+  $: if (isCurrent && rowEl) {
+    tick().then(() => (openTracked ? scrollToTop() : rowEl?.scrollIntoView({ block: 'nearest' })));
+  }
+
+  /** Scroll the side bar (not the whole page) so this row sits at its top. */
+  function scrollToTop() {
+    let box = rowEl?.parentElement;
+    while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) {
+      box = box.parentElement;
+    }
+    if (!box || !rowEl) return;
+    const offset = rowEl.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    box.scrollTop += offset - 4;
   }
 
   $: if (isRoot && children.length === 0 && !loading) {
     loadChildren();
+  }
+
+  async function syncWithTrackPath(target: string) {
+    if (!isDir || !target) return;
+
+    if (isInsidePath(target, path)) {
+      // The tracked folder is somewhere below this one: open it.
+      if (!isOpen) {
+        isOpen = true;
+        autoOpened = true;
+      }
+      // Load children if we haven't yet, or reload if the next folder on the way
+      // isn't in our list (e.g. it was created after we last loaded).
+      const hasNextStep = children.some(c => c.is_dir && (isSamePath(target, c.path) || isInsidePath(target, c.path)));
+      if (!loading && (children.length === 0 || !hasNextStep)) {
+        await loadChildren();
+      }
+    } else if (openTracked && isSamePath(target, path)) {
+      // This is the tracked folder: open it and show what's in it now.
+      if (!isOpen) {
+        isOpen = true;
+        autoOpened = true;
+      }
+      if (!loading) await loadChildren();
+      // Its files are in now, so there's room to bring it to the top.
+      await tick();
+      if (isSamePath(trackPath, path)) scrollToTop();
+    } else if (autoOpened && !isSamePath(target, path)) {
+      // We only opened to show the way to the tracked folder, and it's no longer
+      // below us: close again so the tree keeps mirroring where you are.
+      isOpen = false;
+      autoOpened = false;
+    }
   }
 
   async function loadChildren() {
@@ -56,6 +134,8 @@
 
     if (isDir) {
       isOpen = !isOpen;
+      // A manual toggle wins: tracking won't close this folder on its own.
+      autoOpened = false;
       if (isOpen && children.length === 0) {
         await loadChildren();
       }
@@ -112,9 +192,11 @@
 </script>
 
 <div class="file-node">
-  <button 
+  <button
+    bind:this={rowEl}
     class="node-row"
     class:active={isActive}
+    class:current={isCurrent}
     class:drag-over={isDragOver}
     style="padding-left: {depth * 12 + 8}px"
     on:click={handleClick}
@@ -125,17 +207,17 @@
     title="Ctrl+Click to open in file manager"
   >
     {#if isDir}
-      <span class="chevron" class:open={isOpen}>▶</span>
-      <span class="icon">📁</span>
+      <svg class="chevron" class:open={isOpen} viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6 4.5 9.5" /></svg>
     {:else}
       <span class="chevron-placeholder"></span>
-      <span class="icon">📄</span>
     {/if}
+    <FileIcon {name} {isDir} open={isOpen} />
     <span class="name">{name}</span>
+    <GitDot {path} {name} {isDir} />
   </button>
 
   {#if isDir && isOpen}
-    <div class="children">
+    <div class="children" style="--guide-x: {depth * 12 + 14}px">
       {#if loading}
         <div class="loading" style="padding-left: {(depth + 1) * 12 + 8}px">Loading...</div>
       {:else}
@@ -145,6 +227,8 @@
             path={child.path} 
             isDir={child.is_dir}
             depth={depth + 1}
+            {trackPath}
+            {openTracked}
           />
         {/each}
       {/if}
@@ -160,7 +244,7 @@
   .node-row {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     padding: 4px 8px;
     cursor: pointer;
     border: none;
@@ -183,16 +267,27 @@
     color: var(--text-main);
   }
 
+  /* The folder you're actually in (not just a parent on the way to it) */
+  .node-row.current {
+    box-shadow: inset 2px 0 0 var(--border-focus);
+    font-weight: 600;
+  }
+
   .node-row.drag-over {
     background-color: rgba(59, 130, 246, 0.3);
     outline: 2px dashed #3b82f6;
   }
 
   .chevron {
-    font-size: 8px;
+    flex: none;
     width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: var(--text-muted);
+    stroke-width: 1.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
     transition: transform 0.15s;
-    color: var(--text-muted);
   }
 
   .chevron.open {
@@ -200,11 +295,8 @@
   }
 
   .chevron-placeholder {
+    flex: none;
     width: 12px;
-  }
-
-  .icon {
-    font-size: 14px;
   }
 
   .name {
@@ -214,8 +306,21 @@
   }
 
   .children {
+    position: relative;
     display: flex;
     flex-direction: column;
+  }
+
+  /* The line showing what's in this folder */
+  .children::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--guide-x);
+    width: 1px;
+    background: color-mix(in srgb, var(--text-muted) 35%, transparent);
+    pointer-events: none;
   }
 
   .loading {

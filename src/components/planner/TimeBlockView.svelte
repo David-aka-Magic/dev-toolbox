@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import GanttStrip from './GanttStrip.svelte';
   import {
     tasks, timeBlocks,
     loadTimeBlocks, loadTasks,
@@ -8,6 +9,8 @@
   import type { TimeBlock, TimeBlockInput, Task } from '$lib/stores/plannerStore';
 
   let { date }: { date: Date } = $props();
+
+  const uid = $props.id();
 
   // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -511,6 +514,8 @@
   <!-- ── Time grid ── -->
   <div class="grid-area">
 
+    <GanttStrip days={[date]} />
+
     <!-- Scrollable body -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="body" bind:this={bodyEl}>
@@ -633,14 +638,15 @@
 
     <!-- ── Create popover ── -->
     {#if showCreatePop}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="pop-overlay"
+        role="presentation"
         style:left="{popoverX}px"
         style:top="{popoverY}px"
         onclick={(e) => e.stopPropagation()}
       >
         <div class="pop-time-badge">{fmtTime(pendingStart)} – {fmtTime(pendingEnd)}</div>
+        <!-- svelte-ignore a11y_autofocus -->
         <input
           class="pop-input"
           type="text"
@@ -654,7 +660,7 @@
         />
         <div class="pop-swatches">
           {#each PRESET_COLORS as c}
-            <button class="sw" class:active={newColor === c} style:background={c} onclick={() => (newColor = c)}></button>
+            <button class="sw" class:active={newColor === c} style:background={c} onclick={() => (newColor = c)} aria-label="Color {c}"></button>
           {/each}
         </div>
         <div class="pop-footer">
@@ -668,26 +674,28 @@
 
     <!-- ── Edit popover ── -->
     {#if showEditPop}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="pop-overlay"
+        role="presentation"
         style:left="{popoverX}px"
         style:top="{popoverY}px"
         onclick={(e) => e.stopPropagation()}
       >
         <div class="pop-header">
           <span>Edit Block</span>
-          <button class="pop-x" onclick={() => (showEditPop = false)}>
+          <button class="pop-x" onclick={() => (showEditPop = false)} aria-label="Close">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
           </button>
         </div>
+        <!-- svelte-ignore a11y_autofocus -->
         <input class="pop-input" type="text" bind:value={editTitle} autofocus />
         <div class="pop-times">
           <div class="pop-time-field">
-            <label>Start</label>
+            <label for="{uid}-edit-start">Start</label>
             <input
+              id="{uid}-edit-start"
               class="pop-time-in"
               type="time"
               value={fmtTimeInput(editStart)}
@@ -695,8 +703,9 @@
             />
           </div>
           <div class="pop-time-field">
-            <label>End</label>
+            <label for="{uid}-edit-end">End</label>
             <input
+              id="{uid}-edit-end"
               class="pop-time-in"
               type="time"
               value={fmtTimeInput(editEnd)}
@@ -706,7 +715,7 @@
         </div>
         <div class="pop-swatches">
           {#each PRESET_COLORS as c}
-            <button class="sw" class:active={editColor === c} style:background={c} onclick={() => (editColor = c)}></button>
+            <button class="sw" class:active={editColor === c} style:background={c} onclick={() => (editColor = c)} aria-label="Color {c}"></button>
           {/each}
         </div>
         <div class="pop-footer">
@@ -720,9 +729,9 @@
 
     <!-- ── Context menu ── -->
     {#if ctxBlockId}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="ctx-menu"
+        role="presentation"
         style:left="{ctxX}px"
         style:top="{ctxY}px"
         onclick={(e) => e.stopPropagation()}
@@ -1203,7 +1212,7 @@
   .btn-save {
     background: var(--border-focus);
     border: none;
-    color: #fff;
+    color: var(--accent-text);
     padding: 5px 12px;
     border-radius: 4px;
     font-size: 0.82rem;

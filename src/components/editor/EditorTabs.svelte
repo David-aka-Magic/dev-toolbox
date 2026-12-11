@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from '$lib/utils/confirmDialog';
   import { editorTabs, activeEditorTabId } from '$lib/stores/editorStore';
   import { tick } from 'svelte';
 
@@ -15,11 +16,11 @@
     }
   }
 
-  function close(e: Event, id: string) {
+  async function close(e: Event, id: string) {
     e.stopPropagation();
     const tab = $editorTabs.find(t => t.id === id);
     if (tab?.isDirty) {
-      if (!confirm(`Close "${tab.name}" without saving?`)) return;
+      if (!(await confirmAction(`Close "${tab.name}" without saving?`, { title: 'Unsaved changes', danger: true }))) return;
     }
     
     if ($editorTabs.length === 1) return;
@@ -102,6 +103,7 @@
             <span 
               class="close-btn" 
               on:click={(e) => close(e, tab.id)} 
+              on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); close(e, tab.id); } }}
               role="button" 
               tabindex="0"
             >×</span>

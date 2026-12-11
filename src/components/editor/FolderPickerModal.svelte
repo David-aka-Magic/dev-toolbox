@@ -25,11 +25,10 @@
     }
   }
 
-  function handleFolderClick(file: any) {
-    loadFiles(file.path);
-  }
-
-  function handleFolderDblClick(file: any) {
+  // A single click opens a folder. The list redraws right away, so the second
+  // click of a double-click lands on a different row; e.detail > 1 ignores it.
+  function handleFolderClick(file: any, e?: MouseEvent) {
+    if (e && e.detail > 1) return;
     loadFiles(file.path);
   }
 
@@ -55,8 +54,8 @@
   }
 </script>
 
-<div class="modal-backdrop" on:click={cancel}>
-  <div class="modal" on:click|stopPropagation>
+<div class="modal-backdrop" on:click={cancel} role="presentation">
+  <div class="modal" on:click|stopPropagation role="presentation">
     <div class="modal-header">
       <h3>Select Folder</h3>
       <button class="close-btn" on:click={cancel}>×</button>
@@ -77,8 +76,8 @@
         {#each files as file}
           <div 
             class="file-item"
-            on:click={() => handleFolderClick(file)}
-            on:dblclick={() => handleFolderDblClick(file)}
+            on:click={(e) => handleFolderClick(file, e)}
+            on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleFolderClick(file); } }}
             role="button"
             tabindex="0"
           >
@@ -293,7 +292,7 @@
 
   .btn-primary {
     background: var(--border-focus);
-    color: white;
+    color: var(--accent-text);
   }
 
   .btn-primary:hover {

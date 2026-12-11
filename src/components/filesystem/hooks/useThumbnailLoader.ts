@@ -31,6 +31,8 @@ function createThumbnailLoader() {
 
   let thumbnailQueue: QueueItem[] = [];
   let activeLoads = 0;
+  // Set when a video thumbnail was generated (these are written to the disk cache).
+  let wroteToDiskCache = false;
 
   function getMaxConcurrent(): number {
     const currentSettings = get(settings);
@@ -89,6 +91,7 @@ function createThumbnailLoader() {
         // Extract video thumbnail - Rust function only takes path
         base64 = await invoke<string>('extract_video_thumbnail', { path: filePath });
         mimeType = 'image/png';
+        wroteToDiskCache = true;
       } else {
         // Load image directly
         base64 = await invoke<string>('read_file_base64', { path: filePath });
@@ -130,6 +133,11 @@ function createThumbnailLoader() {
     } finally {
       activeLoads--;
       processQueue();
+      // Once a batch is done, trim the disk cache back under the size limit.
+      if (wroteToDiskCache && activeLoads === 0 && thumbnailQueue.length === 0) {
+        wroteToDiskCache = false;
+        enforceThumbnailCacheLimit();
+      }
     }
   }
 
@@ -184,6 +192,28 @@ function createThumbnailLoader() {
     }
   };
 }
+
+/**
+ * Delete the oldest cached video thumbnails/previews until the disk cache is
+ * under the "Cache Size Limit" setting.
+ */
+export function enforceThumbnailCacheLimit() {
+  const maxSizeMb = get(settings).fileThumbnailCacheSize;
+  if (!maxSizeMb) return;
+  invoke('enforce_cache_limit', { maxSizeMb }).catch(err =>
+    console.error('Failed to enforce thumbnail cache limit:', err)
+  );
+}
+
+// Also enforce on startup and whenever the limit is changed (after the slider settles).
+let lastCacheLimit: number | undefined;
+let cacheLimitTimer: ReturnType<typeof setTimeout> | undefined;
+settings.subscribe(s => {
+  if (s.fileThumbnailCacheSize === lastCacheLimit) return;
+  lastCacheLimit = s.fileThumbnailCacheSize;
+  clearTimeout(cacheLimitTimer);
+  cacheLimitTimer = setTimeout(enforceThumbnailCacheLimit, 1000);
+});
 
 export const thumbnailLoader = createThumbnailLoader();
 

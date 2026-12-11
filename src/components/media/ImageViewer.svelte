@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { zoomedPoint } from '$lib/utils/zoom';
   
   // Props
   export let src: string = '';
   export let filename: string = 'image.png';
-  export let meta = { width: 0, height: 0, size: '0 MB', type: 'PNG' };
+  export let meta = { width: 0, height: 0, size: '', type: 'PNG' };
+  /** Off for pictures from websites, whose pixels can't be read. */
+  export let readPixels = true;
 
   // --- STATE ---
   let container: HTMLDivElement;
@@ -12,7 +15,13 @@
   let canvas: HTMLCanvasElement; // Hidden canvas for reading pixels
   let freezeCanvas: HTMLCanvasElement; // Visible canvas for "Pausing" GIFs
 
+  /** Hidden until it's loaded, as it can't be sized and centered before that. */
+  let loaded = false;
+  let failed = false;
+
   let scale = 1;
+  /** The scale that shows the whole picture. */
+  let fitScale = 1;
   let panning = false;
   let pointX = 0;
   let pointY = 0;
@@ -71,7 +80,7 @@
   }
 
   function drawToHiddenCanvas() {
-    if (!imgElement || !canvas) return;
+    if (!readPixels || !imgElement || !canvas) return;
     // Set canvas to match natural image size
     canvas.width = imgElement.naturalWidth;
     canvas.height = imgElement.naturalHeight;
@@ -129,26 +138,36 @@
   // --- LOGIC: ZOOMING ---
   function onWheel(e: WheelEvent) {
     e.preventDefault();
+    if (!e.deltaY) return;
     const rect = container.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
+    zoomTo(scale * (e.deltaY < 0 ? 1.1 : 0.9), e.clientX - rect.left, e.clientY - rect.top);
+  }
 
-    const xs = (mouseX - pointX) / scale;
-    const ys = (mouseY - pointY) / scale;
-    
-    const delta = -e.deltaY;
-    const factor = delta > 0 ? 1.1 : 0.9;
-    
-    let newScale = scale * factor;
-    if (newScale < 0.1) newScale = 0.1;
-    if (newScale > 100) newScale = 100;
-
-    pointX = mouseX - xs * newScale;
-    pointY = mouseY - ys * newScale;
+  /** Zooms in on the point at x, y in the viewer, or out to the middle. */
+  function zoomTo(newScale: number, x: number, y: number) {
+    newScale = Math.min(100, Math.max(0.1, newScale));
+    pointX = zoomedPoint(pointX, container.clientWidth, imgElement.naturalWidth, x, scale, newScale, fitScale);
+    pointY = zoomedPoint(pointY, container.clientHeight, imgElement.naturalHeight, y, scale, newScale, fitScale);
     scale = newScale;
   }
 
-  function reset() {
+  /** Zooms around the middle of the viewer. */
+  export function zoomBy(factor: number) {
+    zoomTo(scale * factor, container.clientWidth / 2, container.clientHeight / 2);
+  }
+
+  /** Double-click zooms in on that spot, and again goes back to the whole picture. */
+  function onDoubleClick(e: MouseEvent) {
+    if (showInspector || (e.target as HTMLElement).closest('.hud-overlay')) return;
+    if (scale > fitScale * 1.01) {
+      reset();
+      return;
+    }
+    const rect = container.getBoundingClientRect();
+    zoomTo(Math.max(1, fitScale * 2), e.clientX - rect.left, e.clientY - rect.top);
+  }
+
+  export function reset() {
     if (container && imgElement) {
       const containerRect = container.getBoundingClientRect();
       const imgWidth = imgElement.naturalWidth;
@@ -156,6 +175,7 @@
       const scaleX = containerRect.width / imgWidth;
       const scaleY = containerRect.height / imgHeight;
       scale = Math.min(scaleX, scaleY, 1) * 0.9;
+      fitScale = scale;
       
       const scaledWidth = imgWidth * scale;
       const scaledHeight = imgHeight * scale;
@@ -172,10 +192,12 @@
       drawToHiddenCanvas();
     }
     reset();
+    loaded = true;
+    failed = false;
   }
   
   onMount(() => {
-    if (imgElement && imgElement.complete) handleImageLoad();
+    if (imgElement?.complete && imgElement.naturalWidth) handleImageLoad();
   });
 </script>
 
@@ -184,13 +206,16 @@
 <div 
   class="viewer-container" 
   bind:this={container}
+  role="presentation"
   on:wheel|nonpassive={onWheel}
   on:mousedown={onMouseDown}
+  on:dblclick={onDoubleClick}
 >
   <canvas bind:this={canvas} style="display: none;"></canvas>
 
   <div 
     class="canvas-layer"
+    style:visibility={loaded ? 'visible' : 'hidden'}
     style:transform="translate3d({pointX}px, {pointY}px, 0) scale({scale})"
   >
     <img 
@@ -200,9 +225,10 @@
       class="media-content" 
       class:pixelated={scale > 4}
       draggable="false"
-      crossorigin="anonymous"
+      crossorigin={readPixels ? 'anonymous' : undefined}
       style:display={!isPlaying && meta.type === 'GIF' ? 'none' : 'block'}
       on:load={handleImageLoad}
+      on:error={() => { failed = true; loaded = false; }}
     />
 
     <canvas 
@@ -235,6 +261,10 @@
     {/if}
   </div>
 
+  {#if failed}
+    <p class="failed" role="alert">This picture couldn't be opened. It may be damaged, or have been moved or deleted.</p>
+  {/if}
+
   {#if showInspector}
     <div class="inspector-hud" style="border-color: {hoveredPixel.hex}">
       <div class="color-preview" style="background: {hoveredPixel.hex}"></div>
@@ -252,8 +282,8 @@
     <div class="meta-tag filename">{filename}</div>
     <div class="meta-group">
       <span class="meta-tag">{meta.width}x{meta.height}</span>
-      <span class="meta-tag">{meta.size}</span>
-      <span class="meta-tag badge">{meta.type}</span>
+      {#if meta.size}<span class="meta-tag">{meta.size}</span>{/if}
+      {#if meta.type}<span class="meta-tag badge">{meta.type}</span>{/if}
     </div>
   </div>
 
@@ -275,8 +305,9 @@
     <div class="controls-row">
       <div class="zoom-readout">{(scale * 100).toFixed(0)}%</div>
       
-      <button 
-        class="control-btn" 
+      {#if readPixels}
+      <button
+        class="control-btn"
         class:active={showInspector}
         on:click={toggleInspector} 
         title="Inspect Pixels (I)"
@@ -285,16 +316,17 @@
       </button>
 
       <div class="separator"></div>
+      {/if}
 
       <button class="control-btn" on:click={reset} title="Reset">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
       </button>
 
-      <button class="control-btn" on:click={() => scale = scale * 1.5} title="Zoom In">
+      <button class="control-btn" on:click={() => zoomBy(1.5)} title="Zoom In">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
       </button>
 
-      <button class="control-btn" on:click={() => scale = scale * 0.75} title="Zoom Out">
+      <button class="control-btn" on:click={() => zoomBy(1 / 1.5)} title="Zoom Out">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
       </button>
     </div>
@@ -329,6 +361,7 @@
     image-rendering: pixelated; 
     image-rendering: crisp-edges;
   }
+  .failed { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; padding: 0 80px; color: #bbb; font-size: 14px; text-align: center; }
   .pixel-grid {
     position: absolute; top: 0; left: 0; pointer-events: none;
     background-image: 

@@ -1,0 +1,84 @@
+/*
+ * The paper of a sticky note, shared by notes and the New Note preview. Anything
+ * here that takes up room decides how much text a note holds, so both must use it.
+ */
+.note-paper {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 8px;
+  color: #2b2418;
+  box-shadow:
+    0 1px 1px rgba(0, 0, 0, 0.25),
+    2px 6px 10px rgba(0, 0, 0, 0.3);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0) 30%, rgba(0, 0, 0, 0.05));
+}
+
+.note-paper-tools {
+  flex: 0 0 auto;
+  height: 18px;
+}
+
+.note-paper-text {
+  flex: 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  margin-top: 2px;
+  padding: 2px;
+  overflow: hidden;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  /* Both set from Settings by src/routes/+layout.svelte. */
+  font-family: var(--note-font);
+  font-size: var(--note-font-size);
+  line-height: 1.35;
+  resize: none;
+}
+
+/* Shown for a moment when typing is cut off because the note has no more room. */
+.note-paper-full {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  box-sizing: border-box;
+  padding: 2px 3px 2px 7px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-family: var(--font-global);
+  font-size: 11px;
+  pointer-events: none;
+  animation: note-paper-full-in 0.12s ease-out;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.note-paper-full button {
+  pointer-events: auto;
+  padding: 1px 6px;
+  border: none;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.22);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.note-paper-full button:hover {
+  background: rgba(255, 255, 255, 0.36);
+}
+
+@keyframes note-paper-full-in {
+  from { opacity: 0; transform: translateY(3px); }
+}
+
+.note-paper-text::placeholder {
+  color: rgba(43, 36, 24, 0.45);
+}
