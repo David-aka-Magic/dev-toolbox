@@ -1,4 +1,5 @@
 mod terminal;
+mod ffmpeg;
 mod files;
 mod file_settings;
 mod fonts;
@@ -12,11 +13,18 @@ mod sql_client;
 mod vault;
 mod backup;
 mod git;
+mod git_history;
 mod sysmon;
+mod ports;
 mod storage;
+mod projects;
 mod search;
 mod eyedropper;
 mod screenshot;
+mod open_with;
+mod recycle_bin;
+mod api_request;
+mod docker;
 
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -203,19 +211,45 @@ pub fn run() {
             git::git_diff,
             git::git_decorations,
             git::git_mark_seen,
+            git_history::git_history,
+            git_history::git_commit_details,
+            git_history::git_commit_diff,
+            git_history::git_branches,
+            git_history::git_switch,
+            git_history::git_bring_back,
 
             sysmon::sysmon_subscribe,
             sysmon::sysmon_unsubscribe,
             sysmon::sysmon_kill,
+            ports::ports_list,
+            ports::ports_kill,
             storage::storage_scan,
             storage::storage_cancel,
             search::rank_file_names,
+            projects::find_projects,
+            projects::project_files,
             search::file_search_start,
             search::file_search_cancel,
             eyedropper::eyedropper_pick,
 
+            api_request::send_api_request,
+            docker::docker_overview,
+            docker::docker_kept_data,
+            docker::docker_free_port,
+            docker::docker_start_desktop,
+            docker::docker_stop_desktop,
+            docker::docker_container,
+            docker::docker_delete,
+            docker::docker_logs,
+            docker::docker_create_database,
+            docker::docker_cancel_create,
             files::read_directory,
             files::open_with_default_app,
+            open_with::find_editor_apps,
+            open_with::open_with_app,
+            open_with::app_icon,
+            open_with::find_file_apps,
+            open_with::open_with_file_app,
             files::delete_item,
             files::rename_item,
             files::create_directory,
@@ -231,10 +265,19 @@ pub fn run() {
             files::get_directory_size,
             files::get_directory_sizes,
             files::get_available_drives,
+            files::get_places,
             files::save_screenshot,
             files::get_playable_video,
             files::convert_audio,
             files::get_file_info,
+
+            recycle_bin::recycle_bin_list,
+            recycle_bin::recycle_bin_restore,
+            recycle_bin::recycle_bin_delete,
+
+            ffmpeg::ffmpeg_status,
+            ffmpeg::ffmpeg_install,
+            ffmpeg::ffmpeg_cancel_install,
 
             file_settings::get_thumbnail_cache_size,
             file_settings::clear_thumbnail_cache,

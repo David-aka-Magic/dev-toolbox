@@ -3,8 +3,10 @@ import { invoke } from '@tauri-apps/api/core';
 import { settings } from '$lib/stores/settingsStore';
 import { currentPath } from '$lib/stores/path';
 import { pinName } from '$lib/stores/pinnedStore';
+import type { SavedCommand } from '$lib/stores/savedCommandStore';
 import { currentView } from '$lib/stores/viewStore';
 import { addBeside, paneAt, paneBeside, placePanes, removePane, setShare, type PaneLayout, type PaneSide, type SplitDirection } from '$lib/utils/paneLayout';
+import { isSamePath } from '../../components/filesystem/hooks/fileUtils';
 import { commandInput, isScriptLanguage, languageShell, shellKind, type ShellKind } from '$lib/utils/terminalInput';
 
 /** A terminal in a tab. A tab has one, or several when it's split. */
@@ -77,6 +79,9 @@ export const paneFolders = writable<Record<string, string>>({});
 function folderOf(pane: TerminalPane | undefined): string | undefined {
   return pane && (get(paneFolders)[pane.id] ?? pane.folder);
 }
+
+/** The folder of the terminal in use, if it's known. */
+export const folderInUse = derived([activePane, paneFolders], ([$pane, $folders]) => $pane && ($folders[$pane.id] ?? $pane.folder));
 
 // The folder tree beside the terminals follows the one in use.
 activePane.subscribe((pane) => {
@@ -244,6 +249,7 @@ export function resizeSplit(tabId: string, splitId: string, share: number) {
 
 function endShell(id: string) {
   waitingInput.delete(id);
+  takesInput.delete(id);
   invoke('close_terminal', { id });
   paneFolders.update(({ [id]: _, ...others }) => others);
 }
@@ -280,6 +286,8 @@ export function closeTerminal(id: string) {
 // announces its prompt by turning on bracketed paste, so it's given until then, or
 // until the limit if it has that turned off.
 const waitingInput = new Map<string, string>();
+/** The terminals that can be written to. */
+const takesInput = new Set<string>();
 const BASH_PROMPT_UP = '\x1b[?2004h';
 const BASH_START_LIMIT_MS = 5000;
 
@@ -292,6 +300,7 @@ function shellOf(profile: string) {
 }
 
 function writeWaitingInput(id: string) {
+  takesInput.add(id);
   const waiting = waitingInput.get(id);
   if (waiting) {
     waitingInput.delete(id);
@@ -300,7 +309,12 @@ function writeWaitingInput(id: string) {
 }
 
 export function markTerminalReady(id: string) {
-  if (isBash(id)) setTimeout(() => writeWaitingInput(id), BASH_START_LIMIT_MS);
+  if (isBash(id)) {
+    setTimeout(() => {
+      // Unless it was closed in the meantime.
+      if (tabOfPane(id)) writeWaitingInput(id);
+    }, BASH_START_LIMIT_MS);
+  }
   else writeWaitingInput(id);
 }
 
@@ -323,6 +337,39 @@ export function sendCommandToTerminal(command: string, pressEnter: boolean, lang
   const data = commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : '');
 
   waitingInput.set(id, data);
+}
+
+/** Goes to the end of what a terminal shows, and types there. Each one adds its own. */
+export const terminalFocus = new Map<string, () => void>();
+
+/** Type a command into the terminal in use, or into a new one if there's none. */
+export function sendToTerminalInUse(command: string, pressEnter: boolean) {
+  const pane = get(activePane);
+  if (!pane) {
+    sendCommandToTerminal(command, pressEnter);
+    return;
+  }
+  const { id, profile } = pane;
+  const data = commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : '');
+  if (takesInput.has(id)) invoke('write_to_terminal', { id, data });
+  else waitingInput.set(id, (waitingInput.get(id) ?? '') + data);
+  terminalFocus.get(id)?.();
+}
+
+/** Type a command into a new tab, with the same shell as the terminal in use, and the same folder unless another is asked for. */
+export function sendToNewTerminal(command: string, pressEnter: boolean, folder = get(folderInUse)) {
+  const profile = profileInUse();
+  const id = createTerminal(profile, folder);
+  waitingInput.set(id, commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : ''));
+}
+
+/** What a saved command is called: without a name, its first line. */
+export const savedCommandName = ({ name, command }: SavedCommand) => name || command.replace(/\s*\n[^]*/, ' …');
+
+/** Runs or types a saved command. One for another folder gets a new tab there, as it wouldn't work in this one. */
+export function runSavedCommand({ command, run, folder }: SavedCommand) {
+  if (folder && !isSamePath(folder, get(folderInUse) ?? '')) sendToNewTerminal(command, run, folder);
+  else sendToTerminalInUse(command, run);
 }
 
 /**

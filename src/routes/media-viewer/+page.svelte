@@ -3,14 +3,17 @@
   import { page } from '$app/stores';
   import { invoke, convertFileSrc } from "@tauri-apps/api/core";
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+  import { needsFfmpeg, whenFfmpegArrives } from '$lib/stores/ffmpegStore';
+  import { settings } from '$lib/stores/settingsStore';
   import { pinName } from '$lib/stores/pinnedStore';
   import type { MediaType } from '$lib/utils/openMediaWindow';
   import { keyIsTaken } from '$lib/utils/viewerKeys';
   import { sortFiles, type SortConfig } from '$lib/stores/viewModeStore';
-  import { formatFileSize, isAudioFile, isImageFile, isPdfFile, isSamePath, isVideoFile, parentPath } from '../../components/filesystem/hooks/fileUtils';
+  import { formatFileSize, isAudioFile, isImageFile, isPdfFile, isSamePath, isShown, isVideoFile, parentPath } from '../../components/filesystem/hooks/fileUtils';
   import ImageViewer from '../../components/media/ImageViewer.svelte';
   import AudioView from '../../components/media/AudioView.svelte';
   import VideoPlayer from '../../components/media/VideoPlayer.svelte';
+  import FfmpegSetup from '../../components/layout/FfmpegSetup.svelte';
   import WindowTitleBar from '../../components/layout/WindowTitleBar.svelte';
 
   let filePath = '';
@@ -39,7 +42,13 @@
     const type = (params.get('type') as MediaType) || 'image';
     show(params.get('filePath') || '', params.get('fileName') || '', type);
     wake();
-    return () => clearTimeout(idleTimer);
+    const stopWaiting = whenFfmpegArrives(() => {
+      if (needsFfmpeg(transcodeError)) show(filePath, fileName, fileType);
+    });
+    return () => {
+      clearTimeout(idleTimer);
+      stopWaiting();
+    };
   });
 
   /** Read again whenever the window is gone back to, as files may have come or gone. */
@@ -59,9 +68,9 @@
     const belongs =
       fileType === 'audio' ? isAudioFile : fileType === 'pdf' ? isPdfFile : (name: string) => isImageFile(name) || isVideoFile(name);
     try {
-      const all = await invoke<{ path: string; name: string; is_dir: boolean }[]>('read_directory', { path: from });
+      const all = await invoke<{ path: string; name: string; is_dir: boolean; hidden: boolean }[]>('read_directory', { path: from });
       if (from !== folder) return;
-      const found = sortFiles(all.filter((file) => !file.is_dir && belongs(file.name)), sort);
+      const found = sortFiles(all.filter((file) => !file.is_dir && belongs(file.name) && (isShown(file, $settings.fileShowHidden) || isSamePath(file.path, filePath))), sort);
       // If the file being shown is gone, the old list still knows what was next to it.
       if (!files.length || found.some((file) => isSamePath(file.path, filePath))) files = found;
     } catch (e) {
@@ -198,6 +207,11 @@
         <p>Preparing video...</p>
         <p class="hint">Transcoding to web-compatible format</p>
       </div>
+    {:else if needsFfmpeg(transcodeError)}
+      <div class="error-container">
+        <p class="needs-title">This kind of video needs FFmpeg to play</p>
+        <div class="needs-setup"><FfmpegSetup /></div>
+      </div>
     {:else if transcodeError}
       <div class="error-container">
         <p class="error-title">Failed to load video</p>
@@ -317,6 +331,9 @@
     color: #ef4444;
     margin: 0;
   }
+
+  .needs-title { margin: 0; font-size: 18px; font-weight: 600; }
+  .needs-setup { width: min(480px, 100%); }
 
   .error-message {
     font-size: 14px;

@@ -52,7 +52,7 @@
   }
 
   async function remove(t: CustomTheme) {
-    if (!(await confirmAction(`Delete the theme “${t.name}”?\n\nThis can't be undone.`, { title: 'Delete theme', danger: true }))) return;
+    if (!(await confirmAction(`Delete the theme “${t.name}”?\n\nThis can't be undone.`, { title: 'Delete theme', confirm: 'Delete', danger: true }))) return;
     if (editingId === t.id) editingId = null;
     deleteTheme(t.id);
   }

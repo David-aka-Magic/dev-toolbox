@@ -6,6 +6,7 @@
   import FileGridItem from './FileGridItem.svelte';
   import FileCreationDialog from './FileCreationDialog.svelte';
   import HistoryButtons from './HistoryButtons.svelte';
+  import { topBar } from './hooks/topBar';
 
   export let files: any[] = [];
   export let isLoading: boolean = false;
@@ -219,7 +220,7 @@
 </script>
 
 <div class="grid-wrapper">
-  <div class="grid-toolbar">
+  <div class="grid-toolbar" use:topBar>
     <HistoryButtons />
     <div class="sort-buttons">
       {#each sortOptions as option}
@@ -319,6 +320,7 @@
   }
 
   .grid-toolbar {
+    container-type: inline-size;
     display: flex;
     align-items: center;
     padding: 4px 8px;
@@ -382,6 +384,7 @@
   }
 
   .file-count {
+    white-space: nowrap;
     font-size: 11px;
     color: var(--text-muted);
     opacity: 0.8;
@@ -398,6 +401,15 @@
 
   .zoom-hint:hover {
     opacity: 0.8;
+  }
+
+  /* With both side bars open in a small window. */
+  @container (max-width: 460px) {
+    .sort-icon { display: none; }
+    .sort-btn { padding: 4px 8px; }
+  }
+  @container (max-width: 340px) {
+    .toolbar-right { display: none; }
   }
 
   .grid-container {

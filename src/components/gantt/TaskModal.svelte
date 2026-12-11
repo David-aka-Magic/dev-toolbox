@@ -143,7 +143,7 @@
 
   async function remove() {
     if (!task) return;
-    if (!(await confirmAction(`Delete "${task.title}"?`, { title: 'Delete', danger: true }))) return;
+    if (!(await confirmAction(`Delete "${task.title}"?`, { title: 'Delete', confirm: 'Delete', danger: true }))) return;
     saving = true;
     try {
       await deleteTask(task.id);

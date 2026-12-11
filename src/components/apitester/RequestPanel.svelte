@@ -1,15 +1,38 @@
 <script lang="ts">
+  import { invoke } from '@tauri-apps/api/core';
   import { apiStore } from '$lib/stores/apiStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
+  import { activeEnvironment, variableValues } from '$lib/stores/environmentStore';
   import { settings } from '$lib/stores/settingsStore';
+  import { fillInUrl, hasVariables, prepareRequest } from '$lib/utils/apiVariables';
   import KeyValueEditor from './KeyValueEditor.svelte';
   import BodyEditor from './BodyEditor.svelte';
 
+  let { onenvironments }: { onenvironments: () => void } = $props();
+
+  /** Matches ApiResponse in src-tauri/src/api_request.rs */
+  type ApiAnswer = { status: number; statusText: string; headers: [string, string][]; body: string; time: number; size: number };
+
+  const CONTENT_TYPES: Record<string, string> = { json: 'application/json', form: 'application/x-www-form-urlencoded' };
   const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
   let activeTab: 'params' | 'headers' | 'body' | 'auth' = $state('params');
   let isLoading = $state(false);
 
   let activeRequest = $derived($apiStore.activeRequest);
+
+  /** Where the request goes, for an address with variables in it. */
+  const preview = $derived.by(() => {
+    const url = activeRequest?.url ?? '';
+    if (!hasVariables(url)) return null;
+    const missing = new Set<string>();
+    return { url: fillInUrl(url, $variableValues, missing), missing: [...missing] };
+  });
+
+  function missingText(names: string[]): string {
+    const list = names.map((name) => `{{${name}}}`).join(', ');
+    return `${list} ${names.length === 1 ? 'has' : 'have'} no value in ${$activeEnvironment.name || 'this environment'}.`;
+  }
 
   function updateMethod(e: Event) {
     const method = (e.target as HTMLSelectElement).value;
@@ -22,95 +45,63 @@
   }
 
   async function sendRequest() {
-    if (!activeRequest?.url) return;
-    
+    if (!activeRequest?.url || isLoading) return;
+
+    const { url, headers, body: requestBody, missing } = prepareRequest(activeRequest, $variableValues);
+    if (missing.length) {
+      apiStore.setResponse({
+        status: 0,
+        statusText: 'Not sent',
+        headers: {},
+        body: `${missingText(missing)}\nGive it one under Environments, or pick another environment.`,
+        time: 0,
+        size: 0,
+        error: true,
+      }, false);
+      return;
+    }
+
+    if (requestBody && !headers.some(([name]) => name.toLowerCase() === 'content-type')) {
+      headers.push(['Content-Type', CONTENT_TYPES[activeRequest.bodyType] ?? 'text/plain']);
+    }
+
     isLoading = true;
-    
+
     try {
-      const startTime = performance.now();
-      
-      const headers: Record<string, string> = {};
-      activeRequest.headers
-        .filter(h => h.enabled && h.key)
-        .forEach(h => { headers[h.key] = h.value; });
-
-      const params = activeRequest.params
-        .filter(p => p.enabled && p.key)
-        .map(p => `${encodeURIComponent(p.key)}=${encodeURIComponent(p.value)}`)
-        .join('&');
-
-      let url = activeRequest.url;
-      if (params) {
-        url += (url.includes('?') ? '&' : '?') + params;
-      }
-
-      const fetchOptions: RequestInit = {
-        method: activeRequest.method,
-        headers,
-        redirect: $settings.apiFollowRedirects ? 'follow' : 'manual',
-      };
-
-      if (['POST', 'PUT', 'PATCH'].includes(activeRequest.method) && activeRequest.body) {
-        fetchOptions.body = activeRequest.body;
-        if (!headers['Content-Type']) {
-          headers['Content-Type'] = activeRequest.bodyType === 'json' 
-            ? 'application/json' 
-            : activeRequest.bodyType === 'form'
-            ? 'application/x-www-form-urlencoded'
-            : 'text/plain';
-        }
-      }
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), $settings.apiDefaultTimeout);
-      fetchOptions.signal = controller.signal;
-
-      const response = await fetch(url, fetchOptions);
-      clearTimeout(timeoutId);
-      
-      const endTime = performance.now();
-      
-      const responseHeaders: Record<string, string> = {};
-      response.headers.forEach((value, key) => {
-        responseHeaders[key] = value;
+      const answer = await invoke<ApiAnswer>('send_api_request', {
+        request: {
+          method: activeRequest.method,
+          url,
+          headers,
+          body: requestBody,
+          followRedirects: $settings.apiFollowRedirects,
+          timeoutMs: $settings.apiDefaultTimeout || 30000,
+        },
       });
 
-      const contentType = response.headers.get('content-type') || '';
-      let body: string;
-      
-      if (contentType.includes('application/json')) {
-        const json = await response.json();
-        body = $settings.apiAutoFormatJson 
-          ? JSON.stringify(json, null, 2)
-          : JSON.stringify(json);
-      } else {
-        body = await response.text();
+      const responseHeaders: Record<string, string> = {};
+      for (const [name, value] of answer.headers) {
+        // Cookies have commas in them, so each gets its own line.
+        const before = responseHeaders[name];
+        responseHeaders[name] = before === undefined ? value : before + (name === 'set-cookie' ? '\n' : ', ') + value;
       }
 
-      apiStore.setResponse({
-        status: response.status,
-        statusText: response.statusText,
-        headers: responseHeaders,
-        body,
-        time: Math.round(endTime - startTime),
-        size: new Blob([body]).size,
-      }, $settings.apiSaveToHistory);
-
-    } catch (err) {
-      let errorMessage = 'Request failed';
-      if (err instanceof Error) {
-        if (err.name === 'AbortError') {
-          errorMessage = `Request timed out after ${$settings.apiDefaultTimeout}ms`;
-        } else {
-          errorMessage = err.message;
+      let body = answer.body;
+      if ($settings.apiAutoFormatJson && /[/+]json/i.test(responseHeaders['content-type'] ?? '')) {
+        try {
+          body = JSON.stringify(JSON.parse(body), null, 2);
+        } catch {
+          // It's empty, or not JSON after all.
         }
       }
-      
+
+      apiStore.setResponse({ ...answer, headers: responseHeaders, body }, $settings.apiSaveToHistory);
+    } catch (err) {
       apiStore.setResponse({
         status: 0,
         statusText: 'Error',
         headers: {},
-        body: errorMessage,
+        body: String(err),
         time: 0,
         size: 0,
         error: true,
@@ -119,6 +110,12 @@
       isLoading = false;
     }
   }
+
+  $effect(() =>
+    registerToolCommands('api', [
+      { id: 'api:send', title: 'Send the request', group: 'API Tester', keywords: 'run go', run: sendRequest },
+    ]),
+  );
 
   function getMethodColor(method: string): string {
     const colors: Record<string, string> = {
@@ -180,6 +177,17 @@
       {/if}
     </button>
   </div>
+
+  {#if preview}
+    <div class="preview" class:missing={preview.missing.length > 0}>
+      {#if preview.missing.length}
+        <span>{missingText(preview.missing)}</span>
+        <button onclick={onenvironments}>Set it</button>
+      {:else}
+        <span title={preview.url}>→ {preview.url}</span>
+      {/if}
+    </div>
+  {/if}
 
   <div class="tabs">
     <button 
@@ -334,6 +342,42 @@
 
   @keyframes spin {
     to { transform: rotate(360deg); }
+  }
+
+  .preview {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px 8px 120px;
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 12px;
+  }
+
+  .preview span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .preview.missing {
+    color: #eab308;
+  }
+
+  .preview button {
+    flex: none;
+    padding: 2px 8px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-main);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .preview button:hover {
+    background: var(--hover-bg);
   }
 
   .tabs {

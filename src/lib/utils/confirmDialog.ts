@@ -1,22 +1,48 @@
-import { ask } from '@tauri-apps/plugin-dialog';
+import { writable } from 'svelte/store';
+
+/** A question or message for ConfirmDialog, which every window has one of. */
+export type DialogRequest = {
+  message: string;
+  title?: string;
+  /** The button that says yes. */
+  confirm: string;
+  /** The button that says no. A message has none: there is only OK. */
+  cancel?: string;
+  danger: boolean;
+  answer: (yes: boolean) => void;
+};
+
+/** What's waiting to be shown, one at a time, first come first served. */
+export const dialogRequests = writable<DialogRequest[]>([]);
+
+function ask(request: Omit<DialogRequest, 'answer'>): Promise<boolean> {
+  return new Promise((resolve) => {
+    const entry: DialogRequest = {
+      ...request,
+      answer: (yes) => {
+        dialogRequests.update((all) => all.filter((r) => r !== entry));
+        resolve(yes);
+      },
+    };
+    dialogRequests.update((all) => [...all, entry]);
+  });
+}
 
 /**
- * Show a native Yes/No confirmation and wait for the answer.
+ * Ask before doing something, in the app's own style, and wait for the answer. Closing
+ * it any other way than with the button that says yes means no.
  *
- * Use this instead of window.confirm(): the Tauri dialog plugin replaces
- * window.confirm with an async version that returns a Promise, so
- * `if (!confirm(...)) return;` never stops anything (a Promise is always truthy).
- *
- * Fails safe: if the dialog can't be shown, the answer is "no".
+ * Use this instead of window.confirm(), which shows a Windows dialog and, in Tauri,
+ * returns a Promise, so `if (!confirm(...)) return;` never stops anything.
  */
-export async function confirmAction(
+export function confirmAction(
   message: string,
-  { title = 'Confirm', danger = false }: { title?: string; danger?: boolean } = {}
+  { title, confirm = 'Yes', danger = false }: { title?: string; confirm?: string; danger?: boolean } = {}
 ): Promise<boolean> {
-  try {
-    return await ask(message, { title, kind: danger ? 'warning' : 'info' });
-  } catch (err) {
-    console.error('Confirmation dialog failed:', err);
-    return false;
-  }
+  return ask({ message, title, confirm, cancel: 'Cancel', danger });
+}
+
+/** Tell the user something. This is also what alert() does in the app. */
+export async function showMessage(message: string, { title }: { title?: string } = {}): Promise<void> {
+  await ask({ message, title, confirm: 'OK', danger: false });
 }

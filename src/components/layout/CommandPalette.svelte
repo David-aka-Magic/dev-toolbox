@@ -1,168 +1,191 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { get } from 'svelte/store';
+  import { get, readable } from 'svelte/store';
+  import { baseCommands, searchedCommands } from '$lib/commands/baseCommands';
+  import { goTo } from '$lib/commands/goTo';
+  import { pathCommands } from '$lib/commands/projects';
   import {
+    EVERYWHERE,
     paletteOpen,
     recentCommands,
     rememberCommand,
     searchCommands,
     toolCommands,
     type Command,
+    type Step,
   } from '$lib/stores/commandStore';
-  import { DEV_UTILITIES } from '$lib/devutils/tools';
-  import { isSettingsOpen, settings, settingsSection } from '$lib/stores/settingsStore';
-  import { createTerminal, splitTerminal } from '$lib/stores/terminalStore';
-  import { theme, themeOptions } from '$lib/stores/theme';
-  import { openNote, vaultNotes } from '$lib/stores/vaultStore';
-  import { currentView, devUtilsTool } from '$lib/stores/viewStore';
-  import { noteName } from '$lib/utils/vaultLinks';
-  import { SETTINGS_SECTIONS } from './SettingsSidebar.svelte';
+  import { refreshDocker } from '$lib/stores/dockerStore';
+  import { hideNotice, notice, type Notice } from '$lib/stores/noticeStore';
+  import { currentView } from '$lib/stores/viewStore';
+  import { showMessage } from '$lib/utils/confirmDialog';
 
   const MAX_RESULTS = 50;
+  const PAGE = 8;
+  /** Where typing goes in a tool that's gone to from here. */
+  const TYPING_PLACES: Record<string, string> = {
+    editor: '.ProseMirror',
+    vault: '.pane.focused .cm-content',
+    sql: 'textarea',
+    api: 'input[type="text"]',
+  };
 
   let query = $state('');
-  let selected = $state(0);
+  /** The one picked with the arrows or mouse. Until then it's the first. */
+  let pickedId = $state('');
   let usingKeyboard = true;
   /** Where the cursor was, to put it back on the way out. */
   let returnFocus: HTMLElement | null = null;
+  /** The commands that led to what's being asked now, with what was typed to find them. */
+  let path = $state.raw<{ command: Command; step: Step; query: string; pickedId: string }[]>([]);
 
-  function goTo(view: string) {
-    $isSettingsOpen = false;
-    $currentView = view;
+  const step = $derived(path.at(-1)?.step);
+  const stepTitle = $derived(typeof step?.title === 'object' ? step.title : readable(step?.title ?? ''));
+  const stepList = $derived(step?.list ?? readable<Command[]>([]));
+
+  /** A tool's command needs the tool to be on screen, which it may not be yet. */
+  function inTool(view: string, command: Command): Command {
+    if (command.next) return command;
+    return {
+      ...command,
+      run: async () => {
+        goTo(view);
+        await tick();
+        // Some tools have other commands by now, for what they show when they're opened.
+        const current = get(toolCommands)[view]?.find((other) => other.id === command.id) ?? command;
+        return current.run?.();
+      },
+    };
   }
 
-  const baseCommands = $derived<Command[]>([
-    ...$settings.navItems.map((item) => ({
-      id: `tool:${item.id}`,
-      title: item.label,
-      group: 'Go to',
-      keywords: 'tool open',
-      run: () => goTo(item.id),
-    })),
-    {
-      id: 'terminal:new',
-      title: 'New terminal tab',
-      group: 'Terminal',
-      keywords: 'shell console',
-      run: () => {
-        goTo('terminal');
-        createTerminal();
-      },
-    },
-    {
-      id: 'terminal:split-right',
-      title: 'Split terminal to the right',
-      group: 'Terminal',
-      keywords: 'shell console pane side by side screen',
-      run: () => {
-        goTo('terminal');
-        splitTerminal('row');
-      },
-    },
-    {
-      id: 'terminal:split-below',
-      title: 'Split terminal below',
-      group: 'Terminal',
-      keywords: 'shell console pane down screen',
-      run: () => {
-        goTo('terminal');
-        splitTerminal('column');
-      },
-    },
-    ...DEV_UTILITIES.map((tool) => ({
-      id: `utility:${tool.id}`,
-      title: tool.name,
-      group: 'Dev Utilities',
-      keywords: tool.hint,
-      run: () => {
-        $devUtilsTool = tool.id;
-        goTo('utils');
-      },
-    })),
-    ...SETTINGS_SECTIONS.map((section) => ({
-      id: `settings:${section.id}`,
-      title: `${section.label} settings`,
-      group: 'Settings',
-      keywords: 'preferences options',
-      run: () => {
-        $settingsSection = section.id;
-        $isSettingsOpen = true;
-      },
-    })),
-    ...$themeOptions.map((option) => ({
-      id: `theme:${option.value}`,
-      title: `${option.label} theme`,
-      group: 'Themes',
-      keywords: 'color appearance',
-      shortcut: $theme === option.value ? 'In use' : undefined,
-      run: () => theme.set(String(option.value)),
-    })),
+  const hereCommands = $derived(($toolCommands[$currentView] ?? []).map((command) => inTool($currentView, command)));
+  const otherCommands = $derived([
+    ...Object.entries($toolCommands)
+      .filter(([view]) => view !== $currentView && view !== EVERYWHERE)
+      .flatMap(([view, commands]) => commands.filter((command) => command.anywhere).map((command) => inTool(view, command))),
+    ...($toolCommands[EVERYWHERE] ?? []),
   ]);
+  /** What the notice in the corner offered when this was opened, as its button is out of reach of the keyboard. */
+  let offered = $state.raw<Command | null>(null);
 
-  // There can be a lot of notes, so they only come up in a search. The vault is only
-  // read once it's been opened, so nothing is created in Documents by searching here.
-  const noteCommands = $derived<Command[]>(
-    $vaultNotes
-      .filter((note) => note.content !== null)
-      .map((note) => ({
-        id: `note:${note.path}`,
-        title: noteName(note.path),
-        group: 'Vault notes',
-        keywords: note.path,
-        run: async () => {
-          goTo('vault');
-          await openNote(note.path);
-        },
-      })),
-  );
+  const listed = $derived([...hereCommands, ...$baseCommands, ...otherCommands]);
 
-  const hereCommands = $derived($toolCommands[$currentView] ?? []);
+  type Row = { command: Command; heading: string | null; label?: string };
 
-  /** What's on the list, with the heading to show above any that start a new group. */
-  const rows = $derived.by(() => {
-    const words = query.trim();
-    if (words) {
-      return searchCommands(words, [...hereCommands, ...baseCommands, ...noteCommands])
-        .slice(0, MAX_RESULTS)
-        .map((command) => ({ command, heading: null as string | null, label: command.group }));
+  /** With the ones of a group together, under its name. */
+  function grouped(commands: Command[]): Row[] {
+    const groups = new Map<string, Command[]>();
+    for (const command of commands) {
+      const group = groups.get(command.group);
+      if (group) group.push(command);
+      else groups.set(command.group, [command]);
     }
-    const everything = [...hereCommands, ...baseCommands, ...noteCommands];
+    return [...groups].flatMap(([heading, all]) =>
+      all.map((command, i) => ({ command, heading: i ? null : heading, label: command.detail })),
+    );
+  }
+
+  const rows = $derived.by((): Row[] => {
+    const words = query.trim();
+    if (step) {
+      const commands = Array.isArray($stepList) ? $stepList : [];
+      if (!words) return grouped(commands.slice(0, MAX_RESULTS));
+      return [...(step.typed?.(words) ?? []), ...searchCommands(words, commands)]
+        .slice(0, MAX_RESULTS)
+        .map((command) => ({ command, heading: null, label: command.detail }));
+    }
+    if (words) {
+      return [...pathCommands(words), ...searchCommands(words, [...(offered ? [offered] : []), ...listed, ...$searchedCommands])]
+        .slice(0, MAX_RESULTS)
+        .map((command) => ({ command, heading: null, label: [command.detail, command.group].filter(Boolean).join(' · ') }));
+    }
+    const everything = [...listed, ...$searchedCommands];
     const recent = $recentCommands
       .map((id) => everything.find((command) => command.id === id))
       .filter((command): command is Command => !!command);
-    const recentIds = new Set(recent.map((command) => command.id));
-    const listed: { command: Command; group: string }[] = [
-      ...recent.map((command) => ({ command, group: 'Recent' })),
-      ...[...hereCommands, ...baseCommands]
-        .filter((command) => !recentIds.has(command.id))
-        .map((command) => ({ command, group: command.group })),
+    return [
+      ...(offered ? grouped([offered]) : []),
+      ...recent.map((command, i) => ({ command, heading: i ? null : 'Recent', label: command.detail })),
+      ...grouped(listed.filter((command) => !recent.includes(command))),
     ];
-    return listed.map(({ command, group }, i) => ({
-      command,
-      heading: i === 0 || listed[i - 1].group !== group ? group : null,
-      label: null as string | null,
-    }));
   });
+
+  const selected = $derived(Math.max(0, rows.findIndex((row) => row.command.id === pickedId)));
+
+  /** What to say when there's nothing to pick. */
+  const nothing = $derived.by(() => {
+    if (step && $stepList === null) return 'Looking…';
+    if (step && typeof $stepList === 'string') return $stepList;
+    return query.trim() ? `Nothing matches “${query.trim()}”.` : 'Nothing here yet.';
+  });
+
+  function ask(words: string, picked = '') {
+    query = words;
+    pickedId = picked;
+    usingKeyboard = true;
+  }
+
+  function back() {
+    const from = path.at(-1);
+    if (!from) return;
+    path = path.slice(0, -1);
+    ask(from.query, from.pickedId);
+  }
 
   /** Back to wherever the cursor was, so that a command acts there and Esc changes nothing. */
   function close() {
     $paletteOpen = false;
-    query = '';
-    selected = 0;
-    usingKeyboard = true;
+    path = [];
+    ask('');
     returnFocus?.focus();
     returnFocus = null;
   }
 
-  async function run(command: Command) {
+  async function choose(command: Command) {
+    if (command.next) {
+      path = [...path, { command, step: command.next(), query, pickedId: command.id }];
+      ask('');
+      return;
+    }
+    // Something picked from a list is only remembered by itself if it can be found by itself.
+    const known = !path.length || [...listed, ...$searchedCommands].some((other) => other.id === command.id);
+    if (command !== offered) rememberCommand(known ? command.id : path[0].command.id);
     close();
-    rememberCommand(command.id);
     await tick();
     try {
-      await command.run();
+      const work = command.run();
+      await tick();
+      settleFocus();
+      await work;
+      await tick();
+      settleFocus();
     } catch (e) {
       console.error(`Command failed: ${command.title}`, e);
+      showMessage(e instanceof Error ? e.message : String(e), { title: command.title.replace(/…$/, '') });
     }
+  }
+
+  /**
+   * Puts the cursor in what a command has opened, unless that did so itself, so that the
+   * keyboard works there right away. What had it before may be out of sight now.
+   */
+  function settleFocus() {
+    if (get(paletteOpen)) return;
+    const now = document.activeElement;
+    // A window that's fading away is inert, and would take the focus with it.
+    const visible = (el: Element) => el.checkVisibility({ visibilityProperty: true }) && !el.closest('[inert]');
+    const windows = [...document.querySelectorAll<HTMLElement>('.modal-window, dialog[open]')].filter(visible);
+    const modal = windows.at(-1);
+    if (modal) {
+      if (modal.contains(now)) return;
+      const fields = [...modal.querySelectorAll<HTMLElement>('input, textarea, select, .content button, .content [tabindex="0"], footer button')];
+      fields.find((field) => visible(field) && !field.matches(':disabled'))?.focus();
+      return;
+    }
+    if (now && now !== document.body && visible(now)) return;
+    const view = document.querySelector<HTMLElement>(`[data-view="${$currentView}"]`);
+    const place = TYPING_PLACES[$currentView];
+    const typing = place ? [...(view?.querySelectorAll<HTMLElement>(place) ?? [])].find(visible) : undefined;
+    (typing ?? view)?.focus({ preventScroll: true });
   }
 
   // This goes ahead of the shortcuts of the tools and the terminal, and while the palette
@@ -178,25 +201,49 @@
     }
     if (!isOpen) return;
     e.stopImmediatePropagation();
+    if (e.isComposing) return;
+    const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: PAGE, PageUp: -PAGE };
     if (e.key === 'Escape') {
       e.preventDefault();
-      close();
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (path.length) back();
+      else close();
+    } else if (e.key === 'Backspace' && !query && path.length) {
+      e.preventDefault();
+      // Held to empty the box, it stops there.
+      if (!e.repeat) back();
+    } else if (moves[e.key]) {
       e.preventDefault();
       usingKeyboard = true;
-      if (rows.length) selected = (selected + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+      if (!rows.length) return;
+      const to = selected + moves[e.key];
+      // The arrows go round, a page stops at the end.
+      const next = Math.abs(moves[e.key]) === 1 ? (to + rows.length) % rows.length : Math.min(rows.length - 1, Math.max(0, to));
+      pickedId = rows[next].command.id;
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const row = rows[selected];
-      if (row) run(row.command);
+      // Still held from the last one, it mustn't pick what that led to.
+      if (!e.repeat && rows[selected]) choose(rows[selected].command);
     } else if (e.key === 'Tab') {
       e.preventDefault(); // There's only the box to be in.
     }
   }
 
-  function focusOnOpen(input: HTMLInputElement) {
+  /** As its button does: what it offers is only to be done once. */
+  function actOn(shown: Notice) {
+    if (get(notice) === shown) hideNotice();
+    return shown.action?.run();
+  }
+
+  function onOpen(input: HTMLInputElement) {
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     input.focus();
+    const shown = get(notice);
+    const action = shown?.action;
+    offered = action
+      ? { id: 'notice', title: action.label, group: 'Just now', detail: [shown.text, shown.about].filter(Boolean).join(' '), run: () => actOn(shown) }
+      : null;
+    // Containers can be searched from here, and may have been started or stopped since.
+    refreshDocker();
   }
 
   function keepInView(node: HTMLElement, active: boolean) {
@@ -212,10 +259,16 @@
 
 {#if $paletteOpen}
   <div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && close()}>
-    <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="palette" role="dialog" aria-modal="true" aria-label={$stepTitle || 'Command palette'}>
+      {#if step}
+        <div class="step">
+          <button tabindex="-1" title="Back (Esc)" aria-label="Back" onmousedown={(e) => e.preventDefault()} onclick={back}>‹</button>
+          <span>{$stepTitle}</span>
+        </div>
+      {/if}
       <input
         type="text"
-        placeholder="Go to a tool, setting, theme or note"
+        placeholder={step?.placeholder ?? 'Type what you want to do, or where to go'}
         spellcheck="false"
         autocomplete="off"
         role="combobox"
@@ -224,10 +277,10 @@
         aria-activedescendant={rows[selected] ? `command-${selected}` : undefined}
         bind:value={query}
         oninput={() => {
-          selected = 0;
+          pickedId = '';
           usingKeyboard = true;
         }}
-        use:focusOnOpen
+        use:onOpen
       />
       <div class="list" id="command-list" role="listbox" aria-label="Commands">
         {#each rows as row, i (row.command.id)}
@@ -246,21 +299,26 @@
             onmousedown={(e) => e.preventDefault()}
             onmousemove={() => {
               usingKeyboard = false;
-              selected = i;
+              pickedId = row.command.id;
             }}
-            onclick={() => run(row.command)}
+            onclick={() => choose(row.command)}
           >
             <span class="title">{row.command.title}</span>
             {#if row.label}
-              <span class="group">{row.label}</span>
+              <span class="group" title={row.label}>{row.label}</span>
             {/if}
             {#if row.command.shortcut}
               <kbd>{row.command.shortcut}</kbd>
             {/if}
           </button>
         {:else}
-          <div class="none">Nothing matches “{query.trim()}”.</div>
+          <div class="none">{nothing}</div>
         {/each}
+      </div>
+      <div class="keys">
+        <span><kbd>↑</kbd> <kbd>↓</kbd> move</span>
+        <span><kbd>Enter</kbd> pick</span>
+        <span><kbd>Esc</kbd> {step ? 'go back' : 'close'}</span>
       </div>
     </div>
   </div>
@@ -288,6 +346,28 @@
     box-shadow: 0 10px 32px rgba(0, 0, 0, 0.5);
     overflow: hidden;
   }
+  .step {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 16px 0 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+    user-select: none;
+  }
+  .step button {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    font-size: 16px;
+    line-height: 1;
+    color: var(--text-muted);
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .step button:hover { background: var(--hover-bg); color: var(--text-main); }
   input {
     flex: none;
     padding: 12px 16px;
@@ -321,13 +401,26 @@
     cursor: pointer;
   }
   .row.selected { background: var(--hover-bg); box-shadow: inset 2px 0 0 var(--border-focus); }
-  .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .group { flex: none; font-size: 11px; color: var(--text-muted); }
+  .title, .group { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title { flex: 1 0 auto; max-width: 100%; }
+  /* A long folder gives way to the title. */
+  .group { flex: 0 1 auto; min-width: 0; font-size: 11px; color: var(--text-muted); }
   kbd {
     flex: none;
     font-family: inherit;
     font-size: 11px;
     color: var(--text-muted);
   }
-  .none { padding: 28px 10px; font-size: 13px; color: var(--text-muted); text-align: center; }
+  .none { padding: 28px 10px; font-size: 13px; color: var(--text-muted); text-align: center; white-space: pre-wrap; }
+  .keys {
+    display: flex;
+    flex: none;
+    gap: 16px;
+    padding: 7px 16px;
+    font-size: 11px;
+    color: var(--text-muted);
+    border-top: 1px solid var(--border);
+    user-select: none;
+  }
+  .keys kbd { padding: 1px 5px; font-size: 10px; border: 1px solid var(--border); border-radius: 3px; }
 </style>

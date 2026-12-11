@@ -9,10 +9,13 @@
   import TitleBar from '../components/layout/TitleBar.svelte';
   import NavBar from '../components/layout/NavBar.svelte';
   import CommandPalette from '../components/layout/CommandPalette.svelte';
+  import SetupWizard from '../components/layout/SetupWizard.svelte';
   import ScreenshotShortcut from '../components/layout/ScreenshotShortcut.svelte';
   // The terminal is what the app opens on
   import TerminalView from '../components/terminal/TerminalView.svelte';
   import FileNavigator from '../components/filesystem/FileNavigator.svelte';
+  import NoticeBox from '../components/layout/NoticeBox.svelte';
+  import OpenWith from '../components/filesystem/OpenWith.svelte';
 
   // The part of the window the tools fill; Ctrl+Alt+S takes a picture of it.
   let viewport = $state<HTMLElement>();
@@ -33,6 +36,7 @@
     gantt: () => import('../components/gantt/GanttView.svelte'),
     api: () => import('../components/apitester/ApiTester.svelte'),
     sql: () => import('../components/sql/SqlView.svelte'),
+    docker: () => import('../components/docker/DockerView.svelte'),
     system: () => import('../components/system/SystemMonitor.svelte'),
     utils: () => import('../components/utils/DevUtils.svelte'),
   };
@@ -85,7 +89,10 @@
 {#if SettingsModal}
   <SettingsModal />
 {/if}
+<SetupWizard />
 <CommandPalette />
+<OpenWith />
+<NoticeBox />
 <ScreenshotShortcut area={viewport} />
 
 <div class="app-container">
@@ -101,19 +108,20 @@
     </div>
 
     <div class="main-viewport" bind:this={viewport}>
-      <div class="view-layer terminal-layout" style:display={$currentView === 'terminal' ? 'flex' : 'none'}>
+      <!-- The command palette puts the focus in a tool it goes to, so that Tab carries on from there. -->
+      <div class="view-layer terminal-layout" data-view="terminal" tabindex="-1" style:display={$currentView === 'terminal' ? 'flex' : 'none'}>
         <div class="terminal-area">
           <TerminalView />
         </div>
         <div class="sidebar-panel">
-           <!-- Same drive tree as the file manager, but following the terminal's folder -->
-           <FileNavigator trackPath={$terminalPath} showRecent={false} />
+           <!-- Same drive tree as the file manager, but following the terminal's folder, and with saved commands -->
+           <FileNavigator trackPath={$terminalPath} below="commands" />
         </div>
       </div>
 
       {#each TOOLS as id (id)}
         {@const Tool = loaded[id]}
-        <div class="view-layer" style:display={$currentView === id ? 'block' : 'none'}>
+        <div class="view-layer" data-view={id} tabindex="-1" style:display={$currentView === id ? 'block' : 'none'}>
           {#if Tool}
             <Tool active={$currentView === id} />
           {/if}
@@ -169,6 +177,8 @@
     top: 0;
     left: 0;
   }
+
+  .view-layer:focus { outline: none; }
 
   .terminal-layout { 
     flex-direction: row; 

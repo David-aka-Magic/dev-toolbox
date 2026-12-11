@@ -1,6 +1,8 @@
 <script lang="ts">
   import { fileTabs } from '$lib/stores/fileTabStore';
   import { fileDragDrop } from './hooks/useFileDragDrop';
+  import { RECYCLE_BIN } from './hooks/fileUtils';
+  import { deleteDragged } from './hooks/useFileActions';
   import { tick } from 'svelte';
 
   let editingId: string | null = null;
@@ -90,6 +92,11 @@
 
     if (tabPath === currentPath) {
       console.log("⚠️ Cannot drop into the same folder");
+      return;
+    }
+
+    if (tabPath === RECYCLE_BIN) {
+      await deleteDragged(currentPath);
       return;
     }
 

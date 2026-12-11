@@ -1,4 +1,4 @@
-import { writable } from 'svelte/store';
+import { writable, type Readable } from 'svelte/store';
 
 /** Something the command palette can do. */
 export type Command = {
@@ -10,22 +10,39 @@ export type Command = {
   keywords?: string;
   /** Shown on the right, like Ctrl+S, or "In use". */
   shortcut?: string;
-  run: () => void | Promise<void>;
+  /** Tells it apart from others with the same title, like the folder a file is in. */
+  detail?: string;
+  /** Whether a tool's command is also offered while another tool is on screen. */
+  anywhere?: boolean;
+} & (
+  | { run: () => unknown; next?: undefined }
+  /** It needs something picked or typed first, which the palette then asks for. */
+  | { next: () => Step; run?: undefined }
+);
+
+/** What the palette asks for once a command has been picked. */
+export type Step = {
+  title: string | Readable<string>;
+  placeholder: string;
+  /** What to pick from: null while it's being looked up, or a text when there's nothing. */
+  list?: Readable<Command[] | string | null>;
+  /** Commands that do something with what's typed. They go first. */
+  typed?: (text: string) => Command[];
 };
 
 export const paletteOpen = writable(false);
 
-/** The commands of each tool, listed only while that tool is on screen. */
+/** Commands of no tool in particular are registered under this. */
+export const EVERYWHERE = '*';
+
+/** The commands of each tool. Unless they say otherwise, they're for while it's on screen. */
 export const toolCommands = writable<Record<string, Command[]>>({});
 
-/** Adds a tool's commands, and returns how to take them away. */
+/** Adds commands to a tool's, and returns how to take them away. */
 export function registerToolCommands(view: string, commands: Command[]): () => void {
-  toolCommands.update((all) => ({ ...all, [view]: commands }));
+  toolCommands.update((all) => ({ ...all, [view]: [...(all[view] ?? []), ...commands] }));
   return () =>
-    toolCommands.update((all) => {
-      const { [view]: _removed, ...rest } = all;
-      return rest;
-    });
+    toolCommands.update((all) => ({ ...all, [view]: (all[view] ?? []).filter((command) => !commands.includes(command)) }));
 }
 
 const RECENT_KEY = 'command-palette-recent';

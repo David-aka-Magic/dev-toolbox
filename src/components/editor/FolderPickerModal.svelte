@@ -1,6 +1,8 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { createEventDispatcher, onMount } from "svelte";
+  import { settings } from '$lib/stores/settingsStore';
+  import { isShown } from '../filesystem/hooks/fileUtils';
 
   export let initialPath: string = 'C:\\';
 
@@ -17,7 +19,7 @@
   async function loadFiles(path: string) {
     try {
       const allFiles = await invoke<any[]>("read_directory", { path });
-      files = allFiles.filter(f => f.is_dir);
+      files = allFiles.filter(f => f.is_dir && isShown(f, $settings.fileShowHidden));
       currentPath = path;
       pathInput = path;
     } catch (err) {

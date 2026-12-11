@@ -1,13 +1,17 @@
 <script lang="ts">
+  import VaultDay from './VaultDay.svelte';
   import { lastNotePath, openNote, pendingLine, vaultNotes } from '$lib/stores/vaultStore';
   import { collectTags, findBacklinks, findHeadings, noteName } from '$lib/utils/vaultLinks';
 
   let {
     section = $bindable('outline'),
     expandedTag = $bindable(''),
+    active = false,
     attempt,
   }: {
-    section?: 'outline' | 'links' | 'tags';
+    section?: 'day' | 'outline' | 'links' | 'tags';
+    /** Whether the Vault is the tool on screen. */
+    active?: boolean;
     /** The tag whose notes are listed. */
     expandedTag?: string;
     attempt: (work: () => Promise<unknown>) => void;
@@ -23,6 +27,7 @@
   const sameTag = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
   const sections = [
+    { id: 'day', label: 'Day' },
     { id: 'outline', label: 'Outline' },
     { id: 'links', label: 'Links' },
     { id: 'tags', label: 'Tags' },
@@ -33,7 +38,7 @@
   }
 </script>
 
-<aside class="panel" aria-label="Outline, links and tags">
+<aside class="panel" aria-label="Day, outline, links and tags">
   <div class="switch" role="tablist">
     {#each sections as option}
       <button role="tab" aria-selected={section === option.id} class:on={section === option.id} onclick={() => (section = option.id)}>
@@ -43,7 +48,9 @@
   </div>
 
   <div class="body">
-    {#if section === 'outline'}
+    {#if section === 'day'}
+      <VaultDay {active} {attempt} />
+    {:else if section === 'outline'}
       {#if !path}
         <p class="empty">Open a note to see its headings.</p>
       {:else if !headings.length}

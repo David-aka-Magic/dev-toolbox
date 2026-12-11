@@ -1,17 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::UNIX_EPOCH;
 use serde::Serialize;
 use tauri::command;
 use base64::{Engine as _, engine::general_purpose};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::Semaphore;
+use crate::ffmpeg::{create_ffmpeg_command, find_ffmpeg};
 use crate::file_settings::{get_cache_dir, get_preview_cache_dir};
-
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 
 #[derive(Serialize, Debug, Clone)]
 pub struct FileEntry {
@@ -20,6 +17,7 @@ pub struct FileEntry {
     is_dir: bool,
     size: Option<u64>,
     modified: Option<u64>,
+    hidden: bool,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -100,56 +98,6 @@ fn get_unique_path(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Location of ffmpeg, looked up once and remembered (the lookup itself starts a process).
-fn find_ffmpeg() -> Result<String, String> {
-    static FFMPEG: OnceLock<Result<String, String>> = OnceLock::new();
-    FFMPEG.get_or_init(locate_ffmpeg).clone()
-}
-
-fn locate_ffmpeg() -> Result<String, String> {
-    let mut check_cmd = Command::new("ffmpeg");
-    check_cmd.arg("-version")
-        .stderr(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null());
-    
-    #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        check_cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    
-    if check_cmd.status().is_ok() {
-        return Ok("ffmpeg".to_string());
-    }
-    
-    let common_paths = vec![
-        "C:\\ffmpeg\\ffmpeg.exe",
-        "C:\\ffmpeg\\bin\\ffmpeg.exe",
-        "C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe",
-        "C:\\Program Files (x86)\\ffmpeg\\bin\\ffmpeg.exe",
-    ];
-    
-    for path in common_paths {
-        if std::path::Path::new(path).exists() {
-            return Ok(path.to_string());
-        }
-    }
-    
-    Err("FFmpeg not found. Please ensure FFmpeg is installed and in your PATH.".to_string())
-}
-
-fn create_ffmpeg_command(ffmpeg_path: &str) -> Command {
-    let mut cmd = Command::new(ffmpeg_path);
-    
-    #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    
-    cmd
-}
-
 #[command]
 pub async fn get_available_drives() -> Result<Vec<DriveInfo>, String> {
     tokio::task::spawn_blocking(|| {
@@ -189,6 +137,33 @@ pub async fn get_available_drives() -> Result<Vec<DriveInfo>, String> {
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[derive(Serialize)]
+pub struct Place {
+    id: &'static str,
+    name: &'static str,
+    path: String,
+}
+
+/// The folders people keep their things in, for the side bar. Asked of Windows, as they
+/// can be moved, to OneDrive for one.
+#[command]
+pub async fn get_places() -> Vec<Place> {
+    [
+        ("desktop", "Desktop", dirs::desktop_dir()),
+        ("downloads", "Downloads", dirs::download_dir()),
+        ("documents", "Documents", dirs::document_dir()),
+        ("pictures", "Pictures", dirs::picture_dir()),
+        ("music", "Music", dirs::audio_dir()),
+        ("videos", "Videos", dirs::video_dir()),
+    ]
+    .into_iter()
+    .filter_map(|(id, name, path)| {
+        let path = path.filter(|path| path.is_dir())?;
+        Some(Place { id, name, path: path.to_string_lossy().into_owned() })
+    })
+    .collect()
 }
 
 /// The name given to a drive, if it has one.
@@ -243,6 +218,24 @@ pub fn open_with_default_app(path: String) -> Result<(), String> {
     tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| format!("Couldn't open {path}: {e}"))
 }
 
+/// Whether something only shows with "Show Hidden Files" on: names that start with a dot,
+/// and what Windows has marked as hidden, like AppData.
+pub fn is_hidden(name: &str, meta: Option<&fs::Metadata>) -> bool {
+    name.starts_with('.') || meta.is_some_and(marked_hidden)
+}
+
+#[cfg(target_os = "windows")]
+fn marked_hidden(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x2 != 0
+}
+
+#[cfg(not(target_os = "windows"))]
+fn marked_hidden(_: &fs::Metadata) -> bool {
+    false
+}
+
+/// Everything in a folder. Hidden files are included, for the page to show or leave out.
 #[command]
 pub async fn read_directory(path: String) -> Result<Vec<FileEntry>, String> {
     tokio::task::spawn_blocking(move || {
@@ -255,16 +248,15 @@ pub async fn read_directory(path: String) -> Result<Vec<FileEntry>, String> {
                 if let Some(name_os) = path_buf.file_name() {
                     let name = name_os.to_string_lossy().to_string();
                     
-                    if name.starts_with('.') {
-                        continue;
-                    }
-
                     let path_str = path_buf.to_string_lossy().to_string();
 
                     // Windows lists these details along with the names, so nothing has to be
                     // opened to get them, except for what a link leads to.
                     let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
-                    let meta = if is_link { fs::metadata(&path_buf) } else { entry.metadata() };
+                    let own_meta = entry.metadata();
+                    // A link is hidden itself, whatever it leads to.
+                    let hidden = is_hidden(&name, own_meta.as_ref().ok());
+                    let meta = if is_link { fs::metadata(&path_buf) } else { own_meta };
                     let is_dir = meta.as_ref().is_ok_and(|meta| meta.is_dir());
                     let (size, modified) = match meta {
                         Ok(meta) => {
@@ -283,6 +275,7 @@ pub async fn read_directory(path: String) -> Result<Vec<FileEntry>, String> {
                         is_dir,
                         size,
                         modified,
+                        hidden,
                     });
                 }
             }
@@ -346,6 +339,11 @@ pub async fn rename_item(path: String, new_name: String) -> Result<(), String> {
         let p = Path::new(&path);
         let parent = p.parent().ok_or("Cannot rename root directory or invalid path")?;
         let new_path = parent.join(&new_name);
+        // Windows would replace the other file. The same name in other letters is this one itself.
+        let same_name = p.file_name().is_some_and(|name| name.to_string_lossy().to_lowercase() == new_name.to_lowercase());
+        if !same_name && new_path.exists() {
+            return Err(format!("There's already something named \"{new_name}\" here."));
+        }
         fs::rename(&path, new_path).map_err(|e| e.to_string())
     })
     .await
@@ -934,13 +932,32 @@ mod tests {
     }
 
     #[test]
+    fn renaming_does_not_replace_another_file() {
+        let folder = std::env::temp_dir().join(format!("dev-toolkit-test-rename-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "a").unwrap();
+        fs::write(folder.join("b.txt"), "b").unwrap();
+        let rename = |to: &str| tauri::async_runtime::block_on(rename_item(folder.join("a.txt").to_string_lossy().into_owned(), to.into()));
+        let taken = rename("B.txt");
+        let kept = fs::read_to_string(folder.join("b.txt")).unwrap();
+        let other_letters = rename("A.txt");
+        let free = rename("c.txt");
+        let moved = fs::read_to_string(folder.join("c.txt"));
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(taken.is_err());
+        assert_eq!(kept, "b");
+        assert!(other_letters.is_ok() && free.is_ok());
+        assert_eq!(moved.unwrap(), "a");
+    }
+
+    #[test]
     fn a_folder_is_listed_with_its_links_followed() {
         let folder = std::env::temp_dir().join(format!("dev-toolkit-test-list-{}", std::process::id()));
         fs::create_dir_all(folder.join("Zoo")).unwrap();
         fs::write(folder.join("b.txt"), "12345").unwrap();
         fs::write(folder.join("A.txt"), "").unwrap();
         // A junction needs no special rights, unlike a symlink.
-        let made = Command::new("cmd").args(["/C", "mklink", "/J", "link", "Zoo"]).current_dir(&folder).output().unwrap();
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J", "link", "Zoo"]).current_dir(&folder).output().unwrap();
         assert!(made.status.success());
         let listed = tauri::async_runtime::block_on(read_directory(folder.to_string_lossy().into_owned())).unwrap();
         let found: Vec<_> = listed.iter().map(|e| (e.name.as_str(), e.is_dir, e.size, e.modified.is_some())).collect();
@@ -950,6 +967,21 @@ mod tests {
             found,
             [("link", true, None, true), ("Zoo", true, None, true), ("A.txt", false, Some(0), true), ("b.txt", false, Some(5), true)]
         );
+    }
+
+    #[test]
+    fn hidden_files_are_listed_and_marked() {
+        let folder = std::env::temp_dir().join(format!("dev-toolkit-test-hidden-{}", std::process::id()));
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        for name in [".env", "marked.txt", "plain.txt"] {
+            fs::write(folder.join(name), "").unwrap();
+        }
+        let marked = std::process::Command::new("attrib").args(["+h", "marked.txt"]).current_dir(&folder).status().unwrap();
+        assert!(marked.success());
+        let listed = tauri::async_runtime::block_on(read_directory(folder.to_string_lossy().into_owned())).unwrap();
+        let found: Vec<_> = listed.iter().map(|e| (e.name.as_str(), e.hidden)).collect();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, [(".git", true), (".env", true), ("marked.txt", true), ("plain.txt", false)]);
     }
 
     /// Compares with opening every file: cargo test --release --lib listing_speed -- --ignored --nocapture

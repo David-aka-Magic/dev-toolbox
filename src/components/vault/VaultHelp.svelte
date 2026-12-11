@@ -142,7 +142,8 @@
       </tbody>
     </table>
     <p class="note">
-      Type <code>color:</code> or <code>--color</code> to pick from a list, or carry on with a hex code. To color words
+      Type <code>color:</code> or <code>--color</code> to pick from a list, or carry on with a hex code. Type your words,
+      then press Tab to get out of the braces and carry on in the normal color, or Enter for a new line. To color words
       you've already written, select them and use the Color button above the note, or Ctrl+Shift+K. The colors with
       names are red, orange, yellow, green, teal, blue, purple, pink and gray. You can add your own names for this vault
       with <strong>Edit this vault's colors</strong> under the Color button, or in Settings, and changing one there
@@ -256,6 +257,21 @@ const a = 1;
     </table>
     <p class="note">Click a box to tick it, without having to edit the line.</p>
 
+    <h3 data-keywords="journal diary today calendar planner gantt events tasks due sync">Daily notes</h3>
+    <p class="note">
+      <strong>Today's note</strong> on the left opens a note for today, and makes it the first time. Daily notes are
+      named after their day and kept in a node called Daily. <strong>Day</strong> in the panel on the right shows the
+      day's events and tasks from the Planner, and the work on your Gantt charts. Pick a day in its calendar to look at
+      another one. Days with a note have a dot, and looking at a day doesn't make a note for it.
+    </p>
+    <p class="note">
+      <strong>Add</strong> beside a task puts it in that day's note. Going the other way, point at a
+      <code>- [ ]</code> item in any note and click <strong>Add to Planner</strong>. From a daily note, it's due on that
+      day. Either way it's one task in two places, so ticking one ticks the other. Only the tick is shared: changing the
+      words in one, or deleting it, leaves the other as it is. The label after the item says when it's due, and opens it
+      in the Planner.
+    </p>
+
     <h3 data-keywords="grid columns rows">Tables</h3>
     <table>
       <thead><tr><th>Type this</th><th>To get</th></tr></thead>
@@ -318,7 +334,7 @@ const a = 1;
       goes to that tab.
     </p>
 
-    <h3 data-keywords="map connections">Graph view</h3>
+    <h3 data-keywords="map connections color colour circle orb">Graph view</h3>
     <p class="note">
       The graph shows each note as a circle, tied to the Vault circle in the middle. With nodes shown, it goes Vault,
       then node, then note, and each node's notes gather around it. Bigger circles are bigger files.
@@ -327,6 +343,11 @@ const a = 1;
       zoom, drag the background to move around, and click a note to open it. Hover over one to see what it's connected
       to. The buttons along the top find a note, show only what's near the one you were last in, and add nodes (as
       dashed circles) or notes with no links.
+    </p>
+    <p class="note">
+      Right-click a circle to change its color. A note can be colored by itself or along with everything in its node,
+      and Automatic goes back to the color it had. The colors are saved in the vault's folder, and stay with notes you
+      rename or move in the app.
     </p>
 
     <h3 data-keywords="backup restore zip undo lost">Backups</h3>
@@ -345,10 +366,12 @@ const a = 1;
         <tr><td><kbd>Ctrl+K</kbd></td><td>Command palette, for anywhere in the app</td></tr>
         <tr><td><kbd>Ctrl+Alt+S</kbd></td><td>Screenshot of the tool you're in, added to the last note you had open</td></tr>
         <tr><td><kbd>Ctrl+N</kbd></td><td>New note</td></tr>
+        <tr><td><kbd>Ctrl+D</kbd></td><td>Today's note</td></tr>
 <tr><td><kbd>Ctrl+O</kbd></td><td>Go to a note by name</td></tr>
         <tr><td><kbd>Ctrl+Shift+F</kbd></td><td>Search the text of all notes</td></tr>
         <tr><td><kbd>Ctrl+L</kbd> / <kbd>Ctrl+Shift+L</kbd></td><td>Link to a file or a folder</td></tr>
         <tr><td><kbd>Ctrl+Shift+K</kbd></td><td>Color the selected text</td></tr>
+        <tr><td><kbd>Tab</kbd></td><td>Get out of colored text, or pick from a list of suggestions</td></tr>
         <tr><td><kbd>Ctrl+G</kbd></td><td>Graph view</td></tr>
         <tr><td><kbd>Ctrl+W</kbd></td><td>Close the tab</td></tr>
         <tr><td><kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd></td><td>Next and previous tab</td></tr>

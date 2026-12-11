@@ -1,15 +1,23 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte';
+  import { toStore } from 'svelte/store';
   import ConnectionModal from './ConnectionModal.svelte';
+  import QueryHistory from './QueryHistory.svelte';
   import QueryTab from './QueryTab.svelte';
   import TableTab from './TableTab.svelte';
   import {
-    connect, deleteConnection, disconnect, listDatabases, listTables, sqlConnections,
+    connect, deleteConnection, disconnect, listDatabases, listTables, sqlConnections, sqlToOpen,
     type SqlConnection, type TableEntry,
   } from '$lib/stores/sqlStore';
+  import { changesData, loadSqlHistory, sqlHistory, type SqlHistoryEntry } from '$lib/stores/sqlHistoryStore';
+  import { registerToolCommands, type Command } from '$lib/stores/commandStore';
+  import { currentView } from '$lib/stores/viewStore';
   import { confirmAction } from '$lib/utils/confirmDialog';
 
+  const HISTORY_KEY = 'sql-history-open';
+
   type Tab =
-    | { id: string; type: 'query'; title: string }
+    | { id: string; type: 'query'; title: string; sql: string }
     | { id: string; type: 'table'; title: string; schema: string; table: string; kind: string };
 
   let modalOpen = $state(false);
@@ -29,6 +37,8 @@
   let activeTab = $state('');
   let pendingTabs = $state<Set<string>>(new Set());
   let queryCount = 0;
+  let queryTabs = $state<Record<string, QueryTab | undefined>>({});
+  let historyOpen = $state(localStorage.getItem(HISTORY_KEY) === 'yes');
 
   const schemas = $derived.by(() => {
     const search = tableSearch.trim().toLowerCase();
@@ -55,17 +65,49 @@
     }
   }
 
-  function newQuery() {
+  function newQuery(sql = '') {
     const id = crypto.randomUUID();
     queryCount += 1;
-    tabs = [...tabs, { id, type: 'query', title: `Query ${queryCount}` }];
+    tabs = [...tabs, { id, type: 'query', title: `Query ${queryCount}`, sql }];
     activeTab = id;
+  }
+
+  function toggleHistory() {
+    historyOpen = !historyOpen;
+    localStorage.setItem(HISTORY_KEY, historyOpen ? 'yes' : 'no');
+  }
+
+  /** Shows a query from the history: in a tab that has it already, the open one if it's empty, or a new one. */
+  async function openFromHistory(entry: SqlHistoryEntry) {
+    const queries = tabs.filter((tab) => tab.type === 'query');
+    const same = queries.find((tab) => tab.sql.trim() === entry.sql);
+    const empty = queries.find((tab) => tab.id === activeTab && !tab.sql.trim());
+    if (same) activeTab = same.id;
+    else if (empty) empty.sql = entry.sql;
+    else newQuery(entry.sql);
+    await tick();
+    queryTabs[activeTab]?.focus();
+  }
+
+  async function runFromHistory(entry: SqlHistoryEntry) {
+    const elsewhere = entry.database !== database;
+    if (elsewhere || changesData(entry.sql)) {
+      const sure = await confirmAction(
+        (elsewhere ? `This was last run on "${entry.database}", and "${database}" is open now. Run it on "${database}"?` : `Run this on "${database}" again? It can change the database.`) +
+          `\n\n${entry.sql.length > 400 ? `${entry.sql.slice(0, 400)}…` : entry.sql}`,
+        { title: entry.name || 'Run query', confirm: 'Run', danger: changesData(entry.sql) },
+      );
+      if (!sure) return;
+    }
+    await openFromHistory(entry);
+    queryTabs[activeTab]?.runAll();
   }
 
   /** Opens a session on `name`, closing any session there was. */
   async function openDatabase(target: SqlConnection, name: string) {
     const opened = await connect(target, name);
     if (sessionId) disconnect(sessionId);
+    loadSqlHistory(target.id);
     connection = target;
     sessionId = opened;
     database = name;
@@ -74,6 +116,12 @@
     queryCount = 0;
     tableSearch = '';
     newQuery();
+    await tick();
+    // Ready to type in, unless the cursor has gone somewhere else while this was connecting.
+    const at = document.activeElement;
+    if ($currentView === 'sql' && (!at || at === document.body || at.matches('[data-view]'))) {
+      queryTabs[activeTab]?.focus();
+    }
     await loadSidebar();
   }
 
@@ -93,28 +141,32 @@
     if (!pendingTabs.size) return true;
     return confirmAction("Some tables have changes that haven't been applied. Discard them?", {
       title: 'Unapplied changes',
+      confirm: 'Discard',
       danger: true,
     });
   }
 
-  async function switchDatabase(e: Event) {
-    const select = e.currentTarget as HTMLSelectElement;
-    const name = select.value;
-    if (!connection || name === database) return;
-    if (!(await okToCloseTabs())) {
-      select.value = database;
-      return;
-    }
+  async function switchDatabase(name: string) {
+    if (!connection || name === database || !(await okToCloseTabs())) return;
     try {
       await openDatabase(connection, name);
     } catch (err) {
       sidebarError = String(err);
-      select.value = database;
     }
   }
 
+  async function onDatabasePicked(e: Event) {
+    const select = e.currentTarget as HTMLSelectElement;
+    await switchDatabase(select.value);
+    // Back to the one that's open, if that didn't work or wasn't wanted after all.
+    select.value = database;
+  }
+
   async function leave() {
-    if (!(await okToCloseTabs())) return;
+    if (await okToCloseTabs()) closeSession();
+  }
+
+  function closeSession() {
     if (sessionId) disconnect(sessionId);
     connection = null;
     sessionId = null;
@@ -124,9 +176,34 @@
     pendingTabs = new Set();
   }
 
+  $effect(() => {
+    const target = $sqlToOpen;
+    if (!target) return;
+    untrack(() => {
+      sqlToOpen.set(null);
+      openFromElsewhere(target);
+    });
+  });
+
+  async function openFromElsewhere(target: SqlConnection) {
+    if (connectingId) return;
+    if (sessionId && connection?.id === target.id) {
+      // It's open already, unless the database was stopped in the meantime.
+      await loadSidebar();
+      if (!sidebarError) return;
+    }
+    if (sessionId && !(await okToCloseTabs())) return;
+    // Shows the list of connections, where it says so if this doesn't work.
+    closeSession();
+    await connectTo(target);
+  }
+
   async function removeConnection(target: SqlConnection) {
-    const sure = await confirmAction(`Delete the connection "${target.name}"? This only removes it from this list. The database isn't touched.`, {
+    loadSqlHistory(target.id);
+    const hasHistory = !!$sqlHistory[target.id]?.length;
+    const sure = await confirmAction(`Delete the connection "${target.name}"? This only removes it from this list${hasHistory ? ', along with its query history and favorites' : ''}. The database isn't touched.`, {
       title: 'Delete connection',
+      confirm: 'Delete',
       danger: true,
     });
     if (sure) await deleteConnection(target.id);
@@ -144,6 +221,7 @@
     if (pendingTabs.has(id)) {
       const sure = await confirmAction("This table has changes that haven't been applied. Discard them?", {
         title: 'Unapplied changes',
+        confirm: 'Discard',
         danger: true,
       });
       if (!sure) return;
@@ -161,6 +239,84 @@
     else next.delete(id);
     pendingTabs = next;
   }
+
+  // ---- Command palette ----------------------------------------------------------
+
+  /** With the cursor in it when it's a query, so that it can be typed right away. */
+  async function showTab(id: string) {
+    activeTab = id;
+    await tick();
+    queryTabs[id]?.focus();
+  }
+
+  const favorites = $derived(((connection && $sqlHistory[connection.id]) ?? []).filter((entry) => entry.favoriteAt));
+
+  const tablesToPick = toStore((): Command[] | string =>
+    tables.length
+      ? tables.map((entry) => ({
+          id: `sql-table:${entry.schema}.${entry.name}`,
+          title: entry.name,
+          group: entry.schema,
+          detail: entry.kind === 'table' ? entry.schema : `${entry.schema} (${entry.kind})`,
+          run: () => openTable(entry),
+        }))
+      : 'This database has no tables yet.',
+  );
+  const favoritesToPick = toStore((): Command[] | string =>
+    favorites.length
+      ? favorites.map((entry) => ({
+          id: `sql-favorite:${entry.id}`,
+          title: entry.name || entry.sql.replace(/\s+/g, ' ').slice(0, 120),
+          group: 'Favorites',
+          detail: entry.database === database ? undefined : entry.database,
+          keywords: entry.sql,
+          run: () => runFromHistory(entry),
+        }))
+      : 'No favorites yet. Star a query in the history to run it from here.',
+  );
+  const databasesToPick = toStore((): Command[] =>
+    databases.map((name) => ({
+      id: `sql-database:${name}`,
+      title: name,
+      group: 'Databases',
+      shortcut: name === database ? 'In use' : undefined,
+      run: () => switchDatabase(name),
+    })),
+  );
+  const tabsToPick = toStore((): Command[] | string =>
+    tabs.length
+      ? tabs.map((tab) => ({
+          id: `sql-tab:${tab.id}`,
+          title: tab.title,
+          group: 'Tabs',
+          shortcut: tab.id === activeTab ? 'In use' : undefined,
+          run: () => showTab(tab.id),
+        }))
+      : 'No tabs are open.',
+  );
+
+  $effect(() =>
+    registerToolCommands('sql', [
+      { id: 'sql:new-connection', title: 'New Postgres connection', group: 'SQL', keywords: 'database add connect', anywhere: true, run: () => openModal(null) },
+    ]),
+  );
+
+  const isConnected = $derived(!!sessionId);
+  $effect(() => {
+    if (!isConnected) return;
+    return registerToolCommands('sql', [
+      { id: 'sql:new-query', title: 'New query', group: 'SQL', keywords: 'tab', run: () => { newQuery(); return showTab(activeTab); } },
+      { id: 'sql:run', title: 'Run everything in this query', group: 'SQL', keywords: 'execute go', run: () => queryTabs[activeTab]?.runAll() },
+      { id: 'sql:favorite', title: 'Run a favorite query…', group: 'SQL', keywords: 'history saved star', next: () => ({ title: 'Run a favorite query', placeholder: 'Type part of its name or text', list: favoritesToPick }) },
+      { id: 'sql:table', title: 'Open a table…', group: 'SQL', keywords: 'view rows data', next: () => ({ title: 'Open a table', placeholder: 'Which table?', list: tablesToPick }) },
+      { id: 'sql:tabs', title: 'Go to a query or table that is open…', group: 'SQL', keywords: 'tab switch', next: () => ({ title: 'Go to a tab', placeholder: 'Which tab?', list: tabsToPick }) },
+      { id: 'sql:database', title: 'Switch database…', group: 'SQL', keywords: 'use', next: () => ({ title: 'Switch database', placeholder: 'Which database?', list: databasesToPick }) },
+      { id: 'sql:history', title: 'Show or hide the query history', group: 'SQL', keywords: 'favorites panel', run: toggleHistory },
+      { id: 'sql:refresh', title: 'Refresh the table list', group: 'SQL', keywords: 'reload', run: loadSidebar },
+      { id: 'sql:close-tab', title: 'Close tab', group: 'SQL', keywords: 'query table', run: () => closeTab(activeTab) },
+      { id: 'sql:disconnect', title: 'Disconnect', group: 'SQL', keywords: 'connections leave', run: leave },
+    ]);
+  });
 </script>
 
 <ConnectionModal open={modalOpen} connection={editingConnection} onclose={() => (modalOpen = false)} />
@@ -198,7 +354,7 @@
         <button onclick={leave}>Disconnect</button>
       </div>
       <label class="db-picker">Database
-        <select value={database} onchange={switchDatabase}>
+        <select value={database} onchange={onDatabasePicked}>
           {#each databases as name}<option value={name}>{name}</option>{/each}
         </select>
       </label>
@@ -237,13 +393,14 @@
             <button class="tab-close" aria-label="Close {tab.title}" title="Close" onclick={() => closeTab(tab.id)}>×</button>
           </div>
         {/each}
-        <button class="new-query" onclick={newQuery} title="New query" aria-label="New query">+</button>
+        <button class="new-query" onclick={() => newQuery()} title="New query" aria-label="New query">+</button>
+        <button class="history-toggle" class:on={historyOpen} aria-pressed={historyOpen} title="Queries run on this connection, and your favorites" onclick={toggleHistory}>History</button>
       </div>
       <div class="tab-body">
         {#each tabs as tab (tab.id)}
           <div class="tab-page" style:display={activeTab === tab.id ? 'block' : 'none'}>
             {#if tab.type === 'query'}
-              <QueryTab {sessionId} />
+              <QueryTab bind:this={queryTabs[tab.id]} bind:sql={tab.sql} {sessionId} connectionId={connection.id} {database} />
             {:else}
               <TableTab
                 {sessionId}
@@ -260,6 +417,16 @@
         {/if}
       </div>
     </main>
+
+    {#if historyOpen}
+      <QueryHistory
+        connectionId={connection.id}
+        connectionName={connection.name}
+        {database}
+        onopen={openFromHistory}
+        onrun={runFromHistory}
+      />
+    {/if}
   </div>
 {/if}
 
@@ -380,6 +547,19 @@
   .tab-close:hover { color: var(--text-main); }
   .new-query { background: none; border: none; color: var(--text-muted); font-size: 16px; padding: 0 12px; }
   .new-query:hover { color: var(--text-main); }
+  /* Stays in view however many tabs there are. */
+  .history-toggle {
+    position: sticky;
+    right: 0;
+    margin-left: auto;
+    background: var(--bg-header);
+    border: none;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    color: var(--text-muted);
+  }
+  .history-toggle:hover { color: var(--text-main); }
+  .history-toggle.on { color: var(--border-focus); }
   .tab-body { flex: 1; min-height: 0; position: relative; }
   .tab-page { position: absolute; inset: 0; }
 </style>

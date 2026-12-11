@@ -4,14 +4,17 @@
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
 
-  import { activeTab, fileTabs } from "$lib/stores/fileTabStore";
+  import { activeTab, fileTabs, fileToShow } from "$lib/stores/fileTabStore";
   import { viewMode, sortConfig, sortFiles } from '$lib/stores/viewModeStore';
   import { settings } from '$lib/stores/settingsStore';
   import { directoryCache } from '$lib/stores/directoryCacheStore';
   import { watchFolder, refreshGitDecorations, markSeen, gitDecorations, decorationFor, folderKey } from '$lib/stores/gitDecorationStore';
   import { searchQuery, deepSearch, searchFocusRequest, clearSearch, startDeepSearch, type SearchHit } from '$lib/stores/fileSearchStore';
   import { currentView } from '$lib/stores/viewStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
+  import { whenFfmpegArrives } from '$lib/stores/ffmpegStore';
   import { pinnedItems } from '$lib/stores/pinnedStore';
+  import { openWithItem } from '$lib/stores/openWithStore';
 
   import FileGrid from './FileGrid.svelte';
   import FileListView from './FileListView.svelte';
@@ -25,11 +28,11 @@
   import { thumbnailLoader } from './hooks/useThumbnailLoader';
   import { openTerminalIn } from '$lib/stores/terminalStore';
   import AddToPlaylist from '../media/AddToPlaylist.svelte';
-  import { isAudioFile, joinPath, parentPath } from './hooks/fileUtils';
+  import { folderName as pathName, isAudioFile, isSamePath, isShown, joinPath, parentPath } from './hooks/fileUtils';
 
   import { getMenuOptions } from './hooks/useContextMenu';
-  import { canOpenInEditor, openFile, openInEditor, openWithDoubleClickAction, openWithDefaultApp, createItem, renameFile, deleteFiles } from './hooks/useFileActions';
-  import { copySelectedFiles, cutSelectedFiles, pasteFiles } from './hooks/useClipboardActions';
+  import { canOpenInEditor, openFile, openInEditor, openInLastApp, openWithDoubleClickAction, showInFolder, createItem, renameFile, deleteFiles } from './hooks/useFileActions';
+  import { copyPaths, copySelectedFiles, cutSelectedFiles, pasteFiles } from './hooks/useClipboardActions';
   import { handleKeyDown as onKeyDown } from './hooks/useKeyboardShortcuts';
   import type { KeyboardContext } from './hooks/useKeyboardShortcuts';
 
@@ -61,9 +64,14 @@
   let lastRefreshCounter: number | undefined = undefined;
   let forceRefreshListener: (() => void) | null = null;
 
-  $: visibleFiles = $settings.fileShowHidden
-    ? files
-    : files.filter(f => !f.name.startsWith('.'));
+  $: visibleFiles = files.filter(f => isShown(f, $settings.fileShowHidden));
+
+  // What's selected could be out of sight now, and Delete would still delete it.
+  let hiddenShown = $settings.fileShowHidden;
+  $: if ($settings.fileShowHidden !== hiddenShown) {
+    hiddenShown = $settings.fileShowHidden;
+    fileSelection.reset();
+  }
 
   $: allSortedFiles = sortFiles(visibleFiles, $sortConfig);
 
@@ -105,18 +113,22 @@
     searchPath = $activeTab?.path ?? null;
   }
 
-  // "Show in folder" from the results: select that item once its folder loads.
-  let pendingSelect: string | null = null;
-
   $: if ($activeTab?.path && ($activeTab.path !== lastLoadedPath || $activeTab.refreshCounter !== lastRefreshCounter)) {
-    loadFiles($activeTab.path, takePendingSelect());
+    loadFiles($activeTab.path, takeFileToShow($activeTab.path));
     lastRefreshCounter = $activeTab.refreshCounter;
   }
 
-  function takePendingSelect() {
-    const name = pendingSelect;
-    pendingSelect = null;
-    return name;
+  // "Show in Folder": select that item once its folder loads, or now if it's the one on screen.
+  $: if ($fileToShow && $activeTab && $activeTab.path === lastLoadedPath) {
+    const name = takeFileToShow($activeTab.path);
+    if (name) loadFiles($activeTab.path, name);
+  }
+
+  function takeFileToShow(folder: string): string | null {
+    const path = get(fileToShow);
+    if (!path || !isSamePath(parentPath(path), folder)) return null;
+    fileToShow.set(null);
+    return pathName(path);
   }
 
   function openHit(hit: SearchHit) {
@@ -125,14 +137,7 @@
   }
 
   function revealHit(hit: SearchHit) {
-    const parent = parentPath(hit.path);
-    clearSearch();
-    if (parent === $activeTab?.path) {
-      loadFiles(parent, hit.name);
-    } else {
-      pendingSelect = hit.name;
-      fileTabs.updateActivePath(parent);
-    }
+    showInFolder(hit.path);
   }
 
   // Whether the right-clicked item (or, on empty space, anything here) has a Git dot.
@@ -153,7 +158,7 @@
     unwatchGit = gitWatchedPath ? watchFolder(gitWatchedPath) : null;
   }
 
-  $: if ($settings.fileShowFolderSize && files.length > 0) {
+  $: if ($settings.fileShowFolderSize && visibleFiles.length > 0) {
     calculateFolderSizes();
   }
 
@@ -166,6 +171,21 @@
       }
     };
     window.addEventListener('force-file-refresh', forceRefreshListener);
+    const here = () => $activeTab?.path ?? '';
+    const removeCommands = registerToolCommands('files', [
+      { id: 'files:new-folder', title: 'New folder', group: 'File Manager', keywords: 'create directory', run: () => { creationType = 'folder'; } },
+      { id: 'files:new-file', title: 'New file', group: 'File Manager', keywords: 'create', run: () => { creationType = 'file'; } },
+      { id: 'files:terminal', title: 'Open a terminal in this folder', group: 'File Manager', keywords: 'shell console', run: () => openTerminalIn(here()) },
+      { id: 'files:open-with', title: 'Open this folder in an app…', group: 'File Manager', keywords: 'code editor with', run: () => { $openWithItem = { path: here(), name: pathName(here()), is_dir: true }; } },
+      { id: 'files:copy-path', title: "Copy this folder's path", group: 'File Manager', run: () => copyPaths([here()]) },
+      { id: 'files:refresh', title: 'Refresh', group: 'File Manager', keywords: 'reload', shortcut: 'F5', run: () => forceRefreshListener?.() },
+    ]);
+    // Videos that were listed without a thumbnail can have one now.
+    const stopWaiting = whenFfmpegArrives(() => thumbnailLoader.queueThumbnails(files));
+    return () => {
+      removeCommands();
+      stopWaiting();
+    };
   });
 
   onDestroy(() => {
@@ -182,7 +202,7 @@
     // next step instead of measuring folders that are no longer on screen.
     const run = ++folderSizeRun;
     const sizes = folderSizes;
-    const folders = files.filter(f => f.is_dir);
+    const folders = visibleFiles.filter(f => f.is_dir);
     for (const folder of folders) {
       if (run !== folderSizeRun) return;
       if (sizes.has(folder.path)) continue;
@@ -209,8 +229,15 @@
     if (!forceRefresh && !targetSelect) {
       const cached = directoryCache.get(path);
       if (cached) {
-        files = cached;
+        const justOpened = lastLoadedPath === null;
         lastLoadedPath = path;
+        if (justOpened) {
+          // Coming from the Recycle Bin. Files set while this is still being put on the
+          // page wouldn't be shown.
+          await tick();
+          if (path !== lastLoadedPath) return;
+        }
+        files = cached;
         fileSelection.reset();
         thumbnailLoader.queueThumbnails(files);
         folderSizes = new Map();
@@ -389,6 +416,15 @@
       return;
     }
 
+    if (action === 'copy_path') {
+      // With several items selected (including this one), all of them, in the order they're shown.
+      const names = !targetFileName ? []
+        : currentSelection.has(targetFileName) ? sortedFiles.map(f => f.name).filter(n => currentSelection.has(n))
+        : [targetFileName];
+      copyPaths(targetFileName ? names.map(n => joinPath(currentPath, n)) : [currentPath]);
+      return;
+    }
+
     if (action === 'new_folder') {
       creationType = 'folder';
       return;
@@ -424,6 +460,16 @@
       return;
     }
 
+    if (action === 'open_with') {
+      openWithItem.set(targetFile ?? { path: currentPath, name: pathName(currentPath), is_dir: true });
+      return;
+    }
+
+    if (action === 'open_in_last_app') {
+      openInLastApp(targetFile?.path ?? currentPath);
+      return;
+    }
+
     if (!targetFileName) return;
 
     if (action === 'paste_into' && targetFile?.is_dir) {
@@ -454,11 +500,6 @@
 
     if (action === 'open_in_editor' && targetFile) {
       openInEditor(targetFile);
-      return;
-    }
-
-    if (action === 'open_default' && targetFileName) {
-      await openWithDefaultApp({ path: joinPath(currentPath, targetFileName), name: targetFileName });
       return;
     }
 

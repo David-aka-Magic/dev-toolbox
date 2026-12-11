@@ -67,7 +67,7 @@
 
   async function remove() {
     if (!project) return;
-    if (!(await confirmAction(`Delete project "${project.name}" and all its tasks?`, { title: 'Delete', danger: true }))) return;
+    if (!(await confirmAction(`Delete project "${project.name}" and all its tasks?`, { title: 'Delete', confirm: 'Delete', danger: true }))) return;
     saving = true;
     try {
       await deleteProject(project.id);

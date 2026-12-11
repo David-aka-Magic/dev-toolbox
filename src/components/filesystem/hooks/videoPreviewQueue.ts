@@ -1,6 +1,7 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { get } from 'svelte/store';
 import { settings } from '$lib/stores/settingsStore';
+import { needsFfmpeg } from '$lib/stores/ffmpegStore';
 
 /**
  * Shared plumbing for video previews in the file grid.
@@ -122,8 +123,9 @@ async function run(job: Job) {
     url = convertFileSrc(filePath);
     urlCache.set(job.key, url);
   } catch (err) {
-    // Don't keep retrying a file ffmpeg can't read; a restart clears this.
-    failed.add(job.key);
+    // Don't keep retrying a file ffmpeg can't read; a restart clears this. Without ffmpeg
+    // it's not the file's fault, and it can be installed at any time.
+    if (!needsFfmpeg(err)) failed.add(job.key);
     console.warn('Video preview failed:', job.opts.path, err);
   }
   queued.delete(job.key);

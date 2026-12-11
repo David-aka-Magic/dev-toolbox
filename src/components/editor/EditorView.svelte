@@ -14,7 +14,8 @@
   import 'highlight.js/styles/vs2015.css';
   import { Fragment, Slice } from '@tiptap/pm/model';
   import { invoke } from '@tauri-apps/api/core';
-  import { editorTabs, activeEditorTabId, openFileInEditor } from '$lib/stores/editorStore';
+  import { derived } from 'svelte/store';
+  import { activeEditorTabId, closeEditorTab, editorTabs, newEditorTab, openFileInEditor } from '$lib/stores/editorStore';
   import { editorTextToFileText, PRESERVE_WHITESPACE } from '$lib/utils/editorText';
   import { settings } from '$lib/stores/settingsStore';
   import { currentView } from '$lib/stores/viewStore';
@@ -22,7 +23,8 @@
   import FilePickerModal from './FilePickerModal.svelte';
   import EditorSidebar from './EditorSideBar.svelte';
   import EditorStatusBar from './EditorStatusBar.svelte';
-  import { paletteOpen, registerToolCommands } from '$lib/stores/commandStore';
+  import { goTo } from '$lib/commands/goTo';
+  import { paletteOpen, registerToolCommands, type Command } from '$lib/stores/commandStore';
 
   const lowlight = createLowlight(common);
   
@@ -127,7 +129,30 @@ let showSidebar = true;
     document.addEventListener('keydown', handleGlobalKeydown, true);
     removeCommands = registerToolCommands('editor', [
       { id: 'editor:save', title: 'Save file', group: 'Editor', shortcut: 'Ctrl+S', run: saveFile },
-      { id: 'editor:open', title: 'Open file', group: 'Editor', shortcut: 'Ctrl+O', run: openFile },
+      { id: 'editor:open', title: 'Open with the file picker', group: 'Editor', keywords: 'file browse', shortcut: 'Ctrl+O', run: openFile },
+      { id: 'editor:save-as', title: 'Save as…', group: 'Editor', keywords: 'file copy name', run: () => { showSaveDialog = true; } },
+      { id: 'editor:new', title: 'New file in the Editor', group: 'Editor', keywords: 'tab untitled text', anywhere: true, run: newEditorTab },
+      { id: 'editor:close', title: 'Close tab', group: 'Editor', keywords: 'file', run: () => closeEditorTab($activeEditorTabId) },
+      {
+        id: 'editor:tabs', title: 'Go to a file that is open…', group: 'Editor', keywords: 'tab switch', anywhere: true,
+        next: () => ({
+          title: 'Go to a file that is open',
+          placeholder: 'Which file?',
+          list: derived([editorTabs, activeEditorTabId], ([$tabs, $active]) =>
+            $tabs.map((tab): Command => ({
+              id: `editor-tab:${tab.id}`,
+              title: tab.name + (tab.isDirty ? ' (not saved)' : ''),
+              group: 'Editor',
+              detail: tab.path ?? undefined,
+              shortcut: tab.id === $active ? 'In use' : undefined,
+              run: () => {
+                goTo('editor');
+                activeEditorTabId.set(tab.id);
+              },
+            })),
+          ),
+        }),
+      },
       { id: 'editor:sidebar', title: 'Toggle sidebar', group: 'Editor', shortcut: 'Ctrl+B', run: () => { showSidebar = !showSidebar; } },
       { id: 'editor:bold', title: 'Bold', group: 'Editor', run: toggleBold },
       { id: 'editor:italic', title: 'Italic', group: 'Editor', shortcut: 'Ctrl+I', run: toggleItalic },

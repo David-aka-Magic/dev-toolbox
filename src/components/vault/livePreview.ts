@@ -15,6 +15,8 @@ import {
 import type { SyntaxNode } from '@lezer/common';
 import { findColors, findLinks, findTags, isImageName, stripColors, textColorValue } from '$lib/utils/vaultLinks';
 import { filePathFromUrl } from '$lib/utils/fileLinks';
+import { taskIdFromUrl, unlinkedItemWords } from '$lib/utils/taskLinks';
+import type { TaskChip } from '$lib/stores/vaultTaskLinks';
 import { isCommandLanguage, isScriptLanguage } from '$lib/utils/terminalInput';
 import type { FileIconData } from '$lib/utils/fileIcons';
 
@@ -44,6 +46,11 @@ export type LivePreviewOptions = {
   movePicture?: (from: number, source: string) => void;
   /** Shows a picture larger, to zoom in on. */
   viewPicture: (src: string, name: string) => void;
+  /** What to show after a checklist item that's a task in the Planner. */
+  taskChip: (id: string) => TaskChip;
+  openTask: (id: string) => void;
+  /** Makes a Planner task from a checklist item, given its line and what's on it. */
+  sendTask: (line: number, text: string) => void;
 };
 
 export type FencedBlock = { code: string; language: string };
@@ -123,6 +130,59 @@ class CheckboxWidget extends WidgetType {
     // The text decides whether it's ticked, and the box is redrawn from that.
     box.addEventListener('click', (event) => event.preventDefault());
     return box;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** Stands in for the link to a task in the Planner, and says when it's due. */
+class TaskChipWidget extends WidgetType {
+  constructor(
+    readonly id: string,
+    readonly chip: TaskChip,
+    readonly options: LivePreviewOptions,
+  ) {
+    super();
+  }
+  eq(other: TaskChipWidget) {
+    return other.id === this.id && other.chip.label === this.chip.label && other.chip.title === this.chip.title && other.chip.look === this.chip.look;
+  }
+  toDOM() {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `cm-task-chip cm-task-chip-${this.chip.look}`;
+    chip.textContent = this.chip.label;
+    chip.title = this.chip.title;
+    chip.addEventListener('mousedown', (event) => event.preventDefault());
+    chip.addEventListener('click', () => this.options.openTask(this.id));
+    return chip;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** Shows at the end of a checklist item while it's pointed at. */
+class SendTaskWidget extends WidgetType {
+  constructor(readonly options: LivePreviewOptions) {
+    super();
+  }
+  eq() {
+    return true;
+  }
+  toDOM(view: EditorView) {
+    const send = document.createElement('button');
+    send.type = 'button';
+    send.className = 'cm-task-send';
+    send.textContent = 'Add to Planner';
+    send.title = 'Make this a task in the Planner too. Ticking one ticks the other';
+    send.addEventListener('mousedown', (event) => event.preventDefault());
+    send.addEventListener('click', () => {
+      const line = view.state.doc.lineAt(view.posAtDOM(send));
+      this.options.sendTask(line.number, line.text);
+    });
+    return send;
   }
   ignoreEvent() {
     return true;
@@ -377,10 +437,12 @@ class FileLinkIcon extends WidgetType {
   }
 }
 
-function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
+/** The decorations, and those of them the cursor and Backspace take as a whole. */
+function build(view: EditorView, options: LivePreviewOptions): { all: DecorationSet; whole: DecorationSet } {
   const { state } = view;
   const { doc } = state;
   const found: Range<Decoration>[] = [];
+  const whole: Range<Decoration>[] = [];
 
   // With the keyboard elsewhere, every line shows as finished.
   const activeLines = new Set<number>();
@@ -449,6 +511,14 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
     const url = node.getChild('URL');
     // Without both brackets, it isn't finished. A reference link has no URL to follow.
     if (marks.length < 2 || !url) return;
+    const taskId = taskIdFromUrl(doc.sliceString(url.from, url.to));
+    if (taskId) {
+      // Even on the cursor's line, as there's nothing in it to edit.
+      const chip = Decoration.replace({ widget: new TaskChipWidget(taskId, options.taskChip(taskId), options) }).range(node.from, node.to);
+      found.push(chip);
+      whole.push(chip);
+      return;
+    }
     const textFrom = marks[0].to;
     const textTo = marks[1].from;
     markLink(textFrom, textTo, doc.sliceString(url.from, url.to));
@@ -459,6 +529,7 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
   };
 
   const blocksWithTools = new Set<number>();
+  const itemsWithSend = new Set<number>();
 
   for (const { from, to } of view.visibleRanges) {
     syntaxTree(state).iterate({
@@ -516,6 +587,12 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
             if (!marker) break;
             const checked = /x/i.test(doc.sliceString(marker.from, marker.to));
             if (checked) mark(marker.to, ref.to, 'cm-task-done');
+            const itemLine = doc.lineAt(ref.from);
+            if (!itemsWithSend.has(itemLine.from) && unlinkedItemWords(itemLine.text)) {
+              itemsWithSend.add(itemLine.from);
+              lineClass(itemLine.from, 'cm-task-line');
+              found.push(Decoration.widget({ widget: new SendTaskWidget(options), side: 1 }).range(itemLine.to));
+            }
             // The brackets show only with the cursor right on them.
             const onMarker = view.hasFocus && state.selection.ranges.some((r) => r.from <= marker.to && r.to >= marker.from);
             if (!onMarker) {
@@ -632,7 +709,7 @@ function build(view: EditorView, options: LivePreviewOptions): DecorationSet {
       }
     }
   }
-  return Decoration.set(found, true);
+  return { all: Decoration.set(found, true), whole: Decoration.set(whole, true) };
 }
 
 // ── Tables ───────────────────────────────────────────────────────────────────
@@ -686,19 +763,22 @@ function tableBlocks(options: LivePreviewOptions): Extension {
 export function livePreview(options: LivePreviewOptions): Extension {
   const plugin = ViewPlugin.fromClass(
     class {
-      decorations: DecorationSet;
+      built: { all: DecorationSet; whole: DecorationSet };
       constructor(view: EditorView) {
-        this.decorations = build(view, options);
+        this.built = build(view, options);
       }
       update(update: ViewUpdate) {
         const links = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(linksChanged)));
         const parsed = syntaxTree(update.state) !== syntaxTree(update.startState);
         if (links || parsed || update.docChanged || update.viewportChanged || update.selectionSet || update.focusChanged) {
-          this.decorations = build(update.view, options);
+          this.built = build(update.view, options);
         }
       }
     },
-    { decorations: (plugin) => plugin.decorations },
+    {
+      decorations: (plugin) => plugin.built.all,
+      provide: (self) => EditorView.atomicRanges.of((view) => view.plugin(self)?.built.whole ?? Decoration.none),
+    },
   );
 
   const clicks = EditorView.domEventHandlers({

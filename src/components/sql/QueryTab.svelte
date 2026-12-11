@@ -2,13 +2,18 @@
   import hljs from 'highlight.js/lib/core';
   import sqlLanguage from 'highlight.js/lib/languages/sql';
   import DataGrid from './DataGrid.svelte';
+  import { recordSqlRun } from '$lib/stores/sqlHistoryStore';
   import { cancelQuery, runQuery, type QueryOutcome } from '$lib/stores/sqlStore';
 
   hljs.registerLanguage('sql', sqlLanguage);
 
-  let { sessionId }: { sessionId: string } = $props();
+  let {
+    sessionId,
+    connectionId,
+    database,
+    sql = $bindable(''),
+  }: { sessionId: string; connectionId: string; database: string; sql?: string } = $props();
 
-  let sql = $state('');
   let running = $state(false);
   let error = $state('');
   let outcome = $state<QueryOutcome | null>(null);
@@ -19,11 +24,35 @@
   const highlighted = $derived(hljs.highlight(sql + '\n', { language: 'sql' }).value);
   const result = $derived(outcome?.results[shown]);
 
-  async function run() {
-    if (running || !editor) return;
+  function run() {
+    if (!editor) return;
     const { selectionStart, selectionEnd } = editor;
-    const text = selectionStart !== selectionEnd ? sql.slice(selectionStart, selectionEnd) : sql;
-    if (!text.trim()) return;
+    runText(selectionStart !== selectionEnd ? sql.slice(selectionStart, selectionEnd) : sql);
+  }
+
+  /** Runs everything in the tab, whatever is selected. */
+  export function runAll() {
+    runText(sql);
+  }
+
+  export function focus() {
+    editor?.focus();
+  }
+
+  /** The query has run either way, so trouble with the list is only worth a line in the log. */
+  function record(run: Parameters<typeof recordSqlRun>[1], id: string) {
+    try {
+      recordSqlRun(id, run);
+    } catch (e) {
+      console.error('Could not save the query history:', e);
+    }
+  }
+
+  async function runText(text: string) {
+    if (running || !text.trim()) return;
+    // As they are now: another database may be open by the time it's done.
+    const ranOn = connectionId;
+    const started = { sql: text, database };
     running = true;
     error = '';
     outcome = null;
@@ -32,8 +61,10 @@
       outcome = await runQuery(sessionId, text);
       // The last statement is usually the one being asked about.
       shown = Math.max(0, outcome.results.length - 1);
+      record({ ...started, elapsedMs: outcome.elapsedMs, rows: outcome.results.at(-1)?.affected ?? null, error: null }, ranOn);
     } catch (e) {
       error = String(e);
+      record({ ...started, elapsedMs: null, rows: null, error }, ranOn);
     } finally {
       running = false;
     }

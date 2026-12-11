@@ -5,8 +5,11 @@
   import {
     tasks, taskLists,
     loadTasks, loadTaskLists,
-    createTask, updateTask, deleteTask, toggleTask, reorderTasks,
+    createTask, updateTask, deleteTask, toggleTask, reorderTasks, taskToOpen,
   } from '$lib/stores/plannerStore';
+  import { today } from '$lib/stores/dailyNoteStore';
+  import { addTasksToDay } from '$lib/stores/vaultTaskLinks';
+  import { addDays } from '$lib/utils/days';
   import type { Task, TaskList } from '$lib/stores/plannerStore';
 
   // ─── Props ───────────────────────────────────────────────────────────────────
@@ -180,6 +183,14 @@
 
   function closeDetail() { showDetail = false; detailTask = null; }
 
+  // A task picked in the Vault, once the tasks are here.
+  $effect(() => {
+    const task = $taskToOpen && $tasks.find(t => t.id === $taskToOpen);
+    if (!task) return;
+    taskToOpen.set(null);
+    untrack(() => openDetail(task));
+  });
+
   async function saveDetail() {
     if (!detailTask || !detailTitle.trim()) { detailError = 'Title is required.'; return; }
     detailSaving = true; detailError = '';
@@ -219,9 +230,8 @@
 
   function getDueBadge(task: Task): { text: string; cls: string } | null {
     if (!task.due_date) return null;
-    const todayStr    = new Date().toISOString().split('T')[0];
-    const tomorrow    = new Date(Date.now() + 86_400_000);
-    const tomorrowStr = tomorrow.toISOString().split('T')[0];
+    const todayStr    = $today;
+    const tomorrowStr = addDays(todayStr, 1);
     if (task.due_date < todayStr)    return { text: 'Overdue',  cls: 'overdue'  };
     if (task.due_date === todayStr)  return { text: 'Today',    cls: 'today'    };
     if (task.due_date === tomorrowStr) return { text: 'Tomorrow', cls: 'tomorrow' };
@@ -238,6 +248,27 @@
   async function handleDelete(taskId: string) {
     menuTaskId = null;
     await deleteTask(taskId);
+  }
+
+  // ─── Daily note ──────────────────────────────────────────────────────────────
+
+  const NOTICE_MS = 4000;
+  let notice      = $state('');
+  let noticeBad   = $state(false);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function addToNote(task: Task) {
+    menuTaskId = null;
+    clearTimeout(noticeTimer);
+    try {
+      await addTasksToDay([task], $today);
+      notice = "It's in today's note";
+      noticeBad = false;
+      noticeTimer = setTimeout(() => (notice = ''), NOTICE_MS);
+    } catch (e) {
+      notice = `It couldn't be added to today's note: ${e instanceof Error ? e.message : e}`;
+      noticeBad = true;
+    }
   }
 
   // ─── Mount ───────────────────────────────────────────────────────────────────
@@ -380,6 +411,8 @@
       />
     </div>
 
+    {#if notice}<p class="notice" class:bad={noticeBad} role="status">{notice}</p>{/if}
+
     <!-- ── Task list ── -->
     <div class="task-list">
 
@@ -443,6 +476,7 @@
             {#if menuTaskId === task.id}
               <div class="task-menu" role="presentation" onclick={(e) => e.stopPropagation()}>
                 <button onclick={() => openDetail(task)}>Edit</button>
+                <button onclick={() => addToNote(task)}>Add to today's note</button>
                 <button class="danger" onclick={() => handleDelete(task.id)}>Delete</button>
               </div>
             {/if}
@@ -530,6 +564,9 @@
   }
 
   .panel.resizing { user-select: none; }
+
+  .notice { margin: 0; padding: 6px 12px; font-size: 12px; color: #4ade80; }
+  .notice.bad { color: #f87171; }
 
   /* ── Resize handle ───────────────────────────────────────────────────────── */
   .resize-handle {

@@ -1,10 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 import { pinnedItems } from '$lib/stores/pinnedStore';
+import { savedCommands } from '$lib/stores/savedCommandStore';
 import { playlists } from '$lib/stores/playlistStore';
 import { get } from 'svelte/store';
 import { openFileInEditor } from '$lib/stores/editorStore';
 import { currentView } from '$lib/stores/viewStore';
-import { isAudioFile, isImageFile, isPdfFile, isVideoFile, joinPath } from './fileUtils';
+import { fileDragDrop } from './useFileDragDrop';
+import { RECYCLE_BIN, folderName, isAudioFile, isImageFile, isPdfFile, isSamePath, isVideoFile, joinPath, parentPath } from './fileUtils';
+import { confirmAction, showMessage } from '$lib/utils/confirmDialog';
+import { openWithApps, type App, type OpenWithItem } from '$lib/stores/openWithStore';
+import { clearSearch } from '$lib/stores/fileSearchStore';
+import { activeTab, fileTabs, fileToShow } from '$lib/stores/fileTabStore';
 import { openMediaInNewWindow } from '$lib/utils/openMediaWindow';
 import { directoryCache } from '$lib/stores/directoryCacheStore';
 import { explorerRecentFiles } from '$lib/stores/recentFileStore';
@@ -43,6 +49,33 @@ export async function canOpenInEditor(file: { path: string; name: string }): Pro
   const slow = new Promise<null>((resolve) => setTimeout(() => resolve(null), 250));
   const check = invoke<boolean | null>('is_text_file', { path: file.path }).catch(() => null);
   return (await Promise.race([check, slow])) ?? guess;
+}
+
+/** Opens a file or folder in an app from the Open With window. */
+export async function openInApp(app: App, item: OpenWithItem) {
+  try {
+    await invoke('open_with_app', { app: app.path, path: item.path });
+    if (item.is_dir) openWithApps.setLast(app);
+    else rememberOpened(item);
+  } catch (e) {
+    showMessage(String(e), { title: `Couldn't open it in ${app.name}` });
+  }
+}
+
+/** Opens a file in one of the apps that Windows has for its type. */
+export async function openInFileApp(app: { id: string; name: string }, item: OpenWithItem) {
+  try {
+    await invoke('open_with_file_app', { id: app.id, path: item.path });
+    rememberOpened(item);
+  } catch (e) {
+    showMessage(String(e), { title: `Couldn't open it in ${app.name}` });
+  }
+}
+
+/** Opens a folder in the app that the last one was opened in, which the menus show. */
+export function openInLastApp(folder: string) {
+  const { last } = get(openWithApps);
+  if (last) openInApp(last, { path: folder, name: folderName(folder), is_dir: true });
 }
 
 export async function openWithDefaultApp(file: { path: string; name: string }) {
@@ -87,6 +120,24 @@ export async function openInEditor(file: any) {
   }
 }
 
+/** Goes to the folder something is in, with it selected. */
+export function showInFolder(path: string) {
+  // Or a search could be hiding it.
+  clearSearch();
+  fileToShow.set(path);
+  const folder = parentPath(path);
+  if (!isSamePath(folder, get(activeTab)?.path ?? '')) fileTabs.updateActivePath(folder);
+}
+
+/**
+ * Shows what's in a folder now, if it's the one on screen. For changes made outside of
+ * the main view, which is told to with an event. The Recycle Bin gets what's deleted.
+ */
+export async function refreshIfShown(folder: string) {
+  const shown = get(activeTab)?.path ?? '';
+  if (shown === RECYCLE_BIN || isSamePath(shown, folder)) window.dispatchEvent(new CustomEvent('force-file-refresh'));
+}
+
 export async function deleteFiles(
   filesToDelete: string[],
   currentPath: string,
@@ -105,6 +156,7 @@ export async function deleteFiles(
       await invoke('delete_item', { path: joinPath(currentPath, fileName) });
       pinnedItems.deleted(joinPath(currentPath, fileName));
       playlists.deleted(joinPath(currentPath, fileName));
+      fileTabs.deleted(joinPath(currentPath, fileName));
     } catch (err) {
       failures.push(`${fileName}: ${err}`);
     }
@@ -116,6 +168,33 @@ export async function deleteFiles(
   if (failures.length > 0) {
     alert('Could not delete:\n' + failures.join('\n'));
   }
+}
+
+/** Deletes what's being dragged out of a folder, when it's let go over the Recycle Bin. */
+export async function deleteDragged(folder: string | undefined) {
+  const names = get(fileDragDrop).draggedFiles;
+  fileDragDrop.handleDragEnd();
+  if (!folder) return;
+  await deleteFiles(names, folder, async () => {
+    window.dispatchEvent(new CustomEvent('force-file-refresh'));
+  });
+}
+
+/** Deletes everything in the Recycle Bin for good, after asking. */
+export async function emptyRecycleBin() {
+  const title = 'Empty Recycle Bin';
+  try {
+    const items = await invoke<{ id: string }[]>('recycle_bin_list');
+    if (!items.length) return void showMessage('The Recycle Bin is already empty.', { title });
+    const what = items.length === 1 ? 'the 1 item' : `all ${items.length} items`;
+    const sure = await confirmAction(`Delete ${what} in the Recycle Bin for good?\n\nThis can't be undone.`, { title, confirm: 'Empty', danger: true });
+    if (!sure) return;
+    const problems = await invoke<string[]>('recycle_bin_delete', { ids: items.map((item) => item.id) });
+    if (problems.length) showMessage(problems.join('\n'), { title: "Some things couldn't be deleted" });
+  } catch (err) {
+    showMessage(String(err), { title: "The Recycle Bin couldn't be emptied" });
+  }
+  refreshIfShown(RECYCLE_BIN);
 }
 
 export async function createItem(
@@ -171,7 +250,9 @@ export async function renameFile(
   try {
     await invoke('rename_item', { path: oldPath, newName });
     pinnedItems.renamed(oldPath, newName);
+    savedCommands.renamed(oldPath, newName);
     playlists.renamed(oldPath, newName);
+    fileTabs.renamed(oldPath, joinPath(currentPath, newName));
     directoryCache.invalidate(currentPath);
     await reloadFn(currentPath, newName, true);
   } catch (err) {

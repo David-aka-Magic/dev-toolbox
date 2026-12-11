@@ -2,6 +2,7 @@ import { derived, get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { settings } from '$lib/stores/settingsStore';
 import { stickyNotes, updateStickyNote } from '$lib/stores/stickyNoteStore';
+import { graphColorsFile, parseGraphColors, type GraphColors } from '$lib/utils/graphColors';
 import { detectLineEnding, editorTextToFileText } from '$lib/utils/editorText';
 import {
   noteName,
@@ -15,9 +16,10 @@ import {
   type VaultColor,
 } from '$lib/utils/vaultLinks';
 
-type VaultContents = { root: string; nodes: string[]; notes: TextNote[]; images: string[]; colors: string | null };
+type VaultContents = { root: string; nodes: string[]; notes: TextNote[]; images: string[]; colors: string | null; graph: string | null };
 
 const COLORS_FILE = '.vault-colors.json';
+const GRAPH_FILE = '.vault-graph.json';
 
 export const vaultRoot = writable('');
 export const vaultNodes = writable<string[]>([]);
@@ -25,6 +27,8 @@ export const vaultNotes = writable<TextNote[]>([]);
 export const vaultImages = writable<string[]>([]);
 /** This vault's own named text colors. */
 export const vaultColors = writable<VaultColor[]>([]);
+/** The colors chosen for circles in this vault's graph. */
+export const graphColors = writable<GraphColors>(new Map());
 /** Goes up when a note's text was changed by something other than typing. */
 export const openNoteVersion = writable(0);
 /** A line for the editor showing that note to go to. */
@@ -252,6 +256,14 @@ async function flushEditors() {
   await Promise.all([...editorFlushes].map((flush) => flush()));
 }
 
+/** Changes a note's text in the editor showing it. Returns false if that editor isn't. */
+export type EditorEdit = (path: string, change: (text: string) => string, undoable: boolean) => boolean;
+const editorEdits = new Set<EditorEdit>();
+export function addEditorEdit(edit: EditorEdit) {
+  editorEdits.add(edit);
+  return () => editorEdits.delete(edit);
+}
+
 /** The folder the Vault is in, whether or not it has been read yet. */
 export async function vaultFolder(): Promise<string> {
   return get(settings).vaultPath || (await invoke<string>('vault_default_root'));
@@ -260,9 +272,25 @@ export async function vaultFolder(): Promise<string> {
 let restoredFor: string | null = null;
 let rememberingLayout = false;
 
+// One at a time, so that an older look at the vault can't replace a newer one.
+let loads: Promise<void> = Promise.resolve();
+
 /** Reads the vault again, picking up changes made outside the app. */
-export async function loadVault() {
+export function loadVault(): Promise<void> {
+  const loading = loads.then(readVault);
+  loads = loading.catch(() => {});
+  return loading;
+}
+
+/** Settles once nothing is being read and everything typed so far is saved. */
+export async function vaultReady() {
+  await loads;
   await flushEditors();
+}
+
+async function readVault() {
+  await flushEditors();
+  await graphSaves;
   const root = await vaultFolder();
   const contents = await invoke<VaultContents>('vault_load', { root });
 
@@ -275,6 +303,7 @@ export async function loadVault() {
   vaultNotes.set(contents.notes);
   vaultImages.set(contents.images);
   showColors(parseVaultColors(contents.colors));
+  graphColors.set(parseGraphColors(contents.graph));
 
   if (restoredFor !== root) {
     restoredFor = root;
@@ -347,6 +376,31 @@ export async function renameVaultColor(name: string, newName: string): Promise<n
   return changed;
 }
 
+/** Settles once the graph's colors are on the disk. Saved one at a time, so the last choice wins. */
+let graphSaves: Promise<void> = Promise.resolve();
+
+function saveGraphColors(): Promise<void> {
+  const root = get(vaultRoot);
+  const content = graphColorsFile(get(graphColors));
+  const saving = graphSaves.then(() => invoke<void>('vault_write_note', { root, path: GRAPH_FILE, content }));
+  graphSaves = saving.catch((e) => console.error("Could not save the graph's colors:", e));
+  return saving;
+}
+
+/**
+ * Colors a circle in the graph, or with null, lets it have its automatic color again. Not
+ * saved while a color is still being picked.
+ */
+export async function setGraphColor(path: string, color: string | null, save = true) {
+  graphColors.update((colors) => {
+    const next = new Map(colors);
+    if (color) next.set(path, color);
+    else next.delete(path);
+    return next;
+  });
+  if (save) await saveGraphColors();
+}
+
 export function noteText(path: string): string | null {
   return get(vaultNotes).find((note) => note.path === path)?.content ?? null;
 }
@@ -358,6 +412,20 @@ export async function saveNote(path: string, editorText: string) {
   if (text === old) return;
   await invoke('vault_write_note', { root: get(vaultRoot), path, content: text });
   vaultNotes.update((notes) => notes.map((note) => (note.path === path ? { ...note, content: text } : note)));
+}
+
+/**
+ * Changes part of a note from outside its editor. If it's showing, the change is made there,
+ * so that the cursor stays put and nothing being typed is lost.
+ */
+export async function editNote(path: string, change: (text: string) => string, undoable: boolean) {
+  await vaultReady();
+  for (const edit of editorEdits) if (edit(path, change, undoable)) return;
+  const old = noteText(path);
+  if (old === null) throw new Error(`${noteName(path)} isn't in the vault any more.`);
+  await saveNote(path, change(old.replace(/\r\n?/g, '\n')));
+  // An editor may have opened it meanwhile.
+  openNoteVersion.update((version) => version + 1);
 }
 
 /** Saves a picture into the vault and returns where it went. */
@@ -500,6 +568,13 @@ export async function moveEntry(path: string, parent: string, name: string): Pro
     } catch {
       failures.push('a sticky note');
     }
+  }
+
+  // Circles in the graph keep their colors.
+  const colors = get(graphColors);
+  if ([...colors.keys()].some((old) => moved(old) !== old)) {
+    graphColors.set(new Map([...colors].map(([old, color]) => [moved(old), color])));
+    await saveGraphColors().catch(() => {});
   }
 
   // The files are in their new places, so the tabs have to be before the vault is read again.

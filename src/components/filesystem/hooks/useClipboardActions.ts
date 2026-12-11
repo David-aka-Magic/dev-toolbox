@@ -23,6 +23,15 @@ export function cutSelectedFiles(currentPath: string | undefined) {
   clipboard.cut(filePaths, fileNames, currentPath);
 }
 
+/** Puts where things are on the clipboard as text, one on each line. */
+export async function copyPaths(paths: string[]) {
+  try {
+    await navigator.clipboard.writeText(paths.join('\n'));
+  } catch (err) {
+    alert(`Could not copy the path: ${err}`);
+  }
+}
+
 let isPasting = false;
 
 export async function pasteFiles(

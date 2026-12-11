@@ -106,7 +106,7 @@
       : uses
         ? `It's used in ${uses} note${uses === 1 ? '' : 's'}. That text will show as you typed it, braces included, until a color with this name is added again.`
         : `It isn't used in any note.`;
-    if (!(await confirmAction(`Delete the color “${color.name}”?\n\n${result}`, { title: 'Delete color', danger: true }))) return;
+    if (!(await confirmAction(`Delete the color “${color.name}”?\n\n${result}`, { title: 'Delete color', confirm: 'Delete', danger: true }))) return;
     attempt(() => deleteVaultColor(color.name));
   }
 

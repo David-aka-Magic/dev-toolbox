@@ -2,13 +2,24 @@
   import RequestPanel from './RequestPanel.svelte';
   import ResponsePanel from './ResponsePanel.svelte';
   import CollectionsSidebar from './CollectionsSideBar.svelte';
+  import EnvironmentsModal from './EnvironmentsModal.svelte';
   import { apiStore } from '$lib/stores/apiStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
+  import { activeEnvironment, environments } from '$lib/stores/environmentStore';
 
   let showSidebar = $state(true);
+  let showEnvironments = $state(false);
 
   function toggleSidebar() {
     showSidebar = !showSidebar;
   }
+
+  $effect(() =>
+    registerToolCommands('api', [
+      { id: 'api:environments', title: 'Edit API environments', group: 'API Tester', keywords: 'variables', anywhere: true, run: () => { showEnvironments = true; } },
+      { id: 'api:sidebar', title: 'Show or hide collections', group: 'API Tester', keywords: 'side bar saved history', run: toggleSidebar },
+    ]),
+  );
 
   function handleNewRequest() {
     apiStore.createNewRequest();
@@ -33,11 +44,25 @@
         <span class="icon">+</span>
         <span>New Request</span>
       </button>
+
+      <div class="environment">
+        <select
+          aria-label="Environment"
+          title="Where requests are sent, and which values {'{{variables}}'} get"
+          value={$activeEnvironment.id}
+          onchange={(e) => environments.use(e.currentTarget.value)}
+        >
+          {#each $environments.environments as { id, name } (id)}
+            <option value={id}>{name || 'Unnamed'}</option>
+          {/each}
+        </select>
+        <button class="toolbar-btn" onclick={() => (showEnvironments = true)}>Environments</button>
+      </div>
     </div>
 
     <div class="panels-container">
       <div class="request-section">
-        <RequestPanel />
+        <RequestPanel onenvironments={() => (showEnvironments = true)} />
       </div>
       <div class="response-section">
         <ResponsePanel />
@@ -45,6 +70,10 @@
     </div>
   </div>
 </div>
+
+{#if showEnvironments}
+  <EnvironmentsModal onclose={() => (showEnvironments = false)} />
+{/if}
 
 <style>
   .api-tester {
@@ -106,6 +135,32 @@
 
   .new-btn:hover {
     background: #2563eb;
+  }
+
+  .environment {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  .environment select {
+    max-width: 180px;
+    padding: 6px 10px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-main);
+    font-size: 13px;
+    cursor: pointer;
+    outline: none;
+  }
+
+  .environment select:focus {
+    border-color: var(--border-focus);
+  }
+
+  .environment option {
+    background: var(--bg-panel);
   }
 
   .icon {

@@ -15,6 +15,8 @@ const ATTACHMENTS_FOLDER: &str = "attachments";
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
 /// The vault's own named text colors. Starting with a dot keeps it out of the notes.
 const COLORS_FILE: &str = ".vault-colors.json";
+/// The colors chosen for circles in the graph.
+const GRAPH_FILE: &str = ".vault-graph.json";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +36,8 @@ pub struct VaultContents {
     images: Vec<String>,
     /// What's in the colors file, if there is one.
     colors: Option<String>,
+    /// The same for the graph's file.
+    graph: Option<String>,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -140,9 +144,10 @@ fn walk(root: &Path, relative: &str, contents: &mut VaultContents) -> Result<(),
 
 fn load(root: &str) -> Result<VaultContents, String> {
     fs::create_dir_all(root).map_err(|e| format!("Couldn't open the vault at {root}: {e}"))?;
-    let mut contents = VaultContents { root: root.to_string(), nodes: vec![], notes: vec![], images: vec![], colors: None };
+    let mut contents = VaultContents { root: root.to_string(), nodes: vec![], notes: vec![], images: vec![], colors: None, graph: None };
     walk(Path::new(root), "", &mut contents)?;
     contents.colors = fs::read_to_string(Path::new(root).join(COLORS_FILE)).ok();
+    contents.graph = fs::read_to_string(Path::new(root).join(GRAPH_FILE)).ok();
     Ok(contents)
 }
 
@@ -309,12 +314,14 @@ mod tests {
     }
 
     #[test]
-    fn the_colors_file_loads_but_isnt_a_note() {
+    fn the_color_files_load_but_arent_notes() {
         let vault = TempVault::new();
         assert_eq!(load(&vault.0).unwrap().colors, None);
         write_note(&vault.0, COLORS_FILE, "{}").unwrap();
+        write_note(&vault.0, GRAPH_FILE, "{ }").unwrap();
         let contents = load(&vault.0).unwrap();
         assert_eq!(contents.colors.as_deref(), Some("{}"));
+        assert_eq!(contents.graph.as_deref(), Some("{ }"));
         assert!(contents.notes.is_empty());
     }
 

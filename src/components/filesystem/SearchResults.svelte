@@ -6,7 +6,11 @@
   import { getDisplayName, isAudioFile } from './hooks/fileUtils';
   import FileIcon from '../ui/FileIcon.svelte';
   import HistoryButtons from './HistoryButtons.svelte';
-  import { canOpenInEditor, openInEditor, openWithDefaultApp } from './hooks/useFileActions';
+  import { topBar } from './hooks/topBar';
+  import { copyPaths } from './hooks/useClipboardActions';
+  import { canOpenInEditor, openInEditor, openInLastApp } from './hooks/useFileActions';
+  import { openWithOptions } from './hooks/useContextMenu';
+  import { openWithItem } from '$lib/stores/openWithStore';
   import ContextMenu from '../ui/ContextMenu.svelte';
 
   /**
@@ -90,10 +94,11 @@
             ? [
                 { label: 'Open in New Tab', action: 'open_new_tab' },
                 { label: 'Open Terminal Here', action: 'open_terminal' },
+                ...openWithOptions(),
               ]
             : [
                 ...(menu.canEdit ? [{ label: 'Open in Editor', action: 'open_in_editor' }] : []),
-                { label: 'Open with Default App', action: 'open_default' },
+                { label: 'Open With…', action: 'open_with' },
                 ...(isAudioFile(menu.hit.name) ? [{ label: 'Add to Playlist…', action: 'add_to_playlist' }] : []),
               ]),
           { label: 'Show in Folder', action: 'reveal' },
@@ -112,16 +117,17 @@
     else if (action === 'open_new_tab') fileTabs.addTab(hit.path);
     else if (action === 'open_terminal') openTerminalIn(hit.path);
     else if (action === 'open_in_editor') openInEditor(hit);
-    else if (action === 'open_default') await openWithDefaultApp(hit);
+    else if (action === 'open_with') openWithItem.set(hit);
+    else if (action === 'open_in_last_app') openInLastApp(hit.path);
     else if (action === 'reveal') onreveal(hit);
-    else if (action === 'copy_path') await navigator.clipboard.writeText(hit.path).catch(() => {});
+    else if (action === 'copy_path') await copyPaths([hit.path]);
     else if (action === 'add_to_playlist') onaddtoplaylist(hit);
     else if (action === 'details') ondetails(hit);
   }
 </script>
 
 <div class="results" role="presentation" oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
-  <div class="status">
+  <div class="status" use:topBar>
     <HistoryButtons />
     {#if search.error}
       <span class="error">{search.error}</span>
@@ -157,7 +163,7 @@
     {#if !search.running && !search.error && search.hits.length === 0}
       <div class="empty">
         <p>No matches below this folder.</p>
-        <p class="muted">Folders skipped while searching: AppData, node_modules, build output and hidden (dot) folders.</p>
+        <p class="muted">Folders skipped while searching: AppData, node_modules, {$settings.fileShowHidden ? '.git and build output' : 'build output and hidden folders'}.</p>
       </div>
     {/if}
     {#each search.hits as hit, i (hit.path)}

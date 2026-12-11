@@ -4,6 +4,7 @@
   import { tick, onDestroy } from "svelte";
   import ViewModeSelector from './ViewModeSelector.svelte';
   import PinnedButton from './PinnedButton.svelte';
+  import { RECYCLE_BIN, folderName as nameOf } from './hooks/fileUtils';
   import { searchQuery, deepSearch, searchFocusRequest, setQuery, startDeepSearch, clearSearch } from '$lib/stores/fileSearchStore';
 
   /**
@@ -18,8 +19,10 @@
   let dragOverCrumb: number | null = null;
 
   $: currentPath = $activeTab?.path ?? "";
+  // It has no folders to show the way to or search in, and is always a list.
+  $: inBin = currentPath === RECYCLE_BIN;
   $: parts = currentPath ? currentPath.split(/[\\/]/).filter(p => p !== "") : [];
-  $: folderName = parts.length ? parts[parts.length - 1] : "this folder";
+  $: folderName = parts.length ? nameOf(currentPath) : "this folder";
   $: searching = $searchQuery.trim() !== "";
   $: typedPath = isInputMode && looksLikePath(text);
 
@@ -80,7 +83,7 @@
 
   /** Click on the bar: edit the search if there is one, otherwise the path (all selected, so typing replaces it). */
   function enableInput() {
-    text = searching ? $searchQuery : currentPath;
+    text = searching ? $searchQuery : inBin ? "" : currentPath;
     focusInput();
   }
 
@@ -104,7 +107,7 @@
         clearSearch();
         fileTabs.updateActivePath(v);
         isInputMode = false;
-      } else if (currentPath) {
+      } else if (currentPath && !inBin) {
         startDeepSearch(currentPath);
       }
     } else if (e.key === "Escape") {
@@ -213,7 +216,7 @@
           spellcheck="false"
           aria-label="Path or search"
         />
-        {#if searching && !typedPath && !$deepSearch}
+        {#if searching && !typedPath && !$deepSearch && !inBin}
           <button class="bar-btn" on:mousedown|preventDefault on:click={() => currentPath && startDeepSearch(currentPath)} title="Search subfolders too (Enter)">↵</button>
         {/if}
       {:else if searching}
@@ -236,7 +239,7 @@
               class="crumb"
               class:last={i === parts.length - 1}
               class:alone={i === parts.length - 1 && hiddenCount === parts.length - 1}
-              title={part}
+              title={inBin ? folderName : part}
               class:drag-over={dragOverCrumb === i}
               on:click|stopPropagation={() => navigateTo(i)}
               on:dragenter={(e) => handleCrumbDragEnter(e, i)}
@@ -244,7 +247,7 @@
               on:dragleave={handleCrumbDragLeave}
               on:drop={(e) => handleCrumbDrop(e, i)}
             >
-              {part}
+              {inBin ? folderName : part}
             </button>
             <span class="divider">›</span>
           {/each}
@@ -253,9 +256,11 @@
       {/if}
     </div>
 
-    <PinnedButton />
+    {#if !inBin}
+      <PinnedButton />
 
-    <ViewModeSelector />
+      <ViewModeSelector />
+    {/if}
 </div>
 
 <style>

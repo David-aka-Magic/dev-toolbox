@@ -1,5 +1,6 @@
 import { get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
+import { deleteSqlHistory } from '$lib/stores/sqlHistoryStore';
 
 /** A saved connection. Its password, if remembered, is in Windows Credential Manager. */
 export type SqlConnection = {
@@ -43,6 +44,9 @@ const STORAGE_KEY = 'sql-connections';
 export const sqlConnections = writable<SqlConnection[]>(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]'));
 sqlConnections.subscribe((all) => localStorage.setItem(STORAGE_KEY, JSON.stringify(all)));
 
+/** A connection that another tool wants opened. */
+export const sqlToOpen = writable<SqlConnection | null>(null);
+
 // Passwords entered without "remember" last until the app closes.
 const passwordsThisRun = new Map<string, string>();
 
@@ -75,6 +79,7 @@ export async function deleteConnection(id: string) {
   rememberForThisRun(id, null);
   await forgetPassword(id);
   sqlConnections.set(get(sqlConnections).filter((c) => c.id !== id));
+  deleteSqlHistory(id);
 }
 
 export const savePassword = (connectionId: string, password: string) =>

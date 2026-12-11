@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import Modal from '../ui/Modal.svelte';
+  import { continueChecklist } from '$lib/utils/checklist';
   import { fitsDimensions, fullNotice, trimToFit } from '$lib/utils/noteFit';
   import { settings } from '$lib/stores/settingsStore';
   import { NOTE_COLORS, NOTE_SIZES, type StickyNoteSize } from '$lib/stores/stickyNoteStore';
@@ -124,7 +125,8 @@
           bind:this={textarea}
           value={text}
           oninput={onInput}
-          placeholder="Write your note..."
+          onkeydown={(e) => continueChecklist(e, e.currentTarget)}
+          placeholder={'Write your note...\n\nStart a line with - [ ] to make a checklist.'}
           aria-label="Note text"
           spellcheck="false"
         ></textarea>

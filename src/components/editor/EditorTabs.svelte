@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { confirmAction } from '$lib/utils/confirmDialog';
-  import { editorTabs, activeEditorTabId } from '$lib/stores/editorStore';
+  import { activeEditorTabId, closeEditorTab, editorTabs, newEditorTab } from '$lib/stores/editorStore';
   import { tick } from 'svelte';
 
   let editingId: string | null = null;
@@ -16,21 +15,9 @@
     }
   }
 
-  async function close(e: Event, id: string) {
+  function close(e: Event, id: string) {
     e.stopPropagation();
-    const tab = $editorTabs.find(t => t.id === id);
-    if (tab?.isDirty) {
-      if (!(await confirmAction(`Close "${tab.name}" without saving?`, { title: 'Unsaved changes', danger: true }))) return;
-    }
-    
-    if ($editorTabs.length === 1) return;
-    
-    const remaining = $editorTabs.filter(t => t.id !== id);
-    editorTabs.set(remaining);
-    
-    if ($activeEditorTabId === id) {
-      activeEditorTabId.set(remaining[remaining.length - 1].id);
-    }
+    closeEditorTab(id);
   }
 
   async function startEditing(id: string, currentName: string) {
@@ -59,18 +46,6 @@
     if (e.key === 'Enter' || e.key === ' ') {
       activeEditorTabId.set(id);
     }
-  }
-
-  function addTab() {
-    const newTab = {
-      id: crypto.randomUUID(),
-      name: 'Untitled',
-      path: null,
-      content: '',
-      isDirty: false
-    };
-    editorTabs.update(tabs => [...tabs, newTab]);
-    activeEditorTabId.set(newTab.id);
   }
 </script>
 
@@ -114,7 +89,7 @@
   </div>
 
   <div class="static-area" data-tauri-drag-region>
-    <button class="add-btn" on:click={addTab}>+</button>
+    <button class="add-btn" on:click={newEditorTab}>+</button>
   </div>
 
 </div>

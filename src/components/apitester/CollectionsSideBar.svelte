@@ -40,7 +40,7 @@
   }
 
   async function deleteCollection(collectionId: string) {
-    if (await confirmAction('Delete this collection and all its requests?', { title: 'Delete', danger: true })) {
+    if (await confirmAction('Delete this collection and all its requests?', { title: 'Delete', confirm: 'Delete', danger: true })) {
       apiStore.deleteCollection(collectionId);
     }
   }
@@ -64,7 +64,7 @@
   }
 
   async function clearHistory() {
-    if (await confirmAction('Clear all history?')) {
+    if (await confirmAction('Clear all history?', { confirm: 'Clear' })) {
       apiStore.clearHistory();
     }
   }
