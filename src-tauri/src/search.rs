@@ -203,7 +203,7 @@ struct Batch {
 }
 
 /// Folders never worth searching: huge, generated, or system-only.
-fn skip_dir(name: &str, path: &Path) -> bool {
+pub(crate) fn skip_dir(name: &str, path: &Path) -> bool {
     let lower = name.to_lowercase();
     // AppData is mostly caches and temp files (often 100,000+ folders). It's only
     // skipped when met along the way: starting a search inside it still works.

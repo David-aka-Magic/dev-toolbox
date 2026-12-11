@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { apiStore } from '$lib/stores/apiStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
   import { activeEnvironment, variableValues } from '$lib/stores/environmentStore';
   import { settings } from '$lib/stores/settingsStore';
   import { fillInUrl, hasVariables, prepareRequest } from '$lib/utils/apiVariables';
@@ -109,6 +110,12 @@
       isLoading = false;
     }
   }
+
+  $effect(() =>
+    registerToolCommands('api', [
+      { id: 'api:send', title: 'Send the request', group: 'API Tester', keywords: 'run go', run: sendRequest },
+    ]),
+  );
 
   function getMethodColor(method: string): string {
     const colors: Record<string, string> = {

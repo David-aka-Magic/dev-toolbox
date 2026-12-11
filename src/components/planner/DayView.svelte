@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { events } from '$lib/stores/plannerStore';
+  import { openDay } from '$lib/stores/dailyNoteStore';
   import EventModal from './EventModal.svelte';
   import GanttStrip from './GanttStrip.svelte';
   import type { Event as PlannerEvent } from '$lib/stores/plannerStore';
@@ -206,6 +207,19 @@
   }
 
   function closeModal() { showModal = false; editEvent = null; }
+
+  // ─── Daily note ──────────────────────────────────────────────────────────────
+
+  let noteError = $state('');
+
+  async function openNote() {
+    noteError = '';
+    try {
+      await openDay(fmtDate(date));
+    } catch (e) {
+      noteError = `The note couldn't be opened: ${e instanceof Error ? e.message : e}`;
+    }
+  }
 </script>
 
 <svelte:window onmousemove={onWindowMouseMove} onmouseup={onWindowMouseUp} />
@@ -225,6 +239,8 @@
     <span class="dow" class:today-text={isToday(date)}>{DAY_NAMES[date.getDay()]}</span>
     <span class="date-num" class:today-badge={isToday(date)}>{date.getDate()}</span>
     <span class="month-yr">{MONTH_ABR[date.getMonth()]} {date.getFullYear()}</span>
+    <button class="note-btn" onclick={openNote} title="Open this day's note in the Vault, or start one">Daily note</button>
+    {#if noteError}<span class="note-error" role="alert">{noteError}</span>{/if}
   </div>
 
   <!-- ── All-day events ── -->
@@ -385,6 +401,19 @@
     font-size: 0.9rem;
     color: var(--text-muted);
   }
+
+  .note-btn {
+    margin-left: 6px;
+    padding: 4px 10px;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-main);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .note-btn:hover { border-color: var(--border-focus); }
+  .note-error { color: #f87171; font-size: 12px; }
 
   /* ── All-day row ─────────────────────────────────────────────────────── */
   .allday-row {

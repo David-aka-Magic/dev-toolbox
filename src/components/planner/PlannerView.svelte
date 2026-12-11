@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { calendarView, selectedDate, loadEvents } from '$lib/stores/plannerStore';
+  import { calendarView, dayToShow, selectedDate, loadEvents, taskToOpen } from '$lib/stores/plannerStore';
   import { loadProjects, projects } from '$lib/stores/ganttStore';
   import { hiddenGanttProjects, loadGanttCalendar, setGanttProjectShown } from '$lib/stores/ganttCalendarStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
   import { currentView } from '$lib/stores/viewStore';
   import Checkbox from '../ui/forms/Checkbox.svelte';
   import CalendarView from './CalendarView.svelte';
   import WeekView from './WeekView.svelte';
   import DayView from './DayView.svelte';
+  import EventModal from './EventModal.svelte';
   import TaskPanel from './TaskPanel.svelte';
   import TimeBlockView from './TimeBlockView.svelte';
 
@@ -51,6 +53,19 @@
     const [start, end] = visibleRange($calendarView, viewDate);
     loadGanttCalendar(start, end).catch((e) => console.error('Could not load Gantt items:', e));
     loadProjects().catch((e) => console.error('Could not load Gantt projects:', e));
+  });
+
+  // Something in the Vault asked for a day or a task. The task panel opens the task itself.
+  $effect(() => {
+    const day = $dayToShow;
+    if (!day) return;
+    dayToShow.set(null);
+    viewDate = new Date(`${day}T00:00:00`);
+    $selectedDate = day;
+    showTimeBlocks = false;
+  });
+  $effect(() => {
+    if ($taskToOpen) showTaskPanel = true;
   });
 
   let projectsOpen = $state(false);
@@ -117,6 +132,29 @@
     $selectedDate = fmt(t);
   }
 
+  // ─── Command palette ─────────────────────────────────────────────────────────
+
+  let newEventDay = $state('');
+
+  function show(view: 'month' | 'week' | 'day', timeBlocks = false) {
+    $calendarView = view;
+    showTimeBlocks = timeBlocks;
+  }
+
+  $effect(() =>
+    registerToolCommands('planner', [
+      { id: 'planner:new-event', title: 'New event', group: 'Planner', keywords: 'calendar appointment meeting add', anywhere: true, run: () => { newEventDay = $selectedDate ?? fmt(new Date()); } },
+      { id: 'planner:today', title: 'Show today', group: 'Planner', keywords: 'calendar', anywhere: true, run: goToday },
+      { id: 'planner:next', title: 'Next month, week or day', group: 'Planner', keywords: 'forward later', run: nextPeriod },
+      { id: 'planner:previous', title: 'Previous month, week or day', group: 'Planner', keywords: 'back earlier', run: prevPeriod },
+      { id: 'planner:month', title: 'Month view', group: 'Planner', keywords: 'calendar', run: () => show('month') },
+      { id: 'planner:week', title: 'Week view', group: 'Planner', keywords: 'calendar', run: () => show('week') },
+      { id: 'planner:day', title: 'Day view', group: 'Planner', keywords: 'calendar', run: () => show('day') },
+      { id: 'planner:blocks', title: 'Time blocks', group: 'Planner', keywords: 'calendar day', run: () => show('day', true) },
+      { id: 'planner:tasks', title: 'Show or hide tasks', group: 'Planner', keywords: 'panel toggle', run: () => { showTaskPanel = !showTaskPanel; } },
+    ]),
+  );
+
   // ─── Title ───────────────────────────────────────────────────────────────────
 
   let title = $derived(buildTitle($calendarView, viewDate));
@@ -143,6 +181,8 @@
   onmousedown={closeProjectsOnClickAway}
   onkeydown={(e) => { if (projectsOpen && e.key === 'Escape') projectsOpen = false; }}
 />
+
+<EventModal open={!!newEventDay} initialDate={newEventDay} on:close={() => (newEventDay = '')} />
 
 <div class="planner">
 

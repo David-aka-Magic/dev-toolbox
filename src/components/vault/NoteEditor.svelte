@@ -6,12 +6,13 @@
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
   import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
   import { languages } from '@codemirror/language-data';
-  import { EditorState, Prec } from '@codemirror/state';
+  import { Annotation, EditorState, Prec, Transaction } from '@codemirror/state';
   import { EditorView, keymap, placeholder } from '@codemirror/view';
   import { tags } from '@lezer/highlight';
   import { colorChange } from './colorText';
   import { leaveColor } from './leaveColor';
   import { fencedBlockAt, livePreview, linksChanged, syncFocus, type FileLinkInfo, type LivePreviewOptions } from './livePreview';
+  import { today } from '$lib/stores/dailyNoteStore';
   import { settings } from '$lib/stores/settingsStore';
   import { isLightTheme } from '$lib/stores/theme';
   import { stickyNotes } from '$lib/stores/stickyNoteStore';
@@ -21,15 +22,19 @@
   import { fileIcon } from '$lib/utils/fileIcons';
   import { fileLinkMarkdown, filePathFromUrl, pathName } from '$lib/utils/fileLinks';
   import {
-    addEditorFlush, noteText, openNoteVersion, pendingLine, pictureToMove, pictureToView, saveAttachment, saveNote, vaultColors, vaultImages, vaultNotes,
+    addEditorEdit, addEditorFlush, noteText, openNoteVersion, pendingLine, pictureToMove, pictureToView, saveAttachment, saveNote, vaultColors, vaultImages, vaultNotes,
     vaultRoot,
   } from '$lib/stores/vaultStore';
   import {
     collectTags, textColors, isHexColor, linkTargetFor, noteName, parentOf, resolveImage, resolveLink, textColorValue,
   } from '$lib/utils/vaultLinks';
+  import { tasks } from '$lib/stores/plannerStore';
+  import { openTask, sendItemToPlanner, taskChip } from '$lib/stores/vaultTaskLinks';
   import { derived, get } from 'svelte/store';
 
   const SAVE_DELAY_MS = 600;
+  /** Marks a change that came from the file, so it doesn't need saving to it. */
+  const fromFile = Annotation.define<boolean>();
 
   let {
     path,
@@ -290,6 +295,13 @@
     runsRightAway: () => get(settings).vaultRunPressEnter,
     movePicture,
     viewPicture: (src, name) => pictureToView.set({ src, name }),
+    taskChip,
+    openTask: (id) => {
+      openTask(id).catch((e) => onerror(e instanceof Error ? e.message : String(e)));
+    },
+    sendTask: (line, text) => {
+      if (shown) sendItemToPlanner(shown, line, text).catch((e) => onerror(e instanceof Error ? e.message : String(e)));
+    },
   };
 
   function sendToSticky(content: string, language: string | null) {
@@ -492,6 +504,24 @@
     },
     '.cm-task-box': { margin: '0 6px 0 0', verticalAlign: '-1px', cursor: 'pointer', accentColor: 'var(--border-focus)' },
     '.cm-task-done': { color: 'var(--text-muted)', textDecoration: 'line-through' },
+    // Inline blocks, so that the line through a finished item stops before them.
+    '.cm-task-chip': {
+      display: 'inline-block', padding: '0 7px', border: 'none', borderRadius: '9px', verticalAlign: '1px',
+      background: 'color-mix(in srgb, var(--border-focus) 14%, transparent)', color: 'var(--border-focus)',
+      font: '11px/18px var(--font-global)', cursor: 'pointer',
+    },
+    '.cm-task-chip:hover': { background: 'color-mix(in srgb, var(--border-focus) 26%, transparent)' },
+    '.cm-task-chip-late': { background: 'rgba(239, 68, 68, 0.14)', color: '#f87171' },
+    '.cm-task-chip-late:hover': { background: 'rgba(239, 68, 68, 0.26)' },
+    '.cm-task-chip-missing, .cm-task-chip-missing:hover': { background: 'var(--bg-input)', color: 'var(--text-muted)' },
+    '.cm-task-line': { position: 'relative' },
+    '.cm-task-send': {
+      position: 'absolute', top: '1px', right: '0', padding: '1px 8px', opacity: '0', pointerEvents: 'none',
+      border: '1px solid var(--border)', borderRadius: '4px', background: 'var(--bg-panel)', color: 'var(--text-muted)',
+      font: '11px/18px var(--font-global)', cursor: 'pointer',
+    },
+    '.cm-task-line:hover .cm-task-send, .cm-task-send:focus-visible': { opacity: '1', pointerEvents: 'auto' },
+    '.cm-task-send:hover': { borderColor: 'var(--border-focus)', color: 'var(--text-main)' },
     // Keeps a picture from adding an empty line above and below it.
     '.cm-image': { display: 'inline-block', verticalAlign: 'bottom', maxWidth: '100%', position: 'relative' },
     '.cm-image-tools': {
@@ -551,7 +581,7 @@
         placeholder('Start writing...'),
         theme,
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) scheduleSave(update.state.doc.toString());
+          if (update.docChanged && !update.transactions.every((tr) => tr.annotation(fromFile))) scheduleSave(update.state.doc.toString());
         }),
       ],
     });
@@ -565,12 +595,21 @@
     saveTimer = window.setTimeout(flush, SAVE_DELAY_MS);
   }
 
-  async function flush() {
+  let saving: Promise<void> = Promise.resolve();
+
+  /** Saves what's waiting, and settles once that and any save before it are done. */
+  function flush(): Promise<void> {
     clearTimeout(saveTimer);
-    if (!waiting) return;
-    const { path, text } = waiting;
-    waiting = null;
-    onstatus('saving');
+    if (waiting) {
+      const { path, text } = waiting;
+      waiting = null;
+      onstatus('saving');
+      saving = saving.then(() => save(path, text));
+    }
+    return saving;
+  }
+
+  async function save(path: string, text: string) {
     try {
       await saveNote(path, text);
       if (!waiting) onstatus('saved');
@@ -629,13 +668,36 @@
     takePendingLine();
   }
 
+  /** Puts new text in by changing only what's different, so the cursor and scrolling stay put. */
+  function changeText(next: string, undoable: boolean, saved: boolean) {
+    if (!view) return;
+    const old = view.state.doc.toString();
+    if (next === old) return;
+    let from = 0;
+    while (from < old.length && from < next.length && old[from] === next[from]) from += 1;
+    let end = 0;
+    while (end < old.length - from && end < next.length - from && old[old.length - 1 - end] === next[next.length - 1 - end]) end += 1;
+    const { main } = view.state.selection;
+    view.dispatch({
+      changes: { from, to: old.length - end, insert: next.slice(from, next.length - end) },
+      // At the end of the note, it stays at the end, rather than in front of what's added.
+      selection: main.empty && main.head === old.length ? { anchor: next.length } : undefined,
+      annotations: [Transaction.addToHistory.of(undoable), fromFile.of(saved)],
+    });
+  }
+
+  function editShown(note: string, change: (text: string) => string, undoable: boolean): boolean {
+    if (!view || shown !== note) return false;
+    changeText(change(view.state.doc.toString()), undoable, false);
+    return true;
+  }
+
   /** The note's text may have been changed from outside, such as by moving another note. */
   function catchUp() {
     if (!view || !shown || waiting) return;
     const text = noteText(shown);
     if (text !== null && !sameText(view.state, text)) {
-      view.setState(stateFor(text));
-      syncFocus(view);
+      changeText(text.replace(/\r\n?/g, '\n'), false, true);
       onstatus('saved');
     }
   }
@@ -655,10 +717,12 @@
 
   let unsubscribers: (() => void)[] = [];
   let removeFlush: () => void = () => {};
+  let removeEdit: () => void = () => {};
 
   onMount(() => {
     view = new EditorView({ state: stateFor(''), parent: host });
     removeFlush = addEditorFlush(flush);
+    removeEdit = addEditorEdit(editShown);
     // Skips the first call, which just reports the current value.
     let started = false;
     const refreshLinks = () => {
@@ -672,6 +736,8 @@
       vaultImages.subscribe(refreshLinks),
       vaultColors.subscribe(refreshLinks),
       stickyWords.subscribe(refreshLinks),
+      tasks.subscribe(refreshLinks),
+      today.subscribe(refreshLinks),
       runsRightAway.subscribe(refreshLinks),
       pendingLine.subscribe(() => {
         if (started) takePendingLine();
@@ -687,6 +753,7 @@
     clearTimeout(checkTimer);
     window.removeEventListener('focus', recheckPaths);
     removeFlush();
+    removeEdit();
     unsubscribers.forEach((stop) => stop());
     view?.destroy();
     view = undefined;

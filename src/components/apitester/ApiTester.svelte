@@ -4,6 +4,7 @@
   import CollectionsSidebar from './CollectionsSideBar.svelte';
   import EnvironmentsModal from './EnvironmentsModal.svelte';
   import { apiStore } from '$lib/stores/apiStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
   import { activeEnvironment, environments } from '$lib/stores/environmentStore';
 
   let showSidebar = $state(true);
@@ -12,6 +13,13 @@
   function toggleSidebar() {
     showSidebar = !showSidebar;
   }
+
+  $effect(() =>
+    registerToolCommands('api', [
+      { id: 'api:environments', title: 'Edit API environments', group: 'API Tester', keywords: 'variables', anywhere: true, run: () => { showEnvironments = true; } },
+      { id: 'api:sidebar', title: 'Show or hide collections', group: 'API Tester', keywords: 'side bar saved history', run: toggleSidebar },
+    ]),
+  );
 
   function handleNewRequest() {
     apiStore.createNewRequest();

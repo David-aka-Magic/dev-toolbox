@@ -69,6 +69,8 @@ export const KINDS: Record<KindId, { label: string; short: string; color: string
 /** Null until it's been looked at. */
 export const docker = writable<Overview | null>(null);
 export const pendingDatabases = writable<Pending[]>([]);
+/** The id of a container whose logs something has asked for. The Docker tool takes it from here. */
+export const logsToShow = writable<string | null>(null);
 
 let refreshing: Promise<void> | null = null;
 

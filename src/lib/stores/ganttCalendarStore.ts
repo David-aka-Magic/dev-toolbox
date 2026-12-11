@@ -66,11 +66,14 @@ export const visibleGanttItems = derived([ganttCalendarItems, hiddenGanttProject
   $items.filter((item) => !$hidden.has(item.project_id)),
 );
 
+export const fetchGanttItems = (startDate: string, endDate: string) =>
+  invoke<GanttCalendarItem[]>('get_gantt_calendar_items', { startDate, endDate });
+
 let latestLoad = 0;
 
 export async function loadGanttCalendar(startDate: string, endDate: string) {
   const load = ++latestLoad;
-  const items = await invoke<GanttCalendarItem[]>('get_gantt_calendar_items', { startDate, endDate });
+  const items = await fetchGanttItems(startDate, endDate);
   // An older answer arriving late must not replace a newer one.
   if (load === latestLoad) ganttCalendarItems.set(items);
 }

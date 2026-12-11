@@ -84,22 +84,33 @@ export interface TimeBlockInput {
 
 export const events = writable<Event[]>([]);
 export const tasks = writable<Task[]>([]);
+/** Whether the tasks have been read yet, to tell that apart from there being none. */
+export const tasksLoaded = writable(false);
 export const taskLists = writable<TaskList[]>([]);
 export const timeBlocks = writable<TimeBlock[]>([]);
 export const currentDate = writable<string>(new Date().toISOString().split('T')[0]);
 export const calendarView = writable<'month' | 'week' | 'day'>('month');
 export const selectedDate = writable<string | null>(null);
 
+/** A day and a task the Planner has been asked to show. It takes them from here. */
+export const dayToShow = writable<string | null>(null);
+export const taskToOpen = writable<string | null>(null);
+
 // ─── Event functions ──────────────────────────────────────────────────────────
 
-export async function loadEvents(startDate: string, endDate: string): Promise<Event[]> {
+/** The events in some days, without putting them on the Planner's calendar. */
+export async function fetchEvents(startDate: string, endDate: string): Promise<Event[]> {
   const [regular, recurring] = await Promise.all([
     invoke<Event[]>('get_events', { startDate, endDate }),
     invoke<Event[]>('get_recurring_event_instances', { startDate, endDate }),
   ]);
-  const all = [...regular, ...recurring].sort((a, b) =>
+  return [...regular, ...recurring].sort((a, b) =>
     a.start_time.localeCompare(b.start_time)
   );
+}
+
+export async function loadEvents(startDate: string, endDate: string): Promise<Event[]> {
+  const all = await fetchEvents(startDate, endDate);
   events.set(all);
   return all;
 }
@@ -131,6 +142,7 @@ export async function loadTasks(
     listId: listId ?? null,
     includeCompleted,
   });
+  tasksLoaded.set(true);
   tasks.set(result);
   return result;
 }

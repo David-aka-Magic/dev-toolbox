@@ -4,6 +4,7 @@
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
   import NewNoteModal from './NewNoteModal.svelte';
   import StickyNote from './StickyNote.svelte';
+  import { registerToolCommands } from '$lib/stores/commandStore';
   import { settings } from '$lib/stores/settingsStore';
   import { runCodeInTerminal } from '$lib/stores/terminalStore';
   import { currentView } from '$lib/stores/viewStore';
@@ -11,6 +12,7 @@
     NOTE_COLORS,
     NOTE_SIZES,
     createStickyNote,
+    newStickyNoteWanted,
     popOutStickyNote,
     previewStickyNote,
     returnStickyNote,
@@ -102,6 +104,18 @@
     requestedSpot = spot;
     creating = true;
   }
+
+  $effect(() => {
+    if (!$newStickyNoteWanted) return;
+    $newStickyNoteWanted = false;
+    openNewNote(null);
+  });
+
+  $effect(() =>
+    registerToolCommands('notes', [
+      { id: 'notes:floating', title: 'Bring floating sticky notes to the front', group: 'Sticky Notes', keywords: 'show popped out desktop', run: showFloatingStickyNotes },
+    ]),
+  );
 
   async function addNote({ text, color, size }: { text: string; color: string; size: StickyNoteSize }) {
     creating = false;

@@ -3,8 +3,10 @@ import { invoke } from '@tauri-apps/api/core';
 import { settings } from '$lib/stores/settingsStore';
 import { currentPath } from '$lib/stores/path';
 import { pinName } from '$lib/stores/pinnedStore';
+import type { SavedCommand } from '$lib/stores/savedCommandStore';
 import { currentView } from '$lib/stores/viewStore';
 import { addBeside, paneAt, paneBeside, placePanes, removePane, setShare, type PaneLayout, type PaneSide, type SplitDirection } from '$lib/utils/paneLayout';
+import { isSamePath } from '../../components/filesystem/hooks/fileUtils';
 import { commandInput, isScriptLanguage, languageShell, shellKind, type ShellKind } from '$lib/utils/terminalInput';
 
 /** A terminal in a tab. A tab has one, or several when it's split. */
@@ -359,6 +361,15 @@ export function sendToNewTerminal(command: string, pressEnter: boolean, folder =
   const profile = profileInUse();
   const id = createTerminal(profile, folder);
   waitingInput.set(id, commandInput(command, shellOf(profile)) + (pressEnter ? '\r' : ''));
+}
+
+/** What a saved command is called: without a name, its first line. */
+export const savedCommandName = ({ name, command }: SavedCommand) => name || command.replace(/\s*\n[^]*/, ' …');
+
+/** Runs or types a saved command. One for another folder gets a new tab there, as it wouldn't work in this one. */
+export function runSavedCommand({ command, run, folder }: SavedCommand) {
+  if (folder && !isSamePath(folder, get(folderInUse) ?? '')) sendToNewTerminal(command, run, folder);
+  else sendToTerminalInUse(command, run);
 }
 
 /**

@@ -14,6 +14,7 @@
   // The terminal is what the app opens on
   import TerminalView from '../components/terminal/TerminalView.svelte';
   import FileNavigator from '../components/filesystem/FileNavigator.svelte';
+  import NoticeBox from '../components/layout/NoticeBox.svelte';
   import OpenWith from '../components/filesystem/OpenWith.svelte';
 
   // The part of the window the tools fill; Ctrl+Alt+S takes a picture of it.
@@ -91,6 +92,7 @@
 <SetupWizard />
 <CommandPalette />
 <OpenWith />
+<NoticeBox />
 <ScreenshotShortcut area={viewport} />
 
 <div class="app-container">
@@ -106,7 +108,8 @@
     </div>
 
     <div class="main-viewport" bind:this={viewport}>
-      <div class="view-layer terminal-layout" style:display={$currentView === 'terminal' ? 'flex' : 'none'}>
+      <!-- The command palette puts the focus in a tool it goes to, so that Tab carries on from there. -->
+      <div class="view-layer terminal-layout" data-view="terminal" tabindex="-1" style:display={$currentView === 'terminal' ? 'flex' : 'none'}>
         <div class="terminal-area">
           <TerminalView />
         </div>
@@ -118,7 +121,7 @@
 
       {#each TOOLS as id (id)}
         {@const Tool = loaded[id]}
-        <div class="view-layer" style:display={$currentView === id ? 'block' : 'none'}>
+        <div class="view-layer" data-view={id} tabindex="-1" style:display={$currentView === id ? 'block' : 'none'}>
           {#if Tool}
             <Tool active={$currentView === id} />
           {/if}
@@ -174,6 +177,8 @@
     top: 0;
     left: 0;
   }
+
+  .view-layer:focus { outline: none; }
 
   .terminal-layout { 
     flex-direction: row; 

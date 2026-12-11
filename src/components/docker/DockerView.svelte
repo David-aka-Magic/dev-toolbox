@@ -5,9 +5,10 @@
   import LogsModal from './LogsModal.svelte';
   import NewDatabaseModal from './NewDatabaseModal.svelte';
   import {
-    KINDS, cancelCreate, deleteContainer, dismissPending, docker, pendingDatabases, refreshDocker,
+    KINDS, cancelCreate, deleteContainer, dismissPending, docker, logsToShow, pendingDatabases, refreshDocker,
     startDocker, stopDocker, type Container, type NewDatabase, type Pending,
   } from '$lib/stores/dockerStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
   import { confirmAction, showMessage } from '$lib/utils/confirmDialog';
 
   let { active = false }: { active?: boolean } = $props();
@@ -42,6 +43,23 @@
       clearInterval(timer);
       document.removeEventListener('visibilitychange', look);
     };
+  });
+
+  $effect(() => {
+    const id = $logsToShow;
+    const container = id && all.find((c) => c.id === id);
+    if (!container) return;
+    $logsToShow = null;
+    logsOf = container;
+  });
+
+  const isRunning = $derived($docker?.state === 'running');
+  $effect(() => {
+    if (!isRunning) return;
+    return registerToolCommands('docker', [
+      { id: 'docker:new', title: 'New database', group: 'Docker', keywords: 'create start container postgres mysql mariadb mongodb redis', anywhere: true, run: () => openNew(null) },
+      { id: 'docker:stop', title: 'Stop Docker', group: 'Docker', keywords: 'desktop quit', anywhere: true, run: stop },
+    ]);
   });
 
   async function changeDesktop(to: 'starting' | 'stopping', work: () => Promise<void>) {

@@ -14,6 +14,8 @@
     GRAPH_TAB, activateTab, activeTab, closeTab, focusPane, moveEntry, moveTab, openNote, splitPane, stepHistory,
     tabPath, unsplitPane, vaultColors, vaultLayout, type VaultPane, type VaultTab,
   } from '$lib/stores/vaultStore';
+  import { dailyNotes, dayOfNote, today } from '$lib/stores/dailyNoteStore';
+  import { longDay, nearDay, tabDay } from '$lib/utils/days';
   import { pathName } from '$lib/utils/fileLinks';
   import { BUILT_IN_COLORS, isHexColor } from '$lib/utils/vaultLinks';
   import { isSettingsOpen } from '$lib/stores/settingsStore';
@@ -78,6 +80,11 @@
   const isGraph = $derived(current === GRAPH_TAB);
   const notePath = $derived(current && !isGraph ? current : null);
   const openName = $derived(notePath ? noteName(notePath) : '');
+  /** The day the open note is for, if it's a daily note. */
+  const noteDay = $derived(notePath ? dayOfNote(notePath) : null);
+  const notedDays = $derived([...$dailyNotes.keys()].sort());
+  const dayBefore = $derived(noteDay ? (notedDays.findLast((day) => day < noteDay) ?? null) : null);
+  const dayAfter = $derived(noteDay ? (notedDays.find((day) => day > noteDay) ?? null) : null);
   const openPaths = $derived(pane.tabs.map(tabPath));
   const canGoBack = $derived(!!tab && tab.index > 0);
   const canGoForward = $derived(!!tab && tab.index < tab.history.length - 1);
@@ -138,7 +145,19 @@
     }
   }
 
-  const tabName = (t: VaultTab) => (tabPath(t) === GRAPH_TAB ? 'Graph' : noteName(tabPath(t)));
+  function tabName(t: VaultTab): string {
+    const path = tabPath(t);
+    if (path === GRAPH_TAB) return 'Graph';
+    const day = dayOfNote(path);
+    return day ? tabDay(day) : noteName(path);
+  }
+
+  function goToDay(day: string | null) {
+    const path = day && $dailyNotes.get(day);
+    if (!path) return;
+    focusPane(pane.id);
+    attempt(() => openNote(path));
+  }
 
   function dropTab(e: DragEvent, index: number) {
     if (!draggedTab) return;
@@ -215,7 +234,7 @@
       >
         <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />{#if !split}<path d="M8 2.500v11" />{/if}</svg>
       </button>
-      <button class="strip-button" class:on={panelOpen} title="Outline, links and tags" aria-label="Outline, links and tags" onclick={ontogglepanel}>
+      <button class="strip-button" class:on={panelOpen} title="Day, outline, links and tags" aria-label="Day, outline, links and tags" onclick={ontogglepanel}>
         <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" /><path d="M10.5 2.500v11" /></svg>
       </button>
     {/if}
@@ -259,14 +278,24 @@
         {saveStatus === 'saved' ? 'Saved' : saveStatus === 'failed' ? "Couldn't save" : 'Saving...'}
       </span>
     </div>
-    <input
-      class="title"
-      aria-label="Note name"
-      spellcheck="false"
-      bind:value={titleDraft}
-      onblur={commitTitle}
-      onkeydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { titleDraft = openName; e.currentTarget.blur(); } }}
-    />
+    {#if noteDay}
+      <!-- Its name is its day, so it isn't for typing over. -->
+      <div class="title day-title">
+        <h1>{longDay(noteDay)}</h1>
+        {#if noteDay === $today}<span class="today">Today</span>{/if}
+        <button class="nav" disabled={!dayBefore} title={dayBefore ? `Earlier note: ${nearDay(dayBefore, $today)}` : 'No earlier daily note'} aria-label="Earlier daily note" onclick={() => goToDay(dayBefore)}>‹</button>
+        <button class="nav" disabled={!dayAfter} title={dayAfter ? `Later note: ${nearDay(dayAfter, $today)}` : 'No later daily note'} aria-label="Later daily note" onclick={() => goToDay(dayAfter)}>›</button>
+      </div>
+    {:else}
+      <input
+        class="title"
+        aria-label="Note name"
+        spellcheck="false"
+        bind:value={titleDraft}
+        onblur={commitTitle}
+        onkeydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { titleDraft = openName; e.currentTarget.blur(); } }}
+      />
+    {/if}
   {/if}
 
   <div class="editor-area" style:display={notePath ? 'block' : 'none'}>
@@ -451,6 +480,21 @@
     font-weight: 700;
     font-family: inherit;
   }
+  .day-title { display: flex; align-items: center; gap: 8px; user-select: none; }
+  .day-title h1 { margin: 0 4px 0 0; min-width: 0; font: inherit; }
+  .day-title .nav { flex: none; padding: 0 8px; border-radius: 4px; font-size: 22px; line-height: 28px; color: var(--text-muted); }
+  .day-title .nav:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
+  .today {
+    flex: none;
+    margin-right: auto;
+    padding: 2px 9px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--border-focus) 14%, transparent);
+    color: var(--border-focus);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .day-title h1:not(:has(+ .today)) { margin-right: auto; }
   .editor-area { flex: 1; min-height: 0; }
   .no-note {
     flex: 1;

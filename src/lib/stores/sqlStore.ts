@@ -1,5 +1,6 @@
 import { get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
+import { deleteSqlHistory } from '$lib/stores/sqlHistoryStore';
 
 /** A saved connection. Its password, if remembered, is in Windows Credential Manager. */
 export type SqlConnection = {
@@ -78,6 +79,7 @@ export async function deleteConnection(id: string) {
   rememberForThisRun(id, null);
   await forgetPassword(id);
   sqlConnections.set(get(sqlConnections).filter((c) => c.id !== id));
+  deleteSqlHistory(id);
 }
 
 export const savePassword = (connectionId: string, password: string) =>

@@ -5,7 +5,7 @@
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { pinName } from '$lib/stores/pinnedStore';
   import { savedCommands, type SavedCommand } from '$lib/stores/savedCommandStore';
-  import { folderInUse, sendToNewTerminal, sendToTerminalInUse } from '$lib/stores/terminalStore';
+  import { folderInUse, runSavedCommand, savedCommandName, sendToNewTerminal, sendToTerminalInUse } from '$lib/stores/terminalStore';
   import { confirmAction } from '$lib/utils/confirmDialog';
   import { isSamePath } from '../filesystem/hooks/fileUtils';
   import ContextMenu from '../ui/ContextMenu.svelte';
@@ -65,22 +65,15 @@
     if (typeof path === 'string') folder = path;
   }
 
-  /** One for another folder gets a new tab there, as it wouldn't work in this one. */
-  function use(command: SavedCommand) {
-    if (command.folder && !isHere(command)) sendToNewTerminal(command.command, command.run, command.folder);
-    else sendToTerminalInUse(command.command, command.run);
-  }
-
   function hint(command: SavedCommand): string {
     const where = command.folder && !isHere(command) ? `a new tab in ${command.folder}` : 'the terminal';
     return `${command.command}\n\nClick to ${command.run ? 'run' : 'type'} it in ${where}, right-click for more`;
   }
 
   const firstLine = ({ command }: SavedCommand) => command.replace(/\s*\n[^]*/, ' …');
-  const nameOf = (command: SavedCommand) => command.name || firstLine(command);
 
   async function remove(command: SavedCommand) {
-    const yes = await confirmAction(`Delete "${nameOf(command)}" from your saved commands?`, { title: 'Delete command', confirm: 'Delete', danger: true });
+    const yes = await confirmAction(`Delete "${savedCommandName(command)}" from your saved commands?`, { title: 'Delete command', confirm: 'Delete', danger: true });
     if (yes) savedCommands.remove(command.id);
   }
 
@@ -142,14 +135,14 @@
       class="command"
       class:menu-open={menu?.id === command.id}
       title={hint(command)}
-      onclick={() => use(command)}
+      onclick={() => runSavedCommand(command)}
       oncontextmenu={(e) => openMenu(e, command, group)}
     >
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
         {#if command.run}<path d="M5 3.5v9l7-4.5z" />{:else}<path d="M3 4.5 6.5 8 3 11.5M8.5 12H13" />{/if}
       </svg>
       <span class="text">
-        <span class="name" class:code={!command.name}>{nameOf(command)}</span>
+        <span class="name" class:code={!command.name}>{savedCommandName(command)}</span>
         {#if command.name}<span class="code under">{firstLine(command)}</span>{/if}
         {#if elsewhere}<span class="under">in {pinName(command.folder!)}</span>{/if}
       </span>

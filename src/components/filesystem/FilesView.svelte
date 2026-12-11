@@ -1,10 +1,38 @@
 <script lang="ts">
-  import { activeTab } from '$lib/stores/fileTabStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
+  import { searchFocusRequest } from '$lib/stores/fileSearchStore';
+  import { activeTab, fileTabs } from '$lib/stores/fileTabStore';
+  import { settings } from '$lib/stores/settingsStore';
+  import { viewMode } from '$lib/stores/viewModeStore';
   import FileManager from './FileManager.svelte';
   import FileNavigator from './FileNavigator.svelte';
   import FileShortcuts from './FileShortcuts.svelte';
   import RecycleBin from './RecycleBin.svelte';
-  import { RECYCLE_BIN } from './hooks/fileUtils';
+  import { RECYCLE_BIN, parentPath } from './hooks/fileUtils';
+
+  function goUp() {
+    const path = $activeTab?.path;
+    if (path && path !== RECYCLE_BIN && parentPath(path) !== path) fileTabs.updateActivePath(parentPath(path));
+  }
+
+  function closeTab() {
+    if ($fileTabs.tabs.length > 1) fileTabs.closeTab($fileTabs.activeId);
+  }
+
+  $effect(() =>
+    registerToolCommands('files', [
+      { id: 'files:search', title: 'Search files', group: 'File Manager', keywords: 'find folder', shortcut: 'Ctrl+F', anywhere: true, run: () => searchFocusRequest.update((n) => n + 1) },
+      { id: 'files:new-tab', title: 'New folder tab', group: 'File Manager', keywords: 'open', run: () => fileTabs.addTab() },
+      { id: 'files:close-tab', title: 'Close folder tab', group: 'File Manager', run: closeTab },
+      { id: 'files:back', title: 'Back', group: 'File Manager', keywords: 'previous folder', run: fileTabs.goBack },
+      { id: 'files:forward', title: 'Forward', group: 'File Manager', keywords: 'next folder', run: fileTabs.goForward },
+      { id: 'files:up', title: 'Up to the folder this is in', group: 'File Manager', keywords: 'parent', run: goUp },
+      { id: 'files:grid', title: 'Show files as a grid', group: 'File Manager', keywords: 'view icons', run: () => viewMode.set('grid') },
+      { id: 'files:list', title: 'Show files as a list', group: 'File Manager', keywords: 'view', run: () => viewMode.set('list') },
+      { id: 'files:details', title: 'Show files with details', group: 'File Manager', keywords: 'view size date', run: () => viewMode.set('details') },
+      { id: 'files:hidden', title: 'Show or hide hidden files', group: 'File Manager', keywords: 'dot', run: () => { $settings.fileShowHidden = !$settings.fileShowHidden; } },
+    ]),
+  );
 </script>
 
 <div class="files-layout">

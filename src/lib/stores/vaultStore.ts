@@ -256,6 +256,14 @@ async function flushEditors() {
   await Promise.all([...editorFlushes].map((flush) => flush()));
 }
 
+/** Changes a note's text in the editor showing it. Returns false if that editor isn't. */
+export type EditorEdit = (path: string, change: (text: string) => string, undoable: boolean) => boolean;
+const editorEdits = new Set<EditorEdit>();
+export function addEditorEdit(edit: EditorEdit) {
+  editorEdits.add(edit);
+  return () => editorEdits.delete(edit);
+}
+
 /** The folder the Vault is in, whether or not it has been read yet. */
 export async function vaultFolder(): Promise<string> {
   return get(settings).vaultPath || (await invoke<string>('vault_default_root'));
@@ -264,8 +272,23 @@ export async function vaultFolder(): Promise<string> {
 let restoredFor: string | null = null;
 let rememberingLayout = false;
 
+// One at a time, so that an older look at the vault can't replace a newer one.
+let loads: Promise<void> = Promise.resolve();
+
 /** Reads the vault again, picking up changes made outside the app. */
-export async function loadVault() {
+export function loadVault(): Promise<void> {
+  const loading = loads.then(readVault);
+  loads = loading.catch(() => {});
+  return loading;
+}
+
+/** Settles once nothing is being read and everything typed so far is saved. */
+export async function vaultReady() {
+  await loads;
+  await flushEditors();
+}
+
+async function readVault() {
   await flushEditors();
   await graphSaves;
   const root = await vaultFolder();
@@ -389,6 +412,20 @@ export async function saveNote(path: string, editorText: string) {
   if (text === old) return;
   await invoke('vault_write_note', { root: get(vaultRoot), path, content: text });
   vaultNotes.update((notes) => notes.map((note) => (note.path === path ? { ...note, content: text } : note)));
+}
+
+/**
+ * Changes part of a note from outside its editor. If it's showing, the change is made there,
+ * so that the cursor stays put and nothing being typed is lost.
+ */
+export async function editNote(path: string, change: (text: string) => string, undoable: boolean) {
+  await vaultReady();
+  for (const edit of editorEdits) if (edit(path, change, undoable)) return;
+  const old = noteText(path);
+  if (old === null) throw new Error(`${noteName(path)} isn't in the vault any more.`);
+  await saveNote(path, change(old.replace(/\r\n?/g, '\n')));
+  // An editor may have opened it meanwhile.
+  openNoteVersion.update((version) => version + 1);
 }
 
 /** Saves a picture into the vault and returns where it went. */

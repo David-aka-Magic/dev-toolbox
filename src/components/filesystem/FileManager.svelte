@@ -11,6 +11,7 @@
   import { watchFolder, refreshGitDecorations, markSeen, gitDecorations, decorationFor, folderKey } from '$lib/stores/gitDecorationStore';
   import { searchQuery, deepSearch, searchFocusRequest, clearSearch, startDeepSearch, type SearchHit } from '$lib/stores/fileSearchStore';
   import { currentView } from '$lib/stores/viewStore';
+  import { registerToolCommands } from '$lib/stores/commandStore';
   import { whenFfmpegArrives } from '$lib/stores/ffmpegStore';
   import { pinnedItems } from '$lib/stores/pinnedStore';
   import { openWithItem } from '$lib/stores/openWithStore';
@@ -170,8 +171,21 @@
       }
     };
     window.addEventListener('force-file-refresh', forceRefreshListener);
+    const here = () => $activeTab?.path ?? '';
+    const removeCommands = registerToolCommands('files', [
+      { id: 'files:new-folder', title: 'New folder', group: 'File Manager', keywords: 'create directory', run: () => { creationType = 'folder'; } },
+      { id: 'files:new-file', title: 'New file', group: 'File Manager', keywords: 'create', run: () => { creationType = 'file'; } },
+      { id: 'files:terminal', title: 'Open a terminal in this folder', group: 'File Manager', keywords: 'shell console', run: () => openTerminalIn(here()) },
+      { id: 'files:open-with', title: 'Open this folder in an app…', group: 'File Manager', keywords: 'code editor with', run: () => { $openWithItem = { path: here(), name: pathName(here()), is_dir: true }; } },
+      { id: 'files:copy-path', title: "Copy this folder's path", group: 'File Manager', run: () => copyPaths([here()]) },
+      { id: 'files:refresh', title: 'Refresh', group: 'File Manager', keywords: 'reload', shortcut: 'F5', run: () => forceRefreshListener?.() },
+    ]);
     // Videos that were listed without a thumbnail can have one now.
-    return whenFfmpegArrives(() => thumbnailLoader.queueThumbnails(files));
+    const stopWaiting = whenFfmpegArrives(() => thumbnailLoader.queueThumbnails(files));
+    return () => {
+      removeCommands();
+      stopWaiting();
+    };
   });
 
   onDestroy(() => {

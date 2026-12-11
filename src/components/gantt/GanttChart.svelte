@@ -9,6 +9,7 @@
   } from '$lib/stores/ganttStore';
   import { settings } from '$lib/stores/settingsStore';
   import { tick } from 'svelte';
+  import { registerToolCommands } from '$lib/stores/commandStore';
   import { ganttFocus } from '$lib/stores/ganttCalendarStore';
   import GanttTaskBar from './GanttTaskBar.svelte';
   import ProjectModal from './ProjectModal.svelte';
@@ -868,6 +869,18 @@
     currentProject.set(null);
     loadProjects();
   }
+
+  $effect(() =>
+    registerToolCommands('gantt', [
+      { id: 'gantt:task', title: 'Add a task to the chart', group: 'Gantt Chart', keywords: 'new', run: addTask },
+      { id: 'gantt:milestone', title: 'Add a milestone', group: 'Gantt Chart', keywords: 'new', run: addMilestone },
+      { id: 'gantt:today', title: 'Scroll to today', group: 'Gantt Chart', run: scrollToToday },
+      { id: 'gantt:zoom-in', title: 'Zoom in', group: 'Gantt Chart', keywords: 'days weeks', run: cycleZoomIn },
+      { id: 'gantt:zoom-out', title: 'Zoom out', group: 'Gantt Chart', keywords: 'weeks months', run: cycleZoomOut },
+      { id: 'gantt:critical', title: 'Show or hide the critical path', group: 'Gantt Chart', run: () => { showCriticalPath = !showCriticalPath; } },
+      { id: 'gantt:all', title: 'All Gantt projects', group: 'Gantt Chart', keywords: 'back list', run: goBack },
+    ]),
+  );
 
   function scrollToEnd() {
     if (!timelineEl || !$tasks.length) return;

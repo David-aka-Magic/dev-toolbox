@@ -257,6 +257,21 @@ const a = 1;
     </table>
     <p class="note">Click a box to tick it, without having to edit the line.</p>
 
+    <h3 data-keywords="journal diary today calendar planner gantt events tasks due sync">Daily notes</h3>
+    <p class="note">
+      <strong>Today's note</strong> on the left opens a note for today, and makes it the first time. Daily notes are
+      named after their day and kept in a node called Daily. <strong>Day</strong> in the panel on the right shows the
+      day's events and tasks from the Planner, and the work on your Gantt charts. Pick a day in its calendar to look at
+      another one. Days with a note have a dot, and looking at a day doesn't make a note for it.
+    </p>
+    <p class="note">
+      <strong>Add</strong> beside a task puts it in that day's note. Going the other way, point at a
+      <code>- [ ]</code> item in any note and click <strong>Add to Planner</strong>. From a daily note, it's due on that
+      day. Either way it's one task in two places, so ticking one ticks the other. Only the tick is shared: changing the
+      words in one, or deleting it, leaves the other as it is. The label after the item says when it's due, and opens it
+      in the Planner.
+    </p>
+
     <h3 data-keywords="grid columns rows">Tables</h3>
     <table>
       <thead><tr><th>Type this</th><th>To get</th></tr></thead>
@@ -351,6 +366,7 @@ const a = 1;
         <tr><td><kbd>Ctrl+K</kbd></td><td>Command palette, for anywhere in the app</td></tr>
         <tr><td><kbd>Ctrl+Alt+S</kbd></td><td>Screenshot of the tool you're in, added to the last note you had open</td></tr>
         <tr><td><kbd>Ctrl+N</kbd></td><td>New note</td></tr>
+        <tr><td><kbd>Ctrl+D</kbd></td><td>Today's note</td></tr>
 <tr><td><kbd>Ctrl+O</kbd></td><td>Go to a note by name</td></tr>
         <tr><td><kbd>Ctrl+Shift+F</kbd></td><td>Search the text of all notes</td></tr>
         <tr><td><kbd>Ctrl+L</kbd> / <kbd>Ctrl+Shift+L</kbd></td><td>Link to a file or a folder</td></tr>

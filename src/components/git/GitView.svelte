@@ -2,8 +2,11 @@
   import { invoke } from '@tauri-apps/api/core';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { onMount, untrack } from 'svelte';
+  import { toStore } from 'svelte/store';
   import { currentView } from '$lib/stores/viewStore';
   import { activeTab, fileTabs } from '$lib/stores/fileTabStore';
+  import { registerToolCommands, type Command } from '$lib/stores/commandStore';
+  import { showNotice } from '$lib/stores/noticeStore';
   import { gitTarget } from '$lib/stores/gitStore';
   import { canOpenInEditor, openInEditor } from '../filesystem/hooks/useFileActions';
   import { rereadFilesIn, unsavedIn } from '$lib/stores/editorStore';
@@ -297,6 +300,79 @@
       bringingBack = false;
     }
   }
+
+  // ---- Command palette --------------------------------------------------------
+  /** What's known may be about the folder before, as this only looks while it's on screen. */
+  let lookingAgain = $state(false);
+
+  async function lookAgain() {
+    lookingAgain = true;
+    await refresh(true);
+    lookingAgain = false;
+  }
+
+  /** Says where it's on now, as Git may not be the tool on screen. */
+  async function switchFromPalette(target: SwitchTarget) {
+    if (await switchTo(target)) showNotice({ text: `${repoName} is now on`, about: status?.branch ?? target.name });
+  }
+
+  /** Why there are no branches to speak of, if so. */
+  const noRepo = $derived(error ?? (status?.is_repo ? null : `${targetPath || 'The File Manager'} isn't in a Git repository.`));
+
+  const branchesToPick = toStore((): Command[] | string | null => {
+    if (lookingAgain) return null;
+    if (noRepo) return noRepo;
+    const all = branches?.branches ?? [];
+    // A remote one that's here too would only be in the way.
+    const here = new Set(all.filter((b) => !b.remote).flatMap((b) => [b.upstream, b.name]));
+    const isHereToo = (name: string) => here.has(name) || here.has(name.slice(name.indexOf('/') + 1));
+    const others = all.filter((b) => !b.current && !b.elsewhere && !(b.remote && isHereToo(b.name)));
+    if (!others.length) return 'There are no other branches.';
+    return others.map((b) => ({
+      id: `branch:${b.name}`,
+      title: b.name,
+      group: b.remote ? 'On the remote' : 'Branches',
+      detail: b.subject,
+      run: () => switchFromPalette({ kind: b.remote ? 'remote' : 'branch', name: b.name }),
+    }));
+  });
+
+  $effect(() =>
+    registerToolCommands('git', [
+      {
+        id: 'git:switch', title: 'Switch branch…', group: 'Git', keywords: 'checkout change', anywhere: true,
+        next: () => {
+          lookAgain();
+          return {
+            title: toStore(() => (lookingAgain || noRepo ? 'Switch branch' : `Switch branch in ${repoName}, which is on ${status?.branch ?? 'no branch'}`)),
+            placeholder: 'Which branch?',
+            list: branchesToPick,
+          };
+        },
+      },
+      {
+        id: 'git:new-branch', title: 'New branch…', group: 'Git', keywords: 'create checkout', anywhere: true,
+        next: () => {
+          lookAgain();
+          return {
+            title: toStore(() => (lookingAgain || noRepo ? 'New branch' : `New branch in ${repoName}, from ${status?.branch ?? 'where you are now'}`)),
+            placeholder: 'What should it be called?',
+            list: toStore(() => (lookingAgain ? null : (noRepo ?? "Type its name. You'll be switched to it, with any changes you have."))),
+            typed: (name) =>
+              lookingAgain || noRepo
+                ? []
+                : [{ id: 'branch-new', title: `Make “${name}” and switch to it`, group: 'Git', run: () => switchFromPalette({ kind: 'new', name, from: null }) }],
+          };
+        },
+      },
+      { id: 'git:changes', title: 'See changes', group: 'Git', keywords: 'diff files status', anywhere: true, run: () => { page = 'changes'; } },
+      { id: 'git:history', title: 'See commit history', group: 'Git', keywords: 'log graph commits', anywhere: true, run: () => { page = 'history'; } },
+      { id: 'git:folder', title: 'Choose a repository folder', group: 'Git', keywords: 'open', run: chooseFolder },
+      { id: 'git:follow', title: 'Follow the File Manager', group: 'Git', keywords: 'repository folder', run: followFileManager },
+      { id: 'git:seen', title: 'Mark all changes as seen', group: 'Git', keywords: 'dots clear', run: markAllSeen },
+      { id: 'git:refresh', title: 'Refresh Git', group: 'Git', keywords: 'reload', run: () => refresh(true) },
+    ]),
+  );
 
   const focus = (node: HTMLElement) => node.focus();
 

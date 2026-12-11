@@ -312,23 +312,25 @@ export function stripColors(text: string): string {
 
 export type NoteHeading = { level: number; text: string; line: number };
 
+/** Some text without its Markdown, leaving just the words. */
+export const plainWords = (text: string) =>
+  stripColors(text)
+    .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__|\*|~~|`)/g, '')
+    .trim();
+
 /** A note's headings, for the outline. */
 export function findHeadings(text: string): NoteHeading[] {
-  const plain = (s: string) =>
-    stripColors(s)
-      .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2')
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/(\*\*|__|\*|~~|`)/g, '')
-      .trim();
   const headings: NoteHeading[] = [];
   const lines = blankCode(text.replace(/\r\n?/g, '\n')).split('\n');
   lines.forEach((line, index) => {
     const atx = line.match(/^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/);
     if (atx) {
-      headings.push({ level: atx[1].length, text: plain(atx[2]), line: index + 1 });
+      headings.push({ level: atx[1].length, text: plainWords(atx[2]), line: index + 1 });
     } else if (index > 0 && lines[index - 1].trim() && !/^ {0,3}(#|>|[-*+] |\d+\. )/.test(lines[index - 1])) {
       const underline = line.match(/^ {0,3}(=+|-+)[ \t]*$/);
-      if (underline) headings.push({ level: underline[1][0] === '=' ? 1 : 2, text: plain(lines[index - 1]), line: index });
+      if (underline) headings.push({ level: underline[1][0] === '=' ? 1 : 2, text: plainWords(lines[index - 1]), line: index });
     }
   });
   return headings;

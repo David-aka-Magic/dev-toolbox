@@ -17,6 +17,7 @@ mod git_history;
 mod sysmon;
 mod ports;
 mod storage;
+mod projects;
 mod search;
 mod eyedropper;
 mod screenshot;
@@ -225,6 +226,8 @@ pub fn run() {
             storage::storage_scan,
             storage::storage_cancel,
             search::rank_file_names,
+            projects::find_projects,
+            projects::project_files,
             search::file_search_start,
             search::file_search_cancel,
             eyedropper::eyedropper_pick,

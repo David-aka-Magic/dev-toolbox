@@ -107,8 +107,11 @@ export async function showStickyNote(id: string) {
 export async function putOnStickyNote(content: string, language: string | null, fromPath: string) {
   const body = language === null ? content.trim() : `\`\`\`${language}\n${content}\n\`\`\``;
   const paths = get(vaultNotes).map((note) => note.path);
-  const text = `${body}\n[[${paths.includes(fromPath) ? linkTargetFor('', fromPath, paths) : noteName(fromPath)}]]`;
+  return addStickyNote(`${body}\n[[${paths.includes(fromPath) ? linkTargetFor('', fromPath, paths) : noteName(fromPath)}]]`);
+}
 
+/** Make a sticky note without going to the board: in the usual color, and in a size that the text fits on. */
+export function addStickyNote(text: string) {
   const { notesDefaultColor, notesDefaultSize } = get(settings);
   const count = get(stickyNotes).length;
   const color = notesDefaultColor === 'rotate' ? NOTE_COLORS[count % NOTE_COLORS.length] : notesDefaultColor;

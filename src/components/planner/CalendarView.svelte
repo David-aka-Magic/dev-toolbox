@@ -1,6 +1,7 @@
 <script lang="ts">
   import { slide } from 'svelte/transition';
   import { events, selectedDate } from '$lib/stores/plannerStore';
+  import { openDay } from '$lib/stores/dailyNoteStore';
   import EventModal from './EventModal.svelte';
   import GanttCalendarBar from './GanttCalendarBar.svelte';
   import {
@@ -39,6 +40,17 @@
     const ampm = h < 12 ? 'AM' : 'PM';
     const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
     return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
+  }
+
+  let noteError = $state('');
+
+  async function openNote(dateStr: string) {
+    noteError = '';
+    try {
+      await openDay(dateStr);
+    } catch (e) {
+      noteError = `The note couldn't be opened: ${e instanceof Error ? e.message : e}`;
+    }
   }
 
   function fmtDisplayDate(dateStr: string): string {
@@ -291,6 +303,7 @@
       <div class="panel-header">
         <span class="panel-date">{fmtDisplayDate($selectedDate)}</span>
         <div class="panel-actions">
+          <button class="panel-note" onclick={() => openNote($selectedDate!)} title="Open this day's note in the Vault, or start one">Daily note</button>
           <button
             class="panel-add"
             onclick={() => openNewModal($selectedDate!, $selectedDate!)}
@@ -309,6 +322,7 @@
       </div>
 
       <div class="panel-body">
+        {#if noteError}<p class="note-error" role="alert">{noteError}</p>{/if}
         {#if eventsForDay($selectedDate).length === 0 && selectedGanttItems.length === 0}
           <p class="no-events">No events.<br/>Double-click the day to add one.</p>
         {:else}
@@ -555,6 +569,19 @@
   }
 
   .panel-actions { display: flex; gap: 4px; }
+
+  .panel-note {
+    padding: 2px 8px;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-main);
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .panel-note:hover { border-color: var(--border-focus); }
+  .note-error { margin: 0 0 8px; color: #f87171; font-size: 12px; }
 
   .panel-add, .panel-close {
     background: transparent;

@@ -1,5 +1,6 @@
 import { get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
+import { confirmAction } from '$lib/utils/confirmDialog';
 import { detectLineEnding, fileTextToEditorHtml, type LineEnding } from '$lib/utils/editorText';
 
 export type EditorTab = {
@@ -21,6 +22,24 @@ const initialTab: EditorTab = {
 
 export const editorTabs = writable<EditorTab[]>([initialTab]);
 export const activeEditorTabId = writable<string>(initialTab.id);
+
+export function newEditorTab() {
+  const tab: EditorTab = { id: crypto.randomUUID(), name: 'Untitled', path: null, content: '', isDirty: false };
+  editorTabs.update((tabs) => [...tabs, tab]);
+  activeEditorTabId.set(tab.id);
+}
+
+/** Closes a tab, after asking if it isn't saved. The last one stays. */
+export async function closeEditorTab(id: string) {
+  const tab = get(editorTabs).find((t) => t.id === id);
+  if (!tab || get(editorTabs).length === 1) return;
+  if (tab.isDirty) {
+    if (!(await confirmAction(`Close "${tab.name}" without saving?`, { title: 'Unsaved changes', confirm: 'Close without saving', danger: true }))) return;
+  }
+  const remaining = get(editorTabs).filter((t) => t.id !== id);
+  editorTabs.set(remaining);
+  if (get(activeEditorTabId) === id) activeEditorTabId.set(remaining[remaining.length - 1].id);
+}
 
 const samePath = (a: string, b: string) =>
   a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();

@@ -12,7 +12,10 @@
   import PictureZoom from './PictureZoom.svelte';
   import VaultHelp from './VaultHelp.svelte';
   import { registerToolCommands } from '$lib/stores/commandStore';
-import FileIcon from '../ui/FileIcon.svelte';
+  import FileIcon from '../ui/FileIcon.svelte';
+  import { dayOfNote, dayPanelWanted, openDay, pickedDay, today } from '$lib/stores/dailyNoteStore';
+  import { openTask, startTaskSync, taskLinkError } from '$lib/stores/vaultTaskLinks';
+  import { taskIdFromUrl } from '$lib/utils/taskLinks';
   import {
     GRAPH_TAB, activeTab, appendToNote, closeTab, createNode, createNote, cycleTab, ensureVaultLoaded, loadVault, moveEntry, openNote,
     openNotePath, pictureToMove, pictureToView,
@@ -31,6 +34,8 @@ import FileIcon from '../ui/FileIcon.svelte';
 
   const EXPANDED_KEY = 'vault-expanded-nodes';
   const PANEL_KEY = 'vault-side-panel';
+  const SECTION_KEY = 'vault-side-section';
+  const SECTIONS = ['day', 'outline', 'links', 'tags'] as const;
 
   let { active = false }: { active?: boolean } = $props();
 
@@ -46,7 +51,7 @@ import FileIcon from '../ui/FileIcon.svelte';
   let finder = $state<{ mode: 'switch' | 'search'; query: string } | null>(null);
   let showHelp = $state(false);
   let panelOpen = $state(localStorage.getItem(PANEL_KEY) !== 'closed');
-  let panelSection = $state<'outline' | 'links' | 'tags'>('outline');
+  let panelSection = $state(SECTIONS.find((name) => name === localStorage.getItem(SECTION_KEY)) ?? 'outline');
   let expandedTag = $state('');
   let splitAt = $state(50);
   let panesBox = $state<HTMLDivElement>();
@@ -62,6 +67,31 @@ import FileIcon from '../ui/FileIcon.svelte';
       loadedFrom = where;
       attempt(loadVault);
     }
+  });
+
+  startTaskSync();
+
+  $effect(() => {
+    localStorage.setItem(SECTION_KEY, panelSection);
+  });
+
+  $effect(() => {
+    if (!$dayPanelWanted) return;
+    dayPanelWanted.set(false);
+    panelSection = 'day';
+    if (!panelOpen) togglePanel();
+  });
+
+  // The side panel follows along to the day of whichever daily note is open.
+  $effect(() => {
+    const day = $openNotePath && dayOfNote($openNotePath);
+    if (day) pickedDay.set(day);
+  });
+
+  $effect(() => {
+    if (!$taskLinkError) return;
+    message = $taskLinkError;
+    taskLinkError.set('');
   });
 
   // Picks up changes made outside the app, such as in another editor.
@@ -105,7 +135,12 @@ import FileIcon from '../ui/FileIcon.svelte';
     for (const path of notes) place({ path, name: noteName(path), isNode: false, children: [] });
 
     const order = (entries: TreeEntry[]) => {
-      entries.sort((a, b) => Number(b.isNode) - Number(a.isNode) || a.name.localeCompare(b.name));
+      entries.sort((a, b) => {
+        if (a.isNode !== b.isNode) return a.isNode ? -1 : 1;
+        // Daily notes have the latest first.
+        const bothDays = !a.isNode && dayOfNote(a.path) && dayOfNote(b.path);
+        return bothDays ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name);
+      });
       entries.forEach((entry) => order(entry.children));
     };
     order(top);
@@ -298,6 +333,11 @@ import FileIcon from '../ui/FileIcon.svelte';
       attempt(() => showStickyNote(stickyId));
       return;
     }
+    const taskId = taskIdFromUrl(url);
+    if (taskId) {
+      attempt(() => openTask(taskId));
+      return;
+    }
     const path = filePathFromUrl(url);
     if (path) {
       attempt(() => openLinkedPath(path));
@@ -393,6 +433,10 @@ import FileIcon from '../ui/FileIcon.svelte';
       e.preventDefault();
       e.stopPropagation();
       newNote();
+    } else if (ctrl && !e.shiftKey && !e.altKey && key === 'd') {
+      e.preventDefault();
+      e.stopPropagation();
+      attempt(() => openDay($today));
     } else if (ctrl && !e.shiftKey && key === 'g') {
       e.preventDefault();
       e.stopPropagation();
@@ -418,10 +462,10 @@ import FileIcon from '../ui/FileIcon.svelte';
 
   $effect(() =>
     registerToolCommands('vault', [
-      { id: 'vault:new-note', title: 'New note', group: 'Vault', shortcut: 'Ctrl+N', run: () => newNote() },
-      { id: 'vault:go-to', title: 'Go to a note', group: 'Vault', keywords: 'find open switch', shortcut: 'Ctrl+O', run: () => { finder = { mode: 'switch', query: '' }; } },
-      { id: 'vault:search', title: 'Search notes', group: 'Vault', keywords: 'find text', shortcut: 'Ctrl+Shift+F', run: () => { finder = { mode: 'search', query: '' }; } },
-      { id: 'vault:graph', title: 'Graph view', group: 'Vault', keywords: 'map links', shortcut: 'Ctrl+G', run: () => attempt(() => openNote(GRAPH_TAB, null, 'tab')) },
+      { id: 'vault:new-note', title: 'New note', group: 'Vault', keywords: 'create page', shortcut: 'Ctrl+N', anywhere: true, run: () => newNote() },
+      { id: 'vault:go-to', title: 'Go to a note', group: 'Vault', keywords: 'find open switch', shortcut: 'Ctrl+O', anywhere: true, run: () => { finder = { mode: 'switch', query: '' }; } },
+      { id: 'vault:search', title: 'Search notes', group: 'Vault', keywords: 'find text', shortcut: 'Ctrl+Shift+F', anywhere: true, run: () => { finder = { mode: 'search', query: '' }; } },
+      { id: 'vault:graph', title: 'Graph view', group: 'Vault', keywords: 'map links', shortcut: 'Ctrl+G', anywhere: true, run: () => attempt(() => openNote(GRAPH_TAB, null, 'tab')) },
       { id: 'vault:split', title: 'Split or unsplit panes', group: 'Vault', keywords: 'side by side', shortcut: 'Ctrl+\\', run: () => attempt($vaultLayout.panes.length > 1 ? unsplitPane : splitPane) },
       { id: 'vault:close-tab', title: 'Close tab', group: 'Vault', shortcut: 'Ctrl+W', run: () => closeCurrentTab() },
       { id: 'vault:to-sticky', title: 'Put selection on a sticky note', group: 'Vault', keywords: 'code command block copy', run: () => putFocusedSelectionOnStickyNote() },
@@ -492,6 +536,7 @@ function focusOnMount(input: HTMLInputElement) {
       <button onclick={() => newNode()}>New node</button>
       <button class="help-button" onclick={() => (showHelp = true)} title="Markdown and Vault help" aria-label="Markdown and Vault help">?</button>
     </div>
+    <button class="find" onclick={() => attempt(() => openDay($today))}>Today's note <kbd>Ctrl+D</kbd></button>
     <button class="find" onclick={() => (finder = { mode: 'switch', query: '' })}>Go to a note <kbd>Ctrl+O</kbd></button>
     <button class="find" onclick={() => (finder = { mode: 'search', query: '' })}>Search notes <kbd>Ctrl+Shift+F</kbd></button>
     <button class="find" onclick={() => attempt(() => openNote(GRAPH_TAB, null, 'tab'))}>Graph view <kbd>Ctrl+G</kbd></button>
@@ -541,7 +586,7 @@ function focusOnMount(input: HTMLInputElement) {
   </main>
 
   {#if panelOpen}
-    <VaultSidePanel bind:section={panelSection} bind:expandedTag {attempt} />
+    <VaultSidePanel bind:section={panelSection} bind:expandedTag {active} {attempt} />
   {/if}
 
   {#if $pictureToView}

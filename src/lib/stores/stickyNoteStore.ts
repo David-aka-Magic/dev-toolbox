@@ -58,6 +58,8 @@ export const NOTE_SIZES: Record<StickyNoteSize, { label: string; width: number; 
 export const stickyNotes = writable<StickyNote[]>([]);
 /** A note on the board that something has asked to see. The board takes it from here. */
 export const stickyNoteToShow = writable<string | null>(null);
+/** Whether something has asked for the window for a new note. The board takes it from here. */
+export const newStickyNoteWanted = writable(false);
 /** A note that should open for typing as soon as it's on screen, like one just made to continue another. */
 export const stickyNoteToEdit = writable<string | null>(null);
 

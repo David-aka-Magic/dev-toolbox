@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { registerToolCommands } from '$lib/stores/commandStore';
   import { activeTabId, closePane, paneFolders, paneLabel, resizeSplit, splitTerminal, tabs, type TerminalPane } from '$lib/stores/terminalStore';
   import { startTerminalDrag, terminalDrag } from '$lib/stores/terminalDragStore';
   import { pinName } from '$lib/stores/pinnedStore';
@@ -23,6 +24,12 @@
   );
   const activeTab = $derived($tabs.find((tab) => tab.id === $activeTabId));
   const dividers = $derived(activeTab ? placePanes(activeTab.layout).dividers : []);
+
+  $effect(() =>
+    registerToolCommands('terminal', [
+      { id: 'terminal:close', title: 'Close this terminal', group: 'Terminal', keywords: 'shell tab pane end', shortcut: 'Ctrl+Shift+W', run: () => { if (activeTab) closePane(activeTab.activePane); } },
+    ]),
+  );
 
   /** The half of a terminal that what's being dragged would get. */
   const preview = $derived.by(() => {
