@@ -2,6 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow';
   import { untrack } from 'svelte';
+  import PortsPanel from './PortsPanel.svelte';
   import Sparkline from './Sparkline.svelte';
   import StorageBreakdown from './StorageBreakdown.svelte';
   import { confirmAction } from '$lib/utils/confirmDialog';
@@ -296,6 +297,7 @@
       ...gpus.map((g) => ({ id: `gpu:${g.id}`, label: g.name, gpu: g })),
       { id: 'net', label: 'Network' },
       { id: 'disk', label: 'Disks' },
+      { id: 'ports', label: 'Ports' },
       { id: 'processes', label: 'Processes' },
     ];
   });
@@ -494,7 +496,7 @@
           <section
             class="card"
             class:processes={t.id === 'processes'}
-            class:wide={t.id === 'disk' && latest.disks.some((d) => storageOpen.includes(d.mount))}
+            class:wide={t.id === 'ports' || t.id === 'disk' && latest.disks.some((d) => storageOpen.includes(d.mount))}
             class:off={layout.hidden.includes(t.id)}
             class:dragging={dragId === t.id}
             data-tile={t.id}
@@ -642,6 +644,8 @@
               {/if}
             </div>
           {/each}
+            {:else if t.id === 'ports'}
+              <PortsPanel {active} {popout} />
             {:else if t.id === 'processes'}
         <header>
           <button class="section-toggle" onclick={() => (showProcesses = !showProcesses)} aria-expanded={showProcesses}>

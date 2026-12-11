@@ -244,6 +244,13 @@ fn list_containers() -> Result<Vec<Container>, Problem> {
     Ok(containers)
 }
 
+/// The ports on this computer that containers use, with the ID and name of each container.
+/// Empty when Docker isn't there.
+pub(crate) fn published_ports() -> Vec<(u16, String, String)> {
+    let running = list_containers().unwrap_or_default().into_iter().filter(|c| c.state == "running");
+    running.flat_map(|c| c.ports.iter().map(|(port, _)| (*port, c.id.clone(), c.name.clone())).collect::<Vec<_>>()).collect()
+}
+
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
 }

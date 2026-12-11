@@ -15,6 +15,7 @@ mod backup;
 mod git;
 mod git_history;
 mod sysmon;
+mod ports;
 mod storage;
 mod search;
 mod eyedropper;
@@ -219,6 +220,8 @@ pub fn run() {
             sysmon::sysmon_subscribe,
             sysmon::sysmon_unsubscribe,
             sysmon::sysmon_kill,
+            ports::ports_list,
+            ports::ports_kill,
             storage::storage_scan,
             storage::storage_cancel,
             search::rank_file_names,
