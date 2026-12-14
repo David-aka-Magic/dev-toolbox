@@ -8,6 +8,8 @@
   export let meta = { width: 0, height: 0, size: '', type: 'PNG' };
   /** Off for pictures from websites, whose pixels can't be read. */
   export let readPixels = true;
+  /** Opens the picture editor, where there is one. */
+  export let onedit: (() => void) | null = null;
 
   // --- STATE ---
   let container: HTMLDivElement;
@@ -313,6 +315,14 @@
         title="Inspect Pixels (I)"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21.7C17.3 17 20 13 20 10a8 8 0 1 0-16 0c0 3 2.7 7 8 11.7z"/><circle cx="12" cy="10" r="3"/><path d="M12 2v2"/><path d="M12 18v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M4.93 19.07l1.41-1.41"/><path d="M17.66 6.34l1.41-1.41"/></svg>
+      </button>
+
+      <div class="separator"></div>
+      {/if}
+
+      {#if onedit && !failed}
+      <button class="control-btn" on:click={onedit} title="Edit: crop, turn, draw, adjust (E)">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
       </button>
 
       <div class="separator"></div>

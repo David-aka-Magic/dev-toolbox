@@ -1,6 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { settings } from './settingsStore';
+import { activeProject, forgetLinkedTarget, linkToProject } from './projectStore';
 
 // ─── TypeScript interfaces ────────────────────────────────────────────────────
 
@@ -168,6 +169,11 @@ export async function loadProjects(): Promise<GanttProject[]> {
 export async function createProject(input: GanttProjectInput): Promise<GanttProject> {
   const project = await invoke<GanttProject>('create_gantt_project', { project: input });
   projects.update(prev => [...prev, project]);
+  // Made in a project: it's that project's.
+  const inProject = get(activeProject);
+  if (inProject) {
+    linkToProject(inProject.id, 'gantt', project.id, project.name).catch((e) => console.error('Could not link the Gantt project:', e));
+  }
   return project;
 }
 
@@ -181,6 +187,7 @@ export async function updateProject(id: string, input: GanttProjectInput): Promi
 export async function deleteProject(id: string): Promise<void> {
   await invoke('delete_gantt_project', { id });
   projects.update(prev => prev.filter(p => p.id !== id));
+  forgetLinkedTarget('gantt', id).catch((e) => console.error('Could not unlink the Gantt project:', e));
   currentProject.update(cp => (cp?.id === id ? null : cp));
 }
 

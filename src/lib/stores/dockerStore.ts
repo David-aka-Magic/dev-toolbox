@@ -6,6 +6,7 @@ import {
 } from './sqlStore';
 import { sendCommandToTerminal } from './terminalStore';
 import { currentView } from './viewStore';
+import { activeProject, forgetLinkedTarget, linkToProject } from './projectStore';
 
 export type KindId = 'postgres' | 'mysql' | 'mariadb' | 'mongo' | 'redis';
 
@@ -132,7 +133,12 @@ export async function createDatabase(request: NewDatabase) {
   const progress = new Channel<Progress>();
   progress.onmessage = (step) => update({ progress: step });
   try {
+    // Asked for in a project: it's that project's.
+    const inProject = get(activeProject);
     await invoke<void>('docker_create_database', { request, progress });
+    if (inProject) {
+      linkToProject(inProject.id, 'container', request.name, request.name).catch((e) => console.error('Could not link the container:', e));
+    }
     await refreshAfterChange();
     dismissPending(request.name);
   } catch (e) {

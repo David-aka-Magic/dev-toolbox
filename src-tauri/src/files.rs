@@ -538,7 +538,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 /// Cache file name stem for a video plus the settings that affect the output.
-fn cache_key(video: &Path, variant: &str) -> Result<String, String> {
+pub(crate) fn cache_key(video: &Path, variant: &str) -> Result<String, String> {
     let meta = fs::metadata(video).map_err(|e| format!("Cannot read video: {}", e))?;
     let modified = meta.modified().ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -550,7 +550,7 @@ fn cache_key(video: &Path, variant: &str) -> Result<String, String> {
 
 /// Run ffmpeg into a temporary file, then move it into place, so a half-written
 /// file is never picked up from the cache.
-fn ffmpeg_to_cache(ffmpeg: &str, args: &[String], final_path: &Path) -> Result<(), String> {
+pub(crate) fn ffmpeg_to_cache(ffmpeg: &str, args: &[String], final_path: &Path) -> Result<(), String> {
     let part = final_path.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
     let mut full_args = args.to_vec();
     full_args.push("-y".into());
@@ -725,7 +725,7 @@ pub async fn save_screenshot(path: String, data: String) -> Result<(), String> {
 
 /// Held while a file is converted, so that going away from it in the viewer and back again
 /// waits for the first conversion instead of starting another.
-fn conversion_lock(output: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn conversion_lock(output: &Path) -> Arc<Mutex<()>> {
     static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
     LOCKS.lock().unwrap().entry(output.to_path_buf()).or_default().clone()
 }
@@ -796,6 +796,27 @@ pub async fn get_playable_video(path: String) -> Result<String, String> {
         
         // Under another name until it's finished, so that half a video is never played.
         let unfinished = output_path.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
+
+        // MKV and MOV recordings usually hold a picture the player can show, only in a box it
+        // can't open. Moving it into an MP4 without converting it takes seconds; only the
+        // sound is converted, in case it's a kind MP4 can't hold.
+        let codec = crate::video_edit::video_codec(&ffmpeg_path, &path).unwrap_or_default();
+        if matches!(codec.as_str(), "h264" | "hevc" | "av1" | "vp9") {
+            let remuxed = create_ffmpeg_command(&ffmpeg_path)
+                .args(["-v", "error", "-i", &path, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"])
+                .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4", "-y"])
+                .arg(&unfinished)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if remuxed && fs::rename(&unfinished, &output_path).is_ok() {
+                return Ok(output_path.to_string_lossy().to_string());
+            }
+            let _ = fs::remove_file(&unfinished);
+        }
 
         // Transcode to H.264 MP4 (web compatible)
         // Key fixes for ProRes:

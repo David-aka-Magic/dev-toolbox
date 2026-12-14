@@ -16,8 +16,22 @@ import { currentView } from '$lib/stores/viewStore';
   import Select from '../ui/forms/Select.svelte';
   import Checkbox from '../ui/forms/Checkbox.svelte';
   import FolderPickerModal from '../editor/FolderPickerModal.svelte';
-  import { backUpVault, backingUp, backupError, backupStatus, refreshBackupStatus } from '$lib/services/vaultBackupService';
   import FontPicker from '../ui/forms/FontPicker.svelte';
+  import {
+    BACKUP_ITEMS,
+    autoBusy,
+    autoError,
+    autoStatus,
+    backUpAutomatically,
+    backupWhen,
+    lastSavedBackup,
+    openBackupsFolder,
+    pickBackup,
+    refreshAutoStatus,
+    restoreBackup,
+    saveBackup,
+    type PickedBackup,
+  } from '$lib/services/dataBackup';
   import Range from '../ui/forms/Range.svelte';
   import { NOTE_COLORS, NOTE_COLOR_NAMES, NOTE_SIZES } from '$lib/stores/stickyNoteStore';
   import '../notes/notePaper.css';
@@ -29,14 +43,13 @@ import { currentView } from '$lib/stores/viewStore';
   let isClearingCache = $state(false);
   let showFolderPicker = $state(false);
   let showVaultPicker = $state(false);
-  let showBackupPicker = $state(false);
+  let showBackupsPicker = $state(false);
 
-  // The newest backup, found again when the backups folder changes.
+  // The automatic backups, found again when their folder changes.
   $effect(() => {
     if (!$isSettingsOpen) return;
-    void $settings.vaultBackupPath;
-    void $settings.vaultPath;
-    refreshBackupStatus();
+    void $settings.dataBackupPath;
+    refreshAutoStatus();
   });
 
   function backupSize(bytes: number): string {
@@ -45,16 +58,45 @@ import { currentView } from '$lib/stores/viewStore';
     return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   }
 
-  const backupWhen = (made: number) =>
-    new Date(made).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const EVERY_OPTIONS = [
+    { value: 'daily', label: 'Every day' },
+    { value: 'weekly', label: 'Every week' },
+    { value: 'off', label: 'Off' },
+  ];
 
-  async function openBackupsFolder() {
+  // Backing up and restoring by hand.
+  const allItems = () => Object.fromEntries(BACKUP_ITEMS.map((i) => [i.id, true]));
+  let saveChoice = $state<Record<string, boolean>>(allItems());
+  let picked = $state<PickedBackup | null>(null);
+  let restoreChoice = $state<Record<string, boolean>>({});
+  let handBusy = $state<'saving' | 'choosing' | 'restoring' | null>(null);
+  let handError = $state('');
+
+  const chosen = (choice: Record<string, boolean>) => BACKUP_ITEMS.map((i) => i.id).filter((id) => choice[id]);
+
+  async function busyWith(what: 'saving' | 'choosing' | 'restoring', work: () => Promise<unknown>) {
+    handBusy = what;
+    handError = '';
     try {
-      await invoke('vault_backup_open_folder', { folder: $settings.vaultBackupPath });
-    } catch (error) {
-      $backupError = String(error);
+      await work();
+    } catch (e) {
+      handError = String(e);
+    } finally {
+      handBusy = null;
     }
   }
+
+  const saveByHand = () => busyWith('saving', () => saveBackup(chosen(saveChoice)));
+
+  const chooseBackup = () =>
+    busyWith('choosing', async () => {
+      const backup = await pickBackup();
+      if (!backup) return;
+      picked = backup;
+      restoreChoice = Object.fromEntries(backup.items.map((id) => [id, true]));
+    });
+
+  const putBack = () => busyWith('restoring', async () => picked && restoreBackup(picked, chosen(restoreChoice)));
 
   
   const cursorOptions = [
@@ -282,13 +324,14 @@ import { currentView } from '$lib/stores/viewStore';
   function close() { $isSettingsOpen = false; }
 </script>
 
-{#if showBackupPicker}
+{#if showBackupsPicker}
   <FolderPickerModal
-    initialPath={$settings.vaultBackupPath || $backupStatus?.folder || 'C:\\'}
-    on:select={(e) => { $settings.vaultBackupPath = e.detail; showBackupPicker = false; }}
-    on:cancel={() => showBackupPicker = false}
+    initialPath={$settings.dataBackupPath || $autoStatus?.folder || 'C:\\'}
+    on:select={(e) => { $settings.dataBackupPath = e.detail; showBackupsPicker = false; }}
+    on:cancel={() => showBackupsPicker = false}
   />
 {/if}
+
 
 {#if showVaultPicker}
   <FolderPickerModal
@@ -994,58 +1037,10 @@ import { currentView } from '$lib/stores/viewStore';
 
         <div class="spacer-sm"></div>
         <h4 class="subsection-header">Backups</h4>
-        <Checkbox label="Back up the vault every day" bind:checked={$settings.vaultBackups} />
         <p class="hint">
-          While the app is open, the whole vault is zipped into the backups folder once a day, if anything in it has
-          changed. To get notes back, open the folder and unzip the day you want.
+          Vault notes are backed up with everything else. Choose how often in
+          <button class="link-btn" onclick={() => handleSidebarSelect('data')}>Backups</button>.
         </p>
-
-        <div class="form-group">
-          <label for="settings-vault-backup-days">Keep backups for (days)</label>
-          <input id="settings-vault-backup-days"
-            type="number"
-            class="number-input"
-            bind:value={$settings.vaultBackupDays}
-            min="0"
-            max="3650"
-          />
-          <p class="hint">Older backups are deleted, but the newest one is always kept. 0 keeps them all.</p>
-        </div>
-
-        <div class="form-group">
-          <label for="settings-vault-backup-path">Backups folder</label>
-          <div class="path-input-group">
-            <input id="settings-vault-backup-path"
-              type="text"
-              class="text-input"
-              value={$settings.vaultBackupPath}
-              readonly
-              placeholder="The Vault Backups folder in Documents"
-            />
-            <button class="browse-btn" onclick={() => showBackupPicker = true} title="Browse for folder">📁</button>
-            {#if $settings.vaultBackupPath}
-              <button class="browse-btn" onclick={() => $settings.vaultBackupPath = ''} title="Go back to the Vault Backups folder in Documents">✕</button>
-            {/if}
-          </div>
-          <p class="hint">Not inside the vault itself. Another drive or a synced folder keeps them safe if this one fails.</p>
-        </div>
-
-        <div class="backup-actions">
-          <button class="btn-plain" onclick={() => backUpVault(true)} disabled={$backingUp}>
-            {$backingUp ? 'Backing up…' : 'Back up now'}
-          </button>
-          <button class="btn-plain" onclick={openBackupsFolder}>Open backups folder</button>
-        </div>
-        {#if $backupError}
-          <p class="hint backup-error">The last backup didn't work: {$backupError}</p>
-        {:else if $backupStatus?.latest}
-          <p class="hint">
-            Last backup {backupWhen($backupStatus.latest.made)}, {backupSize($backupStatus.latest.bytes)}.
-            {$backupStatus.count} {$backupStatus.count === 1 ? 'backup' : 'backups'} kept.
-          </p>
-        {:else}
-          <p class="hint">No backups yet.</p>
-        {/if}
       </section>
 
       <hr class="divider" />
@@ -1150,6 +1145,151 @@ import { currentView } from '$lib/stores/viewStore';
         <Checkbox label="Show progress bars on task bars" bind:checked={$settings.ganttShowProgressBars} />
         <Checkbox label="Show weekends in day view" bind:checked={$settings.ganttShowWeekends} />
         <Checkbox label="Snap to grid when dragging" bind:checked={$settings.ganttSnapToGrid} />
+      </section>
+
+      <hr class="divider" />
+
+      <!-- BACKUPS -->
+      <section id="section-data">
+        <div class="section-header">
+          <h3>Backups</h3>
+          <p>What's backed up and how often, and putting a backup back.</p>
+        </div>
+
+        <h4 class="subsection-header">Automatic backups</h4>
+        <Checkbox label="Back up automatically" bind:checked={$settings.dataBackups} />
+        <p class="hint">Each is only backed up when it has changed since its last backup.</p>
+
+        <div class="backup-items" class:off={!$settings.dataBackups}>
+          {#each BACKUP_ITEMS as item (item.id)}
+            <div class="backup-item">
+              <div class="backup-item-name">
+                <span>{item.label}</span>
+                {#if item.detail}<small>{item.detail}</small>{/if}
+              </div>
+              <select
+                class="select-input"
+                aria-label={`How often to back up ${item.label}`}
+                bind:value={$settings.backupSchedule[item.id]}
+                disabled={!$settings.dataBackups}
+              >
+                {#each EVERY_OPTIONS as option (option.value)}
+                  <option value={option.value}>{option.label}</option>
+                {/each}
+              </select>
+              <span class="backup-item-last">
+                {#if $autoStatus?.lastByItem[item.id]}
+                  Last {backupWhen($autoStatus.lastByItem[item.id])}
+                {:else}
+                  Not backed up yet
+                {/if}
+              </span>
+            </div>
+          {/each}
+        </div>
+
+        <div class="form-group">
+          <label for="settings-data-backup-days">Keep backups for (days)</label>
+          <input id="settings-data-backup-days"
+            type="number"
+            class="number-input"
+            bind:value={$settings.dataBackupDays}
+            min="0"
+            max="3650"
+          />
+          <p class="hint">
+            Older automatic backups are deleted, but the newest backup of each item is always kept. 0 keeps them all.
+            Backups you save yourself are never deleted.
+          </p>
+        </div>
+
+        <div class="form-group">
+          <label for="settings-data-backup-path">Backups folder</label>
+          <div class="path-input-group">
+            <input id="settings-data-backup-path"
+              type="text"
+              class="text-input"
+              value={$settings.dataBackupPath}
+              readonly
+              placeholder="The Dev Toolkit Backups folder in Documents"
+            />
+            <button class="browse-btn" onclick={() => showBackupsPicker = true} title="Browse for folder">📁</button>
+            {#if $settings.dataBackupPath}
+              <button class="browse-btn" onclick={() => $settings.dataBackupPath = ''} title="Go back to the Dev Toolkit Backups folder in Documents">✕</button>
+            {/if}
+          </div>
+          <p class="hint">
+            Not inside the vault. Another drive or a synced folder keeps them safe if this one fails. Older Vault
+            backups from before are still in the Vault Backups folder in Documents.
+          </p>
+        </div>
+
+        <div class="backup-actions">
+          <button class="btn-plain" onclick={() => backUpAutomatically(true)} disabled={$autoBusy}>
+            {$autoBusy ? 'Backing up…' : 'Back up now'}
+          </button>
+          <button class="btn-plain" onclick={() => openBackupsFolder().catch((e) => ($autoError = String(e)))}>Open backups folder</button>
+        </div>
+        {#if $autoError}
+          <p class="hint backup-error">The last backup didn't work: {$autoError}</p>
+        {:else if $autoStatus?.latest}
+          <p class="hint">
+            Last backup {backupWhen($autoStatus.latest.made)}, {backupSize($autoStatus.latest.bytes)}.
+            {$autoStatus.count} {$autoStatus.count === 1 ? 'backup' : 'backups'} kept.
+          </p>
+        {:else}
+          <p class="hint">No backups yet.</p>
+        {/if}
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Save a backup</h4>
+        <p class="hint">Save some or all of it to a file of your own, anywhere. Saved passwords stay in Windows Credential Manager and aren't included.</p>
+        <div class="backup-checks">
+          {#each BACKUP_ITEMS as item (item.id)}
+            <Checkbox label={item.label} bind:checked={saveChoice[item.id]} />
+          {/each}
+        </div>
+        <div class="backup-actions">
+          <button class="btn-plain" onclick={saveByHand} disabled={!!handBusy || !chosen(saveChoice).length}>
+            {handBusy === 'saving' ? 'Saving…' : 'Save a backup…'}
+          </button>
+        </div>
+        {#if $lastSavedBackup && !handError}
+          <p class="hint">Saved to {$lastSavedBackup.path}, {backupSize($lastSavedBackup.bytes)}.</p>
+        {/if}
+
+        <div class="spacer-sm"></div>
+        <h4 class="subsection-header">Restore</h4>
+        {#if picked}
+          <p class="hint">
+            The backup of {backupWhen(picked.made)}. Tick what to put back; the rest is left as it is. Each is put back
+            exactly as it was then, so changes made since are lost. A backup of how they are now is made first.
+          </p>
+          <div class="backup-checks">
+            {#each BACKUP_ITEMS.filter((i) => picked?.items.includes(i.id)) as item (item.id)}
+              <Checkbox label={item.label} bind:checked={restoreChoice[item.id]} />
+            {/each}
+          </div>
+          {#if restoreChoice.vault}
+            <p class="hint">Vault notes made since then are removed, and changed ones go back to how they were.</p>
+          {/if}
+          <div class="backup-actions">
+            <button class="btn-danger" onclick={putBack} disabled={!!handBusy || !chosen(restoreChoice).length}>
+              {handBusy === 'restoring' ? 'Restoring…' : 'Put back'}
+            </button>
+            <button class="btn-plain" onclick={() => (picked = null)} disabled={!!handBusy}>Cancel</button>
+          </div>
+        {:else}
+          <p class="hint">Pick a backup, then choose what to put back from it.</p>
+          <div class="backup-actions">
+            <button class="btn-plain" onclick={chooseBackup} disabled={!!handBusy}>
+              {handBusy === 'choosing' ? 'Opening…' : 'Restore from a backup…'}
+            </button>
+          </div>
+        {/if}
+        {#if handError}
+          <p class="hint backup-error">{handError}</p>
+        {/if}
       </section>
 
     </div>
@@ -1355,6 +1495,16 @@ import { currentView } from '$lib/stores/viewStore';
   .btn-plain:hover:not(:disabled) { border-color: var(--border-focus); }
   .btn-plain:disabled { opacity: 0.6; cursor: default; }
   .backup-error { color: #f85149; }
+  .link-btn { padding: 0; background: none; border: none; color: var(--border-focus); font-size: inherit; text-decoration: underline; }
+
+  .backup-items { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 14px; }
+  .backup-items.off { opacity: 0.6; }
+  .backup-item { display: grid; grid-template-columns: 1fr 140px 150px; gap: 12px; align-items: center; }
+  .backup-item-name { display: flex; flex-direction: column; min-width: 0; font-size: 0.9rem; }
+  .backup-item-name small { color: var(--text-muted); font-size: 0.75rem; }
+  .backup-item .select-input { padding: 6px 8px; }
+  .backup-item-last { color: var(--text-muted); font-size: 0.78rem; }
+  .backup-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 8px 0; }
 
   .btn-danger {
     background: #dc2626;

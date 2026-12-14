@@ -70,5 +70,9 @@ pub fn initialize(path: &Path) -> Result<Connection> {
         ",
     )?;
 
+    for table in ["events", "task_lists", "tasks", "time_blocks"] {
+        crate::sync_track::track(&conn, table, &["id"])?;
+    }
+
     Ok(conn)
 }

@@ -10,6 +10,37 @@
   import RecycleBin from './RecycleBin.svelte';
   import { RECYCLE_BIN, parentPath } from './hooks/fileUtils';
 
+  let { active = false }: { active?: boolean } = $props();
+
+  // The mouse's side buttons (3 is back, 4 is forward) and Alt+Left and Alt+Right go back and
+  // forward through the folders, as in Windows' File Explorer, anywhere in the window while
+  // the File Manager is shown.
+  const BACK = 3;
+  const FORWARD = 4;
+  const sideButton = (e: MouseEvent) => e.button === BACK || e.button === FORWARD;
+
+  function onMouseDown(e: MouseEvent) {
+    // Otherwise the window itself may take it as going back a page.
+    if (active && sideButton(e)) e.preventDefault();
+  }
+
+  function onMouseUp(e: MouseEvent) {
+    if (!active || !sideButton(e)) return;
+    e.preventDefault();
+    if (e.button === BACK) fileTabs.goBack();
+    else fileTabs.goForward();
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (!active || !e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const target = e.target as HTMLElement;
+    if (document.querySelector('.modal-window') || target.matches?.('input, textarea, [contenteditable="true"]')) return;
+    e.preventDefault();
+    if (e.key === 'ArrowLeft') fileTabs.goBack();
+    else fileTabs.goForward();
+  }
+
   function goUp() {
     const path = $activeTab?.path;
     if (path && path !== RECYCLE_BIN && parentPath(path) !== path) fileTabs.updateActivePath(parentPath(path));
@@ -24,8 +55,8 @@
       { id: 'files:search', title: 'Search files', group: 'File Manager', keywords: 'find folder', shortcut: 'Ctrl+F', anywhere: true, run: () => searchFocusRequest.update((n) => n + 1) },
       { id: 'files:new-tab', title: 'New folder tab', group: 'File Manager', keywords: 'open', run: () => fileTabs.addTab() },
       { id: 'files:close-tab', title: 'Close folder tab', group: 'File Manager', run: closeTab },
-      { id: 'files:back', title: 'Back', group: 'File Manager', keywords: 'previous folder', run: fileTabs.goBack },
-      { id: 'files:forward', title: 'Forward', group: 'File Manager', keywords: 'next folder', run: fileTabs.goForward },
+      { id: 'files:back', title: 'Back', group: 'File Manager', keywords: 'previous folder', shortcut: 'Alt+Left', run: fileTabs.goBack },
+      { id: 'files:forward', title: 'Forward', group: 'File Manager', keywords: 'next folder', shortcut: 'Alt+Right', run: fileTabs.goForward },
       { id: 'files:up', title: 'Up to the folder this is in', group: 'File Manager', keywords: 'parent', run: goUp },
       { id: 'files:grid', title: 'Show files as a grid', group: 'File Manager', keywords: 'view icons', run: () => viewMode.set('grid') },
       { id: 'files:list', title: 'Show files as a list', group: 'File Manager', keywords: 'view', run: () => viewMode.set('list') },
@@ -34,6 +65,8 @@
     ]),
   );
 </script>
+
+<svelte:window onmousedown={onMouseDown} onmouseup={onMouseUp} onauxclick={(e) => { if (active && sideButton(e)) e.preventDefault(); }} onkeydown={onKeyDown} />
 
 <div class="files-layout">
   <div class="files-area">

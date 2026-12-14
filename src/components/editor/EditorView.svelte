@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { projectFolder } from '$lib/stores/projectStore';
   import { onMount, onDestroy } from 'svelte';
   import { Editor } from '@tiptap/core';
   import StarterKit from '@tiptap/starter-kit';
@@ -15,7 +16,7 @@
   import { Fragment, Slice } from '@tiptap/pm/model';
   import { invoke } from '@tauri-apps/api/core';
   import { derived } from 'svelte/store';
-  import { activeEditorTabId, closeEditorTab, editorTabs, newEditorTab, openFileInEditor } from '$lib/stores/editorStore';
+  import { activeEditorTabId, closeEditorTab, editorLineToShow, editorTabs, newEditorTab, openFileInEditor, samePath } from '$lib/stores/editorStore';
   import { editorTextToFileText, PRESERVE_WHITESPACE } from '$lib/utils/editorText';
   import { settings } from '$lib/stores/settingsStore';
   import { currentView } from '$lib/stores/viewStore';
@@ -189,6 +190,25 @@ let showSidebar = true;
     }
   }
   
+  // Asked for from elsewhere, like a path in the Log Viewer: once the file is shown, its
+  // line is selected and scrolled to. Each paragraph is a line.
+  $: if (editor && activeTab?.path && $editorLineToShow && samePath(activeTab.path, $editorLineToShow.path)) {
+    const line = $editorLineToShow.line;
+    editorLineToShow.set(null);
+    setTimeout(() => goToLine(line));
+  }
+
+  function goToLine(line: number) {
+    if (!editor) return;
+    let pos: number | null = null;
+    let n = 0;
+    editor.state.doc.forEach((node, offset) => {
+      n++;
+      if (n === line && pos === null) pos = offset + 1;
+    });
+    editor.chain().focus().setTextSelection(pos ?? editor.state.doc.content.size).scrollIntoView().run();
+  }
+
   function updateStats() {
     if (!editor) return;
     
@@ -456,6 +476,7 @@ function selectWord(event: MouseEvent) {
 {#if showOpenDialog}
   <FilePickerModal 
     mode="open"
+    initialPath={projectFolder() ?? 'C:\\'}
     on:select={handleFileSelect}
     on:cancel={() => showOpenDialog = false}
   />
@@ -464,6 +485,7 @@ function selectWord(event: MouseEvent) {
 {#if showSaveDialog}
   <FilePickerModal 
     mode="save"
+    initialPath={projectFolder() ?? 'C:\\'}
     on:select={handleSaveSelect}
     on:cancel={() => showSaveDialog = false}
   />

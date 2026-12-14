@@ -1,5 +1,5 @@
 import { clipboard } from '$lib/stores/clipboardStore';
-import { isAudioFile } from './fileUtils';
+import { isAudioFile, isImageFile, isVideoFile } from './fileUtils';
 import { get } from 'svelte/store';
 import { openWithApps } from '$lib/stores/openWithStore';
 import { pinnedItems } from '$lib/stores/pinnedStore';
@@ -34,6 +34,15 @@ export function getMenuOptions(
       const at = options.findIndex(o => o.label === 'SEPARATOR');
       if (!target.is_dir && isAudioFile(target.name)) {
         options.splice(at, 0, { label: 'Add to Playlist…', action: 'add_to_playlist' });
+      }
+      if (!target.is_dir && isImageFile(target.name)) {
+        options.splice(at, 0, { label: 'Edit Picture', action: 'edit_picture' });
+      }
+      if (!target.is_dir && isAudioFile(target.name)) {
+        options.splice(at, 0, { label: 'Edit Audio', action: 'edit_audio' });
+      }
+      if (!target.is_dir && isVideoFile(target.name)) {
+        options.splice(at, 0, { label: 'Edit Video', action: 'edit_video' });
       }
       options.splice(at, 0, { label: pinned ? 'Unpin' : 'Pin to Sidebar', action: 'toggle_pin' });
     } else {

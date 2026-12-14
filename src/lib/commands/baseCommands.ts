@@ -31,7 +31,7 @@ import { containerCommands, dockerCommands } from './containers';
 import { goTo } from './goTo';
 import { lookedUp, short } from './lists';
 import { freePortCommand } from './ports';
-import { fileStep, openProjectStep, openedProjects, projectCommand, showFolder } from './projects';
+import { fileStep, openProjectStep, openedProjects, projectCommand, showFolder, switchProjectStep } from './projects';
 
 // ── Lists to pick from ───────────────────────────────────────────────────────
 
@@ -370,6 +370,7 @@ const fixedCommands: Command[] = [
 ];
 
 const openCommands: Command[] = [
+  step('project:switch', 'Switch project', 'Projects', 'project go into leave new make defaults', switchProjectStep),
   step('open:project', 'Open project', 'Open', 'repository folder git code switch', openProjectStep),
   step('open:file', 'Open file', 'Open', 'find go to recent', () => fileStep()),
 ];

@@ -84,5 +84,9 @@ pub fn initialize(path: &Path) -> Result<Connection> {
         ",
     )?;
 
+    for table in ["gantt_projects", "gantt_tasks", "gantt_dependencies", "gantt_milestones"] {
+        crate::sync_track::track(&conn, table, &["id"])?;
+    }
+
     Ok(conn)
 }

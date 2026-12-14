@@ -1,0 +1,7 @@
+[package]
+name = "sound-levels"
+version = "0.1.0"
+edition = "2021"
+description = "The sound editors' per-sample loops, in a crate of their own so they're built optimized even in development"
+
+[dependencies]

@@ -11,8 +11,14 @@
 
   window.alert = (message?: unknown) => void showMessage(String(message ?? ''));
 
+  // Where the mouse was last pressed while a dialog is up. A click outside the box only
+  // means no when the press was outside it too: one that started somewhere else, like
+  // the second click of a double-click that closed Windows' Open window, isn't meant for it.
+  let pressedOn: EventTarget | null = null;
+
   /** A <dialog> opened this way is above everything else, and keeps Tab inside it. */
   function showModal(dialog: HTMLDialogElement) {
+    pressedOn = null;
     const before = document.activeElement;
     dialog.showModal();
     if (get(settings).popupSound) playPopupSound().catch((e) => console.error('Could not play the pop-up sound:', e));
@@ -32,6 +38,7 @@
    */
   function keepToDialog(e: Event) {
     if (!request) return;
+    if (e.type === 'pointerdown') pressedOn = e.target;
     e.stopImmediatePropagation();
     if (!(e instanceof KeyboardEvent)) return;
     // Enter still held from the button that asked shouldn't answer as well.
@@ -51,7 +58,8 @@
   function onclick(e: MouseEvent) {
     e.stopPropagation();
     // The dialog itself is only clicked outside its box, on what's behind it.
-    if (e.target === e.currentTarget) request?.answer(false);
+    if (e.target === e.currentTarget && pressedOn === e.currentTarget) request?.answer(false);
+    pressedOn = null;
   }
 </script>
 

@@ -10,6 +10,7 @@
   } from '$lib/stores/dockerStore';
   import { registerToolCommands } from '$lib/stores/commandStore';
   import { confirmAction, showMessage } from '$lib/utils/confirmDialog';
+  import { activeProject, forgetLinkedTarget, projectLinks } from '$lib/stores/projectStore';
 
   let { active = false }: { active?: boolean } = $props();
 
@@ -25,8 +26,12 @@
   const all = $derived($docker?.state === 'running' ? $docker.containers : []);
   // One that's being made shows as that, until it's done.
   const making = $derived($pendingDatabases.filter((p) => !p.error).map((p) => p.request.name));
-  const databases = $derived(all.filter((c) => c.database && !making.includes(c.name)));
-  const others = $derived(all.filter((c) => !c.database));
+  // In a project, its containers come first. They're known by name, as a container's id
+  // changes when it's made again.
+  const isLinked = (c: Container) => $projectLinks.has('container', c.name);
+  const linkedFirst = (list: Container[]) => [...list.filter(isLinked), ...list.filter((c) => !isLinked(c))];
+  const databases = $derived(linkedFirst(all.filter((c) => c.database && !making.includes(c.name))));
+  const others = $derived(linkedFirst(all.filter((c) => !c.database)));
   const isStarting = $derived(all.some((c) => c.health === 'starting'));
 
   // Things change outside the app too, so it keeps looking while it's on screen.
@@ -94,6 +99,7 @@
     deleteErrors[id] = '';
     try {
       await deleteContainer(id, deleteData);
+      forgetLinkedTarget('container', container.name).catch((e) => console.error('Could not unlink the container:', e));
     } catch (e) {
       deleteErrors[id] = String(e);
       // Its card is gone when only its data couldn't be deleted.

@@ -7,7 +7,7 @@
   import { settings } from "$lib/stores/settingsStore";
   import { startNotificationScheduler, stopNotificationScheduler } from "$lib/services/notificationService";
   import ConfirmDialog from "../components/ui/ConfirmDialog.svelte";
-  import { startVaultBackups, stopVaultBackups } from "$lib/services/vaultBackupService";
+  import { startAutomaticBackups, stopAutomaticBackups } from "$lib/services/dataBackup";
 
   onMount(() => {
     settings.subscribe((s) => {
@@ -22,17 +22,17 @@
       invoke('set_close_to_tray', { enabled: s.closeToTray }).catch(() => {});
     });
 
-    // Only the main window sends planner reminders and backs up the Vault; pop-out and
-    // media viewer windows load this layout too, and would otherwise do it all again.
+    // Only the main window sends planner reminders and makes backups; pop-out and media
+    // viewer windows load this layout too, and would otherwise do it all again.
     if (getCurrentWebviewWindow().label === 'main') {
       startNotificationScheduler();
-      startVaultBackups();
+      startAutomaticBackups();
     }
   });
 
   onDestroy(() => {
     stopNotificationScheduler();
-    stopVaultBackups();
+    stopAutomaticBackups();
   });
 </script>
 

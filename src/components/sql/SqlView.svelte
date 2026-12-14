@@ -13,6 +13,7 @@
   import { registerToolCommands, type Command } from '$lib/stores/commandStore';
   import { currentView } from '$lib/stores/viewStore';
   import { confirmAction } from '$lib/utils/confirmDialog';
+  import { activeProject, projectLinks, toggleProjectLink } from '$lib/stores/projectStore';
 
   const HISTORY_KEY = 'sql-history-open';
 
@@ -198,6 +199,11 @@
     await connectTo(target);
   }
 
+  // In a project, its connections come first.
+  const isLinked = (c: SqlConnection) => $projectLinks.has('sql', c.id);
+  const orderedConnections = $derived([...$sqlConnections.filter(isLinked), ...$sqlConnections.filter((c) => !isLinked(c))]);
+  const linkedConnections = $derived($sqlConnections.filter(isLinked).length);
+
   async function removeConnection(target: SqlConnection) {
     loadSqlHistory(target.id);
     const hasHistory = !!$sqlHistory[target.id]?.length;
@@ -328,7 +334,13 @@
         <h2>Postgres connections</h2>
         <button class="primary" onclick={() => openModal(null)}>+ New connection</button>
       </div>
-      {#each $sqlConnections as item (item.id)}
+      {#each orderedConnections as item, i (item.id)}
+        {@const linked = $projectLinks.has('sql', item.id)}
+        {#if $activeProject && linkedConnections && i === 0}
+          <h3 class="group">In {$activeProject.name}</h3>
+        {:else if $activeProject && linkedConnections && i === linkedConnections}
+          <h3 class="group">Other connections</h3>
+        {/if}
         <div class="connection">
           <div class="details">
             <strong>{item.name}</strong>
@@ -338,6 +350,13 @@
           <button class="primary" onclick={() => connectTo(item)} disabled={connectingId !== null}>
             {connectingId === item.id ? 'Connecting...' : 'Connect'}
           </button>
+          {#if $activeProject}
+            <button
+              class:linked
+              onclick={() => toggleProjectLink('sql', item.id, item.name)}
+              title={linked ? `Take it out of ${$activeProject.name}` : `Add it to ${$activeProject.name}, so it comes first while you're in it`}
+            >{linked ? '✓ In project' : '+ Project'}</button>
+          {/if}
           <button onclick={() => openModal(item)}>Edit</button>
           <button onclick={() => removeConnection(item)}>Delete</button>
         </div>
@@ -562,4 +581,16 @@
   .history-toggle.on { color: var(--border-focus); }
   .tab-body { flex: 1; min-height: 0; position: relative; }
   .tab-page { position: absolute; inset: 0; }
+  .group {
+    margin: 16px 0 6px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+  .linked {
+    border-color: var(--border-focus);
+    color: var(--border-focus);
+  }
 </style>

@@ -147,7 +147,7 @@ fn create_schema(conn: &Connection) -> Result<()> {
             ",
         )?;
     }
-    Ok(())
+    crate::sync_track::track(conn, "sticky_notes", &["id"])
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<StickyNote>> {

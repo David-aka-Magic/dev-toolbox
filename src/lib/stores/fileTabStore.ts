@@ -1,5 +1,6 @@
 import { writable, derived, get } from 'svelte/store';
 import { settings } from './settingsStore';
+import { projectFolder } from './projectStore';
 import { RECYCLE_BIN, folderName, isInsidePath, isSamePath, parentPath } from '../../components/filesystem/hooks/fileUtils';
 
 interface FileTab {
@@ -24,8 +25,14 @@ function saveLastPath(path: string) {
 /**
  * Where the file manager starts (and where new tabs open), from the
  * "Start Location" settings: the last visited folder, or a fixed default.
+ * In a project, it's the project's folder, or the last one visited in it.
  */
 function getStartPath(): string {
+    const project = projectFolder();
+    if (project) {
+        const last = localStorage.getItem('lastFilePath');
+        return last && (isSamePath(last, project) || isInsidePath(last, project)) ? last : project;
+    }
     const s = get(settings);
     const fallback = s.fileDefaultStartPath?.trim() || 'C:\\';
     if (s.fileRememberLastPath) {

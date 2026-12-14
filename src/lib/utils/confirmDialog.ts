@@ -37,9 +37,14 @@ function ask(request: Omit<DialogRequest, 'answer'>): Promise<boolean> {
  */
 export function confirmAction(
   message: string,
-  { title, confirm = 'Yes', danger = false }: { title?: string; confirm?: string; danger?: boolean } = {}
+  {
+    title,
+    confirm = 'Yes',
+    cancel = 'Cancel',
+    danger = false,
+  }: { title?: string; confirm?: string; cancel?: string; danger?: boolean } = {}
 ): Promise<boolean> {
-  return ask({ message, title, confirm, cancel: 'Cancel', danger });
+  return ask({ message, title, confirm, cancel, danger });
 }
 
 /** Tell the user something. This is also what alert() does in the app. */

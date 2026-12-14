@@ -7,6 +7,7 @@
   import AddressBar from '../filesystem/AddressBar.svelte';
   import FileTabs from '../filesystem/FileTabs.svelte';
   import EditorTabs from '../editor/EditorTabs.svelte';
+  import ProjectSwitcher from './ProjectSwitcher.svelte';
 
   const appWindow = getCurrentWindow();
   function minimize() { appWindow.minimize(); }
@@ -65,6 +66,10 @@
 
   </div>
 
+  <div class="project-area">
+    <ProjectSwitcher />
+  </div>
+
   <div class="window-controls">
     <button class="control-btn" on:click={minimize} aria-label="Minimize">
       <svg width="10" height="1" viewBox="0 0 10 1"><path d="M0 0h10v1H0z" fill="currentColor"/></svg>
@@ -116,6 +121,13 @@
   }
   .logo { font-weight: bold; color: #3b82f6; }
 
+  .project-area {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0 8px;
+  }
+
   .center-content {
     flex: 1;
     display: flex;
@@ -162,7 +174,23 @@
   }
 
   .spacer { width: 100%; display: flex; align-items: center; justify-content: center; }
-  .view-title { color: #52525b; font-size: 12px; font-weight: 600; user-select: none; }
+  /* Centered on the whole window, not on the space between the logo and the buttons on the
+     right, which are wider. It's out of the way of dragging the window by it. */
+  .view-title {
+    position: absolute;
+    top: 4px;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    color: #52525b;
+    font-size: 12px;
+    font-weight: 600;
+    user-select: none;
+    pointer-events: none;
+    white-space: nowrap;
+  }
   
   .window-controls { 
     display: flex; 

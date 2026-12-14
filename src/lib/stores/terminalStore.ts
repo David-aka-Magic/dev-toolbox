@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { settings } from '$lib/stores/settingsStore';
 import { currentPath } from '$lib/stores/path';
 import { pinName } from '$lib/stores/pinnedStore';
+import { projectFolder } from '$lib/stores/projectStore';
 import type { SavedCommand } from '$lib/stores/savedCommandStore';
 import { currentView } from '$lib/stores/viewStore';
 import { addBeside, paneAt, paneBeside, placePanes, removePane, setShare, type PaneLayout, type PaneSide, type SplitDirection } from '$lib/utils/paneLayout';
@@ -101,8 +102,9 @@ export function setActiveTerminal(id: string) {
 }
 
 /** Opens a tab, and returns the ID of the terminal in it. */
+/** A new tab, in `folder` if one is given, or else the active project's folder if there is one. */
 export function createTerminal(profile: string = 'pwsh', folder?: string): string {
-  const tab = newTab('', newPane(profile, folder));
+  const tab = newTab('', newPane(profile, folder ?? projectFolder()));
 
   terminals.update(all => {
     const num = all.length + 1;

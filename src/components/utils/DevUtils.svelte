@@ -9,11 +9,15 @@
   import RegexTool from './RegexTool.svelte';
   import DiffTool from './DiffTool.svelte';
   import ColorTool from './ColorTool.svelte';
+  import LogView from '../logs/LogView.svelte';
   import { DEV_UTILITIES } from '$lib/devutils/tools';
   import { devUtilsTool } from '$lib/stores/viewStore';
 
+  let { active = false }: { active?: boolean } = $props();
+
   /** Small offline helpers. Everything runs in the app; nothing is sent anywhere. */
-  const COMPONENTS: Record<(typeof DEV_UTILITIES)[number]['id'], Component> = {
+  // The Log Viewer is drawn on its own below, as it needs to know when it's on screen.
+  const COMPONENTS: Record<Exclude<(typeof DEV_UTILITIES)[number]['id'], 'logs'>, Component> = {
     json: JsonTool,
     encode: EncodeTool,
     jwt: JwtTool,
@@ -24,7 +28,9 @@
     diff: DiffTool,
     color: ColorTool,
   };
-  const TOOLS = DEV_UTILITIES.map((tool) => ({ ...tool, component: COMPONENTS[tool.id] }));
+  /** Those that fill the whole space, with no margin around them. */
+  const FULL = new Set(['logs']);
+  const TOOLS = DEV_UTILITIES.map((tool) => ({ ...tool, component: tool.id === 'logs' ? null : COMPONENTS[tool.id] }));
 
   const current = $derived($devUtilsTool);
 // Every tool stays mounted once opened, so switching back keeps what you typed.
@@ -49,8 +55,12 @@
   <main class="du-main">
     {#each TOOLS as tool (tool.id)}
       {#if opened.includes(tool.id)}
-        <section class="du-tool" style:display={current === tool.id ? 'flex' : 'none'} aria-label={tool.name}>
-          <tool.component />
+        <section class="du-tool" class:full={FULL.has(tool.id)} style:display={current === tool.id ? 'flex' : 'none'} aria-label={tool.name}>
+          {#if tool.component}
+            <tool.component />
+          {:else}
+            <LogView active={active && current === 'logs'} />
+          {/if}
         </section>
       {/if}
     {/each}
@@ -120,6 +130,11 @@
     gap: 10px;
     padding: 14px 16px;
     overflow: auto;
+  }
+  .du-tool.full {
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
   }
 
   /* Narrow: the tool list becomes a row of tabs on top. */

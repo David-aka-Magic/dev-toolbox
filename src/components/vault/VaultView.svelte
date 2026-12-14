@@ -19,7 +19,7 @@
   import {
     GRAPH_TAB, activeTab, appendToNote, closeTab, createNode, createNote, cycleTab, ensureVaultLoaded, loadVault, moveEntry, openNote,
     openNotePath, pictureToMove, pictureToView,
-    splitPane, stepHistory, trashEntry, unsplitPane, vaultLayout, vaultNodes, vaultNotes, vaultRoot,
+    splitPane, stepHistory, trashEntry, unsplitPane, vaultLayout, vaultNodeToShow, vaultNodes, vaultNotes, vaultRoot,
   } from '$lib/stores/vaultStore';
   import { settings } from '$lib/stores/settingsStore';
   import { fileTabs } from '$lib/stores/fileTabStore';
@@ -27,6 +27,7 @@
   import { filePathFromUrl, pathName } from '$lib/utils/fileLinks';
   import { openWithDoubleClickAction } from '../filesystem/hooks/useFileActions';
   import { confirmAction } from '$lib/utils/confirmDialog';
+  import { activeProject, linksOf, projectLinks, toggleProjectLink } from '$lib/stores/projectStore';
   import { putFocusedSelectionOnStickyNote, showStickyNote, stickyIdFromUrl } from '$lib/stores/vaultStickyLinks';
   import { noteName, parentOf, resolveLink } from '$lib/utils/vaultLinks';
 
@@ -38,6 +39,42 @@
   const SECTIONS = ['day', 'outline', 'links', 'tags'] as const;
 
   let { active = false }: { active?: boolean } = $props();
+
+  // ── The project's nodes ─────────────────────────────────────────────────
+  // In a project, its nodes are listed first, and new notes go in its main node.
+  const projectNodes = $derived(linksOf($activeProject, 'vault-node').map((l) => l.target).filter((n) => $vaultNodes.includes(n)));
+
+  function showNode(path: string) {
+    selectedNode = path;
+    const next = new Set(expanded);
+    let part = '';
+    for (const name of path.split('/')) {
+      part = part ? `${part}/${name}` : name;
+      next.add(part);
+    }
+    setExpanded(next);
+  }
+
+  // Going into a project selects its main node, once the vault has been read.
+  let shownFor: string | null = null;
+  $effect(() => {
+    const id = $activeProject?.id ?? null;
+    const main = $projectLinks.main('vault-node');
+    const ready = loaded && (!main || $vaultNodes.includes(main));
+    if (!ready || id === shownFor) return;
+    shownFor = id;
+    if (main) untrack(() => showNode(main));
+  });
+
+  // Asked for from elsewhere, like the Project page, once the vault has been read.
+  $effect(() => {
+    const node = $vaultNodeToShow;
+    if (!node || !loaded || !$vaultNodes.includes(node)) return;
+    untrack(() => {
+      vaultNodeToShow.set(null);
+      showNode(node);
+    });
+  });
 
   let message = $state('');
   let loaded = $state(false);
@@ -224,10 +261,15 @@
     attempt(() => trashEntry(path));
   }
 
-  function menuOptions(isNode: boolean) {
+  function menuOptions(isNode: boolean, path = '') {
+    const project = $activeProject;
+    const linked = $projectLinks.has('vault-node', path);
     return [
       ...(isNode
         ? [{ label: 'New note here', action: 'new-note' }, { label: 'New node here', action: 'new-node' }]
+        : []),
+      ...(isNode && project
+        ? [{ label: linked ? `Take out of ${project.name}` : `Add to ${project.name}`, action: 'toggle-project' }]
         : []),
       ...(isNode
         ? []
@@ -247,6 +289,7 @@
     else if (action === 'open-side') attempt(() => openNote(target.path, null, 'side'));
     else if (action === 'rename') rename(target.path);
     else if (action === 'delete') remove(target.path);
+    else if (action === 'toggle-project') attempt(() => toggleProjectLink('vault-node', target.path));
   }
 
   // ── Dragging to move ────────────────────────────────────────────────────
@@ -490,6 +533,7 @@ function focusOnMount(input: HTMLInputElement) {
       <button
         class="row node"
         class:selected={selectedNode === entry.path}
+        class:in-project={$projectLinks.has('vault-node', entry.path)}
         class:drop-target={dropTarget === entry.path}
         style:padding-left="{10 + depth * 14}px"
         draggable="true"
@@ -540,6 +584,17 @@ function focusOnMount(input: HTMLInputElement) {
     <button class="find" onclick={() => (finder = { mode: 'switch', query: '' })}>Go to a note <kbd>Ctrl+O</kbd></button>
     <button class="find" onclick={() => (finder = { mode: 'search', query: '' })}>Search notes <kbd>Ctrl+Shift+F</kbd></button>
     <button class="find" onclick={() => attempt(() => openNote(GRAPH_TAB, null, 'tab'))}>Graph view <kbd>Ctrl+G</kbd></button>
+    {#if $activeProject && projectNodes.length}
+      <div class="project-nodes">
+        <span class="project-nodes-title">In {$activeProject.name}</span>
+        {#each projectNodes as node (node)}
+          <button class="find" class:current={selectedNode === node} onclick={() => showNode(node)} title={node}>
+            <FileIcon name={noteName(node)} isDir />
+            <span class="row-name">{node}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
     <div
       class="tree"
       class:drop-target={dropTarget === ''}
@@ -611,7 +666,7 @@ function focusOnMount(input: HTMLInputElement) {
     <ContextMenu
       x={menu.x}
       y={menu.y}
-      options={menuOptions(menu.isNode)}
+      options={menuOptions(menu.isNode, menu.path)}
       targetFile={menu.path}
       onclose={() => (menu = null)}
       onclick={menuAction}
@@ -760,4 +815,38 @@ function focusOnMount(input: HTMLInputElement) {
     font-size: 13px;
   }
   .form-buttons .primary { background: var(--border-focus); border-color: var(--border-focus); color: var(--accent-text); }
+  /* The active project's nodes, above the tree. */
+  .project-nodes {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 0;
+    border-top: 1px solid var(--border);
+  }
+  .project-nodes-title {
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+  .project-nodes .find {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .project-nodes .find.current {
+    background: var(--selection);
+  }
+  .row.node.in-project .row-name::after {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 6px;
+    border-radius: 50%;
+    background: var(--border-focus);
+    vertical-align: middle;
+  }
 </style>

@@ -1,6 +1,7 @@
 // The queries run on each SQL connection, and the ones marked as favorites. They go by the
 // connection's id, so they stay with it when it's renamed or edited.
-import { get, writable } from 'svelte/store';
+import { writable } from 'svelte/store';
+import { savedList, type SavedList } from '$lib/data/savedList';
 
 export type SqlHistoryEntry = {
   id: string;
@@ -24,32 +25,39 @@ export type SqlRun = Pick<SqlHistoryEntry, 'sql' | 'database' | 'elapsedMs' | 'r
 
 const KEY_PREFIX = 'sql-history:';
 const MAX_ENTRIES = 200;
-// The app's settings share this storage and it isn't large, so a pasted dump can't fill it.
+// So that a pasted dump doesn't fill the list.
 const MAX_QUERY_LENGTH = 20_000;
 const MAX_TOTAL_LENGTH = 200_000;
 
 /** Each connection's queries, last run first. Filled in as connections are opened. */
 export const sqlHistory = writable<Record<string, SqlHistoryEntry[]>>({});
 
-function read(connectionId: string): SqlHistoryEntry[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY_PREFIX + connectionId) ?? '[]');
-    return Array.isArray(saved) ? saved.filter((entry) => typeof entry?.id === 'string' && typeof entry.sql === 'string') : [];
-  } catch {
-    return [];
+const isEntry = (entry: unknown): entry is SqlHistoryEntry =>
+  typeof (entry as SqlHistoryEntry)?.id === 'string' && typeof (entry as SqlHistoryEntry).sql === 'string';
+
+// Each connection's list, once it has been opened.
+const lists = new Map<string, { list: SavedList<SqlHistoryEntry>; stop: () => void }>();
+
+function listFor(connectionId: string): SavedList<SqlHistoryEntry> {
+  let open = lists.get(connectionId);
+  if (!open) {
+    const list = savedList<SqlHistoryEntry>(`sql-history:${connectionId}`, {
+      legacy: { key: KEY_PREFIX + connectionId, read: (saved) => (Array.isArray(saved) ? saved.filter(isEntry) : []) },
+      sort: (a, b) => b.ranAt - a.ranAt,
+    });
+    const stop = list.subscribe((entries) => sqlHistory.update((all) => ({ ...all, [connectionId]: entries })));
+    open = { list, stop };
+    lists.set(connectionId, open);
   }
+  return open.list;
 }
 
 export function loadSqlHistory(connectionId: string) {
-  if (get(sqlHistory)[connectionId]) return;
-  sqlHistory.update((all) => ({ ...all, [connectionId]: read(connectionId) }));
+  listFor(connectionId);
 }
 
 function change(connectionId: string, edit: (entries: SqlHistoryEntry[]) => SqlHistoryEntry[]) {
-  const entries = edit(get(sqlHistory)[connectionId] ?? read(connectionId));
-  // Saved first, so that what's on screen is never something that will be gone next time.
-  localStorage.setItem(KEY_PREFIX + connectionId, JSON.stringify(entries));
-  sqlHistory.update((all) => ({ ...all, [connectionId]: entries }));
+  listFor(connectionId).update(edit);
 }
 
 /** The oldest go once there are too many or they take up too much. Favorites always stay. */
@@ -102,6 +110,9 @@ export const clearSqlHistory = (connectionId: string) =>
 
 /** For when the connection itself is deleted. */
 export function deleteSqlHistory(connectionId: string) {
+  listFor(connectionId).set([]);
+  lists.get(connectionId)?.stop();
+  lists.delete(connectionId);
   localStorage.removeItem(KEY_PREFIX + connectionId);
   sqlHistory.update(({ [connectionId]: _gone, ...rest }) => rest);
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from '@tauri-apps/api/event';
   import { tick } from "svelte";
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
@@ -28,6 +29,7 @@
   import { thumbnailLoader } from './hooks/useThumbnailLoader';
   import { openTerminalIn } from '$lib/stores/terminalStore';
   import AddToPlaylist from '../media/AddToPlaylist.svelte';
+  import { openAudioEditor, openImageEditor, openVideoEditor } from '$lib/utils/openMediaWindow';
   import { folderName as pathName, isAudioFile, isSamePath, isShown, joinPath, parentPath } from './hooks/fileUtils';
 
   import { getMenuOptions } from './hooks/useContextMenu';
@@ -119,6 +121,29 @@
   }
 
   // "Show in Folder": select that item once its folder loads, or now if it's the one on screen.
+  // Rust watches the folder on screen, and says when something in it changes (see
+  // folder_watch.rs). Places like the Recycle Bin aren't folders it can watch.
+  $: invoke('watch_folder', { path: lastLoadedPath && !lastLoadedPath.startsWith('shell:') ? lastLoadedPath : null }).catch(() => {});
+
+  /**
+   * Reads the folder on screen again without starting over: what's selected stays selected,
+   * and nothing jumps, for changes made by other windows and programs.
+   */
+  async function quietRefresh(path: string) {
+    if (path !== lastLoadedPath || isLoading) return;
+    try {
+      const fresh: any[] = await invoke('read_directory', { path });
+      if (path !== lastLoadedPath) return;
+      files = fresh;
+      directoryCache.set(path, fresh);
+      thumbnailLoader.queueThumbnails(fresh);
+      fileSelection.retain(new Set(fresh.map((f) => f.name)));
+      refreshGitDecorations();
+    } catch {
+      // Gone, or can't be read now: what's there stays until it's gone to again.
+    }
+  }
+
   $: if ($fileToShow && $activeTab && $activeTab.path === lastLoadedPath) {
     const name = takeFileToShow($activeTab.path);
     if (name) loadFiles($activeTab.path, name);
@@ -171,6 +196,13 @@
       }
     };
     window.addEventListener('force-file-refresh', forceRefreshListener);
+    const stopListening = listen<string>('folder-changed', (event) => {
+      if (lastLoadedPath && isSamePath(event.payload, lastLoadedPath)) {
+        // The side bar's folder tree reads it again too.
+        directoryCache.invalidate(lastLoadedPath);
+        quietRefresh(lastLoadedPath);
+      }
+    });
     const here = () => $activeTab?.path ?? '';
     const removeCommands = registerToolCommands('files', [
       { id: 'files:new-folder', title: 'New folder', group: 'File Manager', keywords: 'create directory', run: () => { creationType = 'folder'; } },
@@ -185,6 +217,8 @@
     return () => {
       removeCommands();
       stopWaiting();
+      stopListening.then((stop) => stop());
+      invoke('watch_folder', { path: null }).catch(() => {});
     };
   });
 
@@ -495,6 +529,21 @@
       // With several files selected (including this one), all the songs among them.
       const several = currentSelection.has(targetFileName);
       songsToAdd = sortedFiles.filter(f => !f.is_dir && isAudioFile(f.name) && (several ? currentSelection.has(f.name) : f.name === targetFileName));
+      return;
+    }
+
+    if (action === 'edit_picture' && targetFile) {
+      openImageEditor(targetFile.path, targetFile.name);
+      return;
+    }
+
+    if (action === 'edit_audio' && targetFile) {
+      openAudioEditor(targetFile.path, targetFile.name);
+      return;
+    }
+
+    if (action === 'edit_video' && targetFile) {
+      openVideoEditor(targetFile.path, targetFile.name);
       return;
     }
 

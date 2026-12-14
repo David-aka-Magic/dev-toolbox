@@ -1,6 +1,9 @@
 import { writable } from 'svelte/store';
 import type { ViewMode, SortField, SortDirection } from './viewModeStore';
 
+/** How often an item is backed up automatically. */
+export type BackupEvery = 'daily' | 'weekly' | 'off';
+
 export interface NavItem {
   id: string;
   label: string;
@@ -84,12 +87,16 @@ interface Settings {
   // Vault. Empty means the Vault folder in Documents.
   vaultPath: string;
   vaultRunPressEnter: boolean;
-  /** Zip the vault once a day, when it has changed. */
-  vaultBackups: boolean;
-  /** How many days of backups to keep. 0 keeps them all. */
-  vaultBackupDays: number;
-  /** Where backups go. Empty means the Vault Backups folder in Documents. */
-  vaultBackupPath: string;
+
+  // Backups
+  /** Make automatic backups at all. */
+  dataBackups: boolean;
+  /** How often each item is backed up automatically, by its id in BACKUP_ITEMS. */
+  backupSchedule: Record<string, BackupEvery>;
+  /** How many days of automatic backups to keep. 0 keeps them all. */
+  dataBackupDays: number;
+  /** Where automatic backups go. Empty means the Dev Toolkit Backups folder in Documents. */
+  dataBackupPath: string;
 
   // Sticky Notes
   notesFontFamily: string;
@@ -178,9 +185,18 @@ const defaultSettings: Settings = {
   // Vault
   vaultPath: '',
   vaultRunPressEnter: false,
-  vaultBackups: true,
-  vaultBackupDays: 30,
-  vaultBackupPath: '',
+  dataBackups: true,
+  backupSchedule: {
+    vault: 'daily',
+    gantt: 'daily',
+    planner: 'daily',
+    saved: 'daily',
+    projects: 'daily',
+    notes: 'daily',
+    settings: 'weekly',
+  },
+  dataBackupDays: 30,
+  dataBackupPath: '',
 
   // Sticky Notes
   notesFontFamily: 'Segoe Print',
@@ -192,6 +208,7 @@ const defaultSettings: Settings = {
 
   // Toolbar / Navigation
   navItems: [
+    { id: 'project', label: 'Project', icon: 'project', visible: true },
     { id: 'terminal', label: 'Terminal', icon: 'terminal', visible: true },
     { id: 'files', label: 'File Manager', icon: 'folder', visible: true },
     { id: 'editor', label: 'Editor', icon: 'code', visible: true },
@@ -199,6 +216,7 @@ const defaultSettings: Settings = {
     { id: 'vault', label: 'Vault', icon: 'vault', visible: true },
     { id: 'notes', label: 'Sticky Notes', icon: 'notes', visible: true },
     { id: 'gantt', label: 'Gantt Chart', icon: 'gantt', visible: true },
+    { id: 'snippets', label: 'Snippets', icon: 'snippets', visible: true },
     { id: 'api', label: 'API Tester', icon: 'api', visible: true },
     { id: 'sql', label: 'SQL', icon: 'sql', visible: true },
     { id: 'docker', label: 'Docker', icon: 'docker', visible: true },
@@ -211,12 +229,31 @@ const defaultSettings: Settings = {
 const stored = localStorage.getItem('app-settings');
 let initial = stored ? { ...defaultSettings, ...JSON.parse(stored) } : defaultSettings;
 
-// Ensure any nav items added since the user's last session are present.
+// Items added to backups since are on their usual schedule. The Vault had backups of its
+// own before; if those were turned off, its backups start off too.
+const savedSettings = stored ? JSON.parse(stored) : {};
+initial = { ...initial, backupSchedule: { ...defaultSettings.backupSchedule, ...savedSettings.backupSchedule } };
+if (!savedSettings.backupSchedule && savedSettings.vaultBackups === false) {
+  initial = { ...initial, backupSchedule: { ...initial.backupSchedule, vault: 'off' } };
+}
+
+// Ensure any nav items added since the user's last session are present, and that the ones
+// taken away since are gone.
+/** Tools that were in the side bar once and have moved: the Log Viewer is in Dev Utilities. */
+const MOVED_NAV_ITEMS = new Set(['logs']);
 if (stored) {
+  initial = { ...initial, navItems: initial.navItems.filter((it: NavItem) => !MOVED_NAV_ITEMS.has(it.id)) };
   const knownIds = new Set(initial.navItems.map((it: NavItem) => it.id));
   const missing = defaultSettings.navItems.filter(it => !knownIds.has(it.id));
   if (missing.length > 0) {
-    initial = { ...initial, navItems: [...initial.navItems, ...missing] };
+    // Each goes where it is by default: after the one before it, or first.
+    const items: NavItem[] = [...initial.navItems];
+    for (const item of missing) {
+      const at = defaultSettings.navItems.indexOf(item);
+      const before = defaultSettings.navItems.slice(0, at).reverse().find(it => items.some(i => i.id === it.id));
+      items.splice(before ? items.findIndex(i => i.id === before.id) + 1 : 0, 0, item);
+    }
+    initial = { ...initial, navItems: items };
   }
 }
 

@@ -1,5 +1,6 @@
 import { writable, get } from 'svelte/store';
 import { browser } from '$app/environment';
+import { savedList } from '$lib/data/savedList';
 
 export interface KeyValue {
   key: string;
@@ -101,7 +102,7 @@ function loadState(): ApiState {
       return {
         activeRequest: parsed.activeRequest || createDefaultRequest(),
         response: null,
-        collections: parsed.collections || [],
+        collections: [],
         history: parsed.history || [],
       };
     }
@@ -117,6 +118,15 @@ function loadState(): ApiState {
   };
 }
 
+// The collections are kept in the app's database. The request being written and the
+// history are this computer's own, so they stay here.
+const isCollection = (c: unknown): c is Collection =>
+  typeof (c as Collection)?.id === 'string' && Array.isArray((c as Collection).requests);
+
+const collectionList = savedList<Collection>('api-collection', {
+  legacy: { key: 'apiTesterState', read: (s) => ((s as ApiState)?.collections ?? []).filter(isCollection) },
+});
+
 function saveState(state: ApiState) {
   if (!browser) return;
   
@@ -125,7 +135,6 @@ function saveState(state: ApiState) {
   try {
     localStorage.setItem('apiTesterState', JSON.stringify({
       activeRequest: state.activeRequest,
-      collections: state.collections,
       history: state.history.slice(0, maxHistory),
     }));
   } catch (e) {
@@ -134,7 +143,8 @@ function saveState(state: ApiState) {
 }
 
 function createApiStore() {
-  const { subscribe, set, update } = writable<ApiState>(loadState());
+  const { subscribe, update } = writable<ApiState>(loadState());
+  collectionList.subscribe((collections) => update((state) => ({ ...state, collections })));
 
   let saveTimeout: ReturnType<typeof setTimeout>;
   
@@ -188,68 +198,35 @@ function createApiStore() {
     },
 
     createCollection(name: string) {
-      update(state => {
-        const newCollection: Collection = {
-          id: generateId(),
-          name,
-          requests: [],
-          expanded: true,
-        };
-        return { ...state, collections: [...state.collections, newCollection] };
-      });
-      debouncedSave();
+      collectionList.update((collections) => [...collections, { id: generateId(), name, requests: [], expanded: true }]);
     },
 
     deleteCollection(collectionId: string) {
-      update(state => ({
-        ...state,
-        collections: state.collections.filter(c => c.id !== collectionId),
-      }));
-      debouncedSave();
+      collectionList.update((collections) => collections.filter((c) => c.id !== collectionId));
     },
 
     renameCollection(collectionId: string, newName: string) {
-      update(state => ({
-        ...state,
-        collections: state.collections.map(c =>
-          c.id === collectionId ? { ...c, name: newName } : c
-        ),
-      }));
-      debouncedSave();
+      collectionList.update((collections) => collections.map((c) => (c.id === collectionId ? { ...c, name: newName } : c)));
     },
 
     toggleCollection(collectionId: string) {
-      update(state => ({
-        ...state,
-        collections: state.collections.map(c =>
-          c.id === collectionId ? { ...c, expanded: !c.expanded } : c
-        ),
-      }));
-      debouncedSave();
+      collectionList.update((collections) =>
+        collections.map((c) => (c.id === collectionId ? { ...c, expanded: !c.expanded } : c)),
+      );
     },
 
     saveRequestToCollection(collectionId: string, request: ApiRequest) {
-      update(state => ({
-        ...state,
-        collections: state.collections.map(c =>
-          c.id === collectionId
-            ? { ...c, requests: [...c.requests, { ...request, id: generateId() }] }
-            : c
+      collectionList.update((collections) =>
+        collections.map((c) =>
+          c.id === collectionId ? { ...c, requests: [...c.requests, { ...request, id: generateId() }] } : c,
         ),
-      }));
-      debouncedSave();
+      );
     },
 
     deleteRequestFromCollection(collectionId: string, requestId: string) {
-      update(state => ({
-        ...state,
-        collections: state.collections.map(c =>
-          c.id === collectionId
-            ? { ...c, requests: c.requests.filter(r => r.id !== requestId) }
-            : c
-        ),
-      }));
-      debouncedSave();
+      collectionList.update((collections) =>
+        collections.map((c) => (c.id === collectionId ? { ...c, requests: c.requests.filter((r) => r.id !== requestId) } : c)),
+      );
     },
 
     clearHistory() {
