@@ -521,11 +521,46 @@ pub async fn docker_logs(id: String) -> Result<String, String> {
 
 /// Puts the two kinds of output in the order they were printed, by the time in front of each line.
 fn join_logs(out: &str, err: &str) -> String {
-    let lines = out.lines().chain(err.lines());
-    let mut lines: Vec<(&str, &str)> = lines.map(|line| line.split_once(' ').unwrap_or((line, ""))).collect();
-    lines.sort_by_key(|(time, _)| *time);
-    let lines: Vec<&str> = lines.into_iter().map(|(_, text)| text).collect();
+    let lines: Vec<&str> = timed_lines(out, err, None).into_iter().map(|(_, text)| text).collect();
     lines.join("\n")
+}
+
+/// The lines of both kinds of output with their times, in order, leaving out any from
+/// `after` or before it.
+fn timed_lines<'a>(out: &'a str, err: &'a str, after: Option<&str>) -> Vec<(&'a str, &'a str)> {
+    let lines = out.lines().chain(err.lines());
+    let mut lines: Vec<(&str, &str)> = lines
+        .map(|line| line.split_once(' ').unwrap_or((line, "")))
+        .filter(|(time, _)| after.map_or(true, |after| *time > after))
+        .collect();
+    lines.sort_by_key(|(time, _)| *time);
+    lines
+}
+
+/// For the Log Viewer: a container's last `tail` lines, or those printed after the time
+/// `after`, in order, each ending in a line break, with the time of the last one to ask
+/// from next time.
+pub fn read_logs(id: &str, after: Option<&str>, tail: usize) -> Result<(String, Option<String>), String> {
+    let tail = tail.to_string();
+    let mut args = vec!["container", "logs", "--timestamps"];
+    match after {
+        // Docker includes lines from that very time, which have been read already.
+        Some(time) => args.extend(["--since", time]),
+        None => args.extend(["--tail", tail.as_str()]),
+    }
+    args.extend(["--", id]);
+    let output = run_with(&args, &[], QUICK)?;
+    if !output.ok {
+        return Err(explain(&output.err).into());
+    }
+    let lines = timed_lines(&output.out, &output.err, after);
+    let last = lines.last().map(|(time, _)| time.to_string()).or_else(|| after.map(String::from));
+    let mut text = String::new();
+    for (_, line) in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    Ok((text, last))
 }
 
 // ── New databases ──

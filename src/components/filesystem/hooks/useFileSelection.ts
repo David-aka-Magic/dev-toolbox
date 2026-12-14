@@ -185,6 +185,14 @@ function createFileSelection() {
     /**
      * Reset state when changing directories
      */
+    /** Keeps only those still there, as when the folder was read again. */
+    retain: (names: Set<string>) => {
+      update(state => ({
+        ...state,
+        selectedFiles: new Set([...state.selectedFiles].filter(name => names.has(name)))
+      }));
+    },
+
     reset: () => {
       set({
         selectedFiles: new Set<string>(),

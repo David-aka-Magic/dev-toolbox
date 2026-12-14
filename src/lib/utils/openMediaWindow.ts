@@ -18,7 +18,16 @@ export function openPlaylist(playlist: Playlist) {
   if (first) return openMediaInNewWindow(first.path, first.name, 'audio', playlist.id);
 }
 
-export async function openMediaInNewWindow(filePath: string, fileName: string, type: MediaType, playlistId = '') {
+/** Opens a picture straight in the picture editor. */
+export const openImageEditor = (filePath: string, fileName: string) => openMediaInNewWindow(filePath, fileName, 'image', '', true);
+
+/** Opens a sound file straight in the sound editor. */
+export const openAudioEditor = (filePath: string, fileName: string) => openMediaInNewWindow(filePath, fileName, 'audio', '', true);
+
+/** Opens a video straight in the video editor. */
+export const openVideoEditor = (filePath: string, fileName: string) => openMediaInNewWindow(filePath, fileName, 'video', '', true);
+
+export async function openMediaInNewWindow(filePath: string, fileName: string, type: MediaType, playlistId = '', edit = false) {
   try {
     // Create a unique label for the window
     const label = `media-viewer-${Date.now()}`;
@@ -32,7 +41,8 @@ export async function openMediaInNewWindow(filePath: string, fileName: string, t
       // So that next and previous go in the order the file explorer shows.
       sortField: sort.field,
       sortDirection: sort.direction,
-      playlist: playlistId
+      playlist: playlistId,
+      edit: edit ? '1' : ''
     });
     
     // Create new window

@@ -17,6 +17,7 @@
     convert,
     onshow,
     position = $bindable(''),
+    onedit,
   }: {
     src: string;
     path: string;
@@ -30,6 +31,8 @@
     onshow: (song: Song) => void;
     /** Where it is in the list, such as "3 of 12". */
     position?: string;
+    /** Opens the song in the sound editor. */
+    onedit?: () => void;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -134,6 +137,7 @@
   {onended}
   {onfailed}
   onplaying={() => (failures = 0)}
+  {onedit}
 >
   {#snippet list()}
     <PlaylistPanel

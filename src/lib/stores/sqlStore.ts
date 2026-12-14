@@ -1,6 +1,8 @@
 import { get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
+import { savedList } from '$lib/data/savedList';
 import { deleteSqlHistory } from '$lib/stores/sqlHistoryStore';
+import { activeProject, forgetLinkedTarget, linkToProject } from '$lib/stores/projectStore';
 
 /** A saved connection. Its password, if remembered, is in Windows Credential Manager. */
 export type SqlConnection = {
@@ -41,8 +43,12 @@ export type TableChanges = {
 
 const STORAGE_KEY = 'sql-connections';
 
-export const sqlConnections = writable<SqlConnection[]>(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]'));
-sqlConnections.subscribe((all) => localStorage.setItem(STORAGE_KEY, JSON.stringify(all)));
+const isConnection = (c: unknown): c is SqlConnection =>
+  typeof (c as SqlConnection)?.id === 'string' && typeof (c as SqlConnection).host === 'string';
+
+export const sqlConnections = savedList<SqlConnection>('sql-connection', {
+  legacy: { key: STORAGE_KEY, read: (saved) => (Array.isArray(saved) ? saved.filter(isConnection) : []) },
+});
 
 /** A connection that another tool wants opened. */
 export const sqlToOpen = writable<SqlConnection | null>(null);
@@ -68,6 +74,11 @@ function connectArgs(connection: SqlConnection, database: string, password?: str
 }
 
 export function saveConnection(connection: SqlConnection) {
+  // A new one made in a project is that project's.
+  const inProject = get(activeProject);
+  if (inProject && !get(sqlConnections).some((c) => c.id === connection.id)) {
+    linkToProject(inProject.id, 'sql', connection.id, connection.name).catch((e) => console.error('Could not link the connection:', e));
+  }
   sqlConnections.update((all) =>
     all.some((c) => c.id === connection.id)
       ? all.map((c) => (c.id === connection.id ? connection : c))
@@ -80,6 +91,7 @@ export async function deleteConnection(id: string) {
   await forgetPassword(id);
   sqlConnections.set(get(sqlConnections).filter((c) => c.id !== id));
   deleteSqlHistory(id);
+  forgetLinkedTarget('sql', id).catch((e) => console.error('Could not unlink the connection:', e));
 }
 
 export const savePassword = (connectionId: string, password: string) =>

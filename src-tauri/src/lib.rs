@@ -8,6 +8,10 @@ mod planner_commands;
 mod gantt_db;
 mod gantt_commands;
 mod sticky_db;
+mod project_db;
+mod local_data;
+mod sync_track;
+mod data_backup;
 mod sticky_commands;
 mod sql_client;
 mod vault;
@@ -25,6 +29,10 @@ mod open_with;
 mod recycle_bin;
 mod api_request;
 mod docker;
+mod logs;
+mod folder_watch;
+mod audio_edit;
+mod video_edit;
 
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +63,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(terminal::TerminalState::default())
         .manage(sql_client::SqlState::default())
+        .manage(logs::LogState::default())
+        .manage(folder_watch::FolderWatch::default())
         .plugin(
             tauri_plugin_log::Builder::new()
                 .targets([
@@ -108,6 +118,20 @@ pub fn run() {
                 .map_err(|e| { error!("setup: sticky_db::initialize failed: {e}"); e })?;
             app.manage(sticky_db::StickyDb(std::sync::Mutex::new(sconn)));
             info!("setup: sticky notes DB initialized");
+
+            let projects_path = data_dir.join("projects.db");
+            debug!("setup: initializing projects DB at {:?}", projects_path);
+            let pconn = project_db::initialize(&projects_path)
+                .map_err(|e| { error!("setup: project_db::initialize failed: {e}"); e })?;
+            app.manage(project_db::ProjectDb(std::sync::Mutex::new(pconn)));
+            info!("setup: projects DB initialized");
+
+            let data_path = data_dir.join("toolkit.db");
+            debug!("setup: initializing saved data DB at {:?}", data_path);
+            let dconn = local_data::initialize(&data_path)
+                .map_err(|e| { error!("setup: local_data::initialize failed: {e}"); e })?;
+            app.manage(local_data::LocalData(std::sync::Mutex::new(dconn)));
+            info!("setup: saved data DB initialized");
 
             // ── System tray ──────────────────────────────────────────────
             let show_item = MenuItemBuilder::with_id("show", "Show").build(app)?;
@@ -192,6 +216,16 @@ pub fn run() {
             terminal::prepare_script,
             terminal::write_to_terminal,
             terminal::close_terminal,
+            logs::log_open_file,
+            logs::log_open_text,
+            logs::log_open_docker,
+            logs::log_lines,
+            logs::log_lines_at,
+            logs::log_find,
+            logs::log_refresh,
+            logs::log_close,
+            logs::log_find_path,
+            folder_watch::watch_folder,
             sql_client::sql_test_connection,
             sql_client::sql_connect,
             sql_client::sql_disconnect,
@@ -269,6 +303,14 @@ pub fn run() {
             files::save_screenshot,
             files::get_playable_video,
             files::convert_audio,
+            audio_edit::audio_analyze,
+            audio_edit::audio_export,
+            audio_edit::audio_export_cancel,
+            video_edit::video_probe,
+            video_edit::video_audio_track,
+            video_edit::video_thumbnails,
+            video_edit::video_export,
+            video_edit::video_export_cancel,
             files::get_file_info,
 
             recycle_bin::recycle_bin_list,
@@ -338,16 +380,31 @@ pub fn run() {
             vault::vault_path_kinds,
             vault::vault_save_attachment,
             vault::vault_load,
-            backup::vault_backup,
-            backup::vault_backup_status,
-            backup::vault_backup_default_folder,
-            backup::vault_backup_open_folder,
             screenshot::vault_screenshot,
             vault::vault_write_note,
             vault::vault_create_note,
             vault::vault_create_node,
             vault::vault_move,
             vault::vault_trash,
+            project_db::projects_list,
+            local_data::data_list,
+            local_data::data_write,
+            local_data::data_import_once,
+            data_backup::data_backup_name,
+            data_backup::data_backup_save,
+            data_backup::data_backup_inspect,
+            data_backup::data_backup_auto,
+            data_backup::data_backup_auto_status,
+            data_backup::data_backup_open_folder,
+            data_backup::data_backup_restore,
+            project_db::project_create,
+            project_db::project_rename,
+            project_db::project_delete,
+            project_db::project_link,
+            project_db::project_unlink,
+            project_db::project_set_main,
+            project_db::project_retarget,
+            project_db::project_forget,
             sticky_commands::get_sticky_notes,
             sticky_commands::create_sticky_note,
             sticky_commands::update_sticky_note,

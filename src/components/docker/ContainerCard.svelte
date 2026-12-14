@@ -2,6 +2,7 @@
   import {
     KINDS, changeContainer, connectionUrl, openCommandLine, openInSql, statusOf, type Container,
   } from '$lib/stores/dockerStore';
+  import { activeProject, projectLinks, toggleProjectLink } from '$lib/stores/projectStore';
 
   let {
     container,
@@ -31,6 +32,7 @@
   const isOn = $derived(['running', 'restarting', 'paused'].includes(container.state));
   const status = $derived(deleting ? { text: 'Deleting…', tone: 'busy' } : doing ? { text: doing, tone: 'busy' } : statusOf(container));
   const busy = $derived(deleting || !!doing);
+  const linked = $derived($projectLinks.has('container', container.name));
 
   const fields = $derived.by(() => {
     if (!db) {
@@ -70,11 +72,11 @@
   }
 </script>
 
-<div class="card">
+<div class="card" class:linked>
   <div class="head">
     {#if kind}<span class="badge" style:background={kind.color} aria-hidden="true">{kind.short}</span>{/if}
     <div class="about">
-      <strong title={container.name}>{container.name}</strong>
+      <strong title={container.name}>{container.name}{#if linked && $activeProject}<span class="in-project">In {$activeProject.name}</span>{/if}</strong>
       <span class="sub">
         {#if db && kind}{kind.label} {db.version}{db.port ? ` · localhost:${db.port}` : ' · only for other containers'}{:else}{container.image}{/if}{container.project ? ` · ${container.project}` : ''}
       </span>
@@ -87,6 +89,20 @@
       <button disabled={busy} onclick={() => run('Stopping…', () => changeContainer(container.id, 'stop'))}>Stop</button>
     {:else}
       <button class="primary" disabled={busy} onclick={() => run('Starting…', () => changeContainer(container.id, 'start'))}>Start</button>
+    {/if}
+    {#if $activeProject}
+      <button
+        class="link"
+        class:on={linked}
+        onclick={() => toggleProjectLink('container', container.name, container.name)}
+        title={linked ? `Take it out of ${$activeProject.name}` : `Add it to ${$activeProject.name}, so it comes first while you're in it`}
+        aria-label={linked ? `Take ${container.name} out of ${$activeProject.name}` : `Add ${container.name} to ${$activeProject.name}`}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+        </svg>
+      </button>
     {/if}
     <button class="more" aria-expanded={expanded} aria-label="Details of {container.name}" title={expanded ? 'Less' : 'Details'}
       onclick={() => (expanded = !expanded)}>
@@ -193,4 +209,16 @@
   .note { margin: 0 0 12px; font-size: 12px; color: var(--text-muted); }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .spacer { flex: 1; }
+  .card.linked { border-color: var(--border-focus); }
+  .link { display: flex; align-items: center; color: var(--text-muted); }
+  .link.on { color: var(--border-focus); border-color: var(--border-focus); }
+  .in-project {
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--selection);
+    vertical-align: middle;
+  }
 </style>

@@ -1,0 +1,187 @@
+# Team Server: Design Plan
+
+Status: planning. No code yet.
+
+## 1. Goal
+
+Let you use your Dev Toolkit data on several computers, and work on projects with a small group of friends (2–5 people).
+
+- Free and self-hosted. A paid hosted version may come one day, but it isn't planned.
+- The first things to share are **Gantt charts and saved commands**, followed by Projects, the Planner and Vault notes.
+- Everything keeps working offline and catches up when the server can be reached again.
+
+## 2. The big picture
+
+```
+ Your PC (Docker)                          A friend's PC
+ ┌──────────────────────────┐              ┌──────────────────────┐
+ │ toolkit-server (Rust)    │◄── Tailscale ─┤ Dev Toolkit app      │
+ │ Postgres                 │              │ local SQLite         │
+ └──────────▲───────────────┘              └──────────────────────┘
+            │
+ ┌──────────┴───────────────┐
+ │ Your Dev Toolkit app     │   (it talks to the server like everyone else)
+ │ local SQLite             │
+ └──────────────────────────┘
+```
+
+- **The app** keeps storing everything in SQLite on each computer. It never needs the server in order to work.
+- **The server** is a separate program, `toolkit-server`, that runs without the app. It ships as a Docker image with a `docker-compose.yml` that also starts Postgres. It holds shared data only, and it never runs commands or touches anyone's files.
+- **The network** is Tailscale. Friends join your tailnet, or you share just the server machine with them. Tailscale encrypts the traffic between computers and keeps the server off the open internet, so there is no port forwarding.
+- **Your PC is the host.** Friends sync while it's on. When it's off, their apps keep working and sync later. If that gets annoying, the same compose file runs on a VPS for about $5 a month, with no other changes.
+
+## 3. What gets shared
+
+Sharing is **per project**. A project is the unit you invite people to. Anything that isn't in a shared project stays on your own computers.
+
+| Data | Where it lives today | Shared with the team? | Synced between your own computers? |
+|---|---|---|---|
+| Projects and links | `projects.db` | yes | yes |
+| Gantt (tasks, links, milestones) | `gantt.db` | yes | yes |
+| Saved commands | localStorage | yes, if they're in a project | yes |
+| Planner (events, tasks, lists, time blocks) | `planner.db` | yes, if they're in a project | yes |
+| Vault notes | Markdown files in a folder | yes, if the notes folder is linked to a project | yes |
+| Snippets | localStorage | yes, if they're in a project | yes |
+| API collections and environments | localStorage | yes, if they're in a project (secrets: see section 6) | yes |
+| SQL connections and saved queries | localStorage | queries yes, passwords see section 6 | yes |
+| Sticky notes | `sticky_notes.db` | no | yes |
+| Settings and theme | localStorage | no | look and behavior only, not paths or window sizes |
+| Playlists, recent files, layouts | localStorage | no | no |
+| Terminal, Docker, Git, files, System Monitor | live | never | never |
+
+**Personal sync uses the same mechanism.** Every user gets a hidden personal space that only they belong to, and "sync between my computers" means syncing that space. That keeps it to one sync system instead of two.
+
+**Project membership.** What belongs to a project is already recorded in the `project_links` table (`projects.db`). Folders, Gantt projects, Vault nodes, snippets, SQL connections, containers and logs can all be linked there. Saved commands, Planner items and API collections need link kinds of their own before they can be shared. That's part of Phase 2.
+
+## 4. Accounts and sign-in
+
+**Phase 1: usernames.**
+- The first person to start a server creates the admin account.
+- An owner invites people with an **invite link or code**, made per project, valid for one use or seven days.
+- The person picks a username and password the first time they sign in.
+- Passwords are stored with **Argon2id**, a slow, salted hash made for passwords. This is the job that "peppering" belongs to. A pepper is an extra secret mixed into password hashes, and it's optional; Argon2id with a salt per user is the standard answer.
+- The app stores its sign-in token in Windows Credential Manager, not in a file or localStorage.
+
+**Later: email and Google.**
+- Email invites need the server to send mail, which means configuring SMTP. That's optional server setup for later.
+- Google sign-in needs each server owner to register their own Google OAuth app. The desktop app would do the sign-in (Google's desktop flow, with PKCE and a localhost redirect), and the server checks Google's ID token. It's doable, but it's extra setup for every host, so it isn't first.
+
+**Several servers.** The app can be signed in to more than one server at once, such as yours and a friend's. Each project remembers which server it belongs to.
+
+## 5. Roles
+
+| Role | Can do |
+|---|---|
+| Owner | everything, plus invite and remove people, change roles and delete the project |
+| Editor | add, change and delete items in the project |
+| Viewer | read only |
+
+The server enforces roles on every change. The app hiding buttons is only a convenience, not the protection.
+
+## 6. Passwords and tokens inside projects (secrets)
+
+This is the area to keep simple and leave to well-tested libraries. **We don't invent any encryption ourselves.**
+
+What counts as a secret: SQL connection passwords, API environment values marked secret, and tokens.
+
+How it works:
+1. Each user has a key pair, generated by the app the first time they sign in. The private key stays in Windows Credential Manager, and only the public key goes to the server.
+2. Each shared project has its own **project key**. The app encrypts it separately for each member with their public key, and the server stores those locked copies.
+3. Secrets are encrypted in the app with the project key before they're sent. **The server only ever sees scrambled data.** Someone who copies the server's database can't read them, and neither can the person hosting it.
+4. Sharing is opt-in for each secret. A connection or environment that's shared with a project has its password stay local unless you tick "Share password with project".
+5. When someone is removed, the app makes a new project key and re-encrypts the secrets. You should still change any real password that person knew, and the app says so.
+
+Library: the `age` crate (X25519 and ChaCha20-Poly1305), or libsodium's sealed boxes. Both are widely used and reviewed.
+
+Your own secrets syncing between your own computers work the same way. Your personal space has its own key, and a second computer gets it from the first when you approve it, with a short code shown on both screens.
+
+## 7. How syncing works
+
+**Groundwork that every synced table has (done in Phase 0):**
+- A text `id`. The SQLite tables already used text IDs.
+- `sync_version`, `sync_updated_at` and `sync_dirty` columns, kept up to date by SQLite triggers (`src-tauri/src/sync_track.rs`), so the code that reads and writes the tables didn't change. `sync_dirty` is the outbox: 1 means "not sent yet".
+- `sync_tombstones`: a deleted row leaves its key and when it went, so other computers learn about it. Deletions older than 90 days are forgotten.
+- Still to add when syncing is built: who made each change (`updated_by`).
+
+**The flow:**
+1. Every local change marks its row as not sent yet, with the version it had.
+2. The app sends the outbox to the server over a WebSocket, or over plain HTTP if the socket is down.
+3. The server checks the person's role, applies the change, gives it a sequence number and tells the other connected apps.
+4. Each app remembers the last sequence number it has, and asks for "everything after N" when it reconnects.
+
+**Conflicts** follow your rule: role first, then the latest change. The server decides, so every computer ends up the same.
+- A change based on the current version always applies. Someone who saw your edit and then changed it again isn't a conflict.
+- Two changes to the **same field** based on the same old version are a conflict. The **higher role wins**; with equal roles, the **later change wins**.
+- Changes to different fields of the same item both apply. If you move a Gantt task's dates while a friend renames it, both changes stick.
+- The losing value is kept in the item's history, so nothing is silently lost.
+
+**Vault notes** are whole Markdown files, so "latest wins" would throw away a whole edit. The first version saves the losing version as `note (conflict from Sam).md` next to the original. Later, notes can merge both people's edits automatically with a text-merging library (Loro or Automerge).
+
+**Saved commands from other people.** A shared command runs on *your* computer. The first time you run a command a teammate added or changed, the app shows the command and who changed it, and asks before running it. This is the main safety rule for teams.
+
+## 8. The server program
+
+**Where the code lives:** in this repository, not a new one. The server is still its own program and its own Docker image.
+
+```
+Dev-Toolkit/
+  src/                  the app's screens
+  src-tauri/            the app's Rust code
+  server/               toolkit-server, its Dockerfile and docker-compose.yml
+  crates/toolkit-sync/  code shared by the app and the server
+```
+
+Keeping them together means the app and server can't drift apart on the change format, the conflict rules or the encryption. A change that touches all three can also be tested as one. If the server ever needs its own release schedule or licence, the folder can move out later.
+
+- Rust, using `axum` for HTTP and WebSockets and `sqlx` with Postgres.
+- Shares a `toolkit-sync` crate with the app for the change format, the conflict rules and the encryption helpers.
+- Database: Postgres, as you wanted. Locally everything stays SQLite. The sync format is the same for both, so the server's storage could change later without touching the app.
+- Main tables: `users`, `sessions`, `projects`, `members` (with role), `invites`, `items` (project, kind, id, fields as JSON, version), `changes` (the sequence log), `secrets` (scrambled data), `member_keys`.
+- Logins are rate-limited, and there's a log of who did what in each project.
+- **Backups:** `toolkit-server backup` writes a single file, and the compose file includes a nightly backup to a folder you choose. Any project can be exported and imported onto another server.
+
+## 9. Legal and safety notes
+
+For friends on your own PC over Tailscale, there's little to worry about. It's like sharing a folder. Before it's ever offered to the public or as a paid service, you'd need:
+- terms of service and a privacy policy
+- data deletion on request (GDPR and CCPA)
+- a way to handle copyright complaints (a DMCA agent)
+- a plan for illegal content reports
+- secrets and probably all data end-to-end encrypted
+
+None of this is legal advice. It's something to check properly if that day comes.
+
+## 10. Phases
+
+**Phase 0: groundwork. No server yet. Useful on its own. Done (not yet committed).**
+- Saved commands, snippets, API collections and environments, SQL connections and query history moved out of localStorage into `toolkit.db` (`src-tauri/src/local_data.rs`, `src/lib/data/savedList.ts`). They're moved automatically, once, the first time the new version runs. The old copy is left in place, unused.
+- Change tracking (version, time, not-sent flag, deletions) on every table in `toolkit.db`, `planner.db`, `gantt.db`, `sticky_notes.db` and `projects.db`.
+- **Settings → Backups** backs up each part (Vault notes, databases, settings) on its own schedule when it has changed, saves backups by hand, and puts back the parts you choose, saving a copy of how they were first (`src-tauri/src/data_backup.rs`).
+- Kept in localStorage for now, as they belong to one computer: settings, the theme, playlists, colour palettes, pinned folders, layouts and other UI state. Settings that should follow you between computers move when Phase 1 needs them.
+- Moved to Phase 2: letting saved commands, Planner items and API collections belong to a project.
+
+**Phase 1: the server and your own computers.**
+- `toolkit-server` in Docker with Postgres, an admin account, and sign-in from the app.
+- Personal space sync for Gantt, saved commands and Projects first, then the rest.
+- A connection status in the title bar: synced, syncing, offline, or a problem.
+
+**Phase 2: friends.**
+- Invite links, roles, and sharing a project.
+- Saved commands with the "check before running" rule.
+- Encrypted secrets.
+- Who's online, as a simple dot on each project.
+
+**Phase 3: nicer teamwork.**
+- Merging Vault notes automatically, and live updates while two people have the same note open.
+- History for each item, with "put back".
+- Email invites, Google sign-in, and notifications for things assigned to you.
+
+**Maybe later:** hosting for others, a fee, and a web version.
+
+## 11. Still to decide
+
+1. Does Vault sharing link a whole notes folder to a project, or pick notes one at a time? Suggested: a whole folder.
+2. Should a viewer be able to *run* a project's saved commands, or only see them? Suggested: run them, with the same check-first rule.
+3. What happens to a project's data on someone's computer when they leave? Suggested: shared items are removed, and a copy goes into their own space only if the owner allows it.
+4. Is one server per group enough, or should one server host many unrelated groups? This decides whether the "admin" and "owner" roles are different.
+5. Images in Vault notes: sync them as attachments with a size limit (for example 20 MB each)?

@@ -1,4 +1,4 @@
-import { writable } from 'svelte/store';
+import { savedList } from '$lib/data/savedList';
 import { isInsidePath, isSamePath, joinPath, parentPath } from '../../components/filesystem/hooks/fileUtils';
 
 /** A command in the list beside the terminal. */
@@ -26,25 +26,10 @@ const isCommand = (c: unknown): c is SavedCommand => {
   );
 };
 
-function load(): SavedCommand[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
-    return Array.isArray(saved) ? saved.filter(isCommand) : [];
-  } catch {
-    return [];
-  }
-}
-
 function createStore() {
-  const { subscribe, update } = writable<SavedCommand[]>(load());
-
-  function change(how: (list: SavedCommand[]) => SavedCommand[]) {
-    update((list) => {
-      const next = how(list);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
-  }
+  const { subscribe, update: change } = savedList<SavedCommand>('command', {
+    legacy: { key: STORAGE_KEY, read: (saved) => (Array.isArray(saved) ? saved.filter(isCommand) : []) },
+  });
 
   return {
     subscribe,

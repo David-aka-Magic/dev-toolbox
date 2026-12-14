@@ -41,8 +41,17 @@ export async function closeEditorTab(id: string) {
   if (get(activeEditorTabId) === id) activeEditorTabId.set(remaining[remaining.length - 1].id);
 }
 
-const samePath = (a: string, b: string) =>
+export const samePath = (a: string, b: string) =>
   a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();
+
+/** A line to go to in a file once it's shown in the editor, counted from 1. */
+export const editorLineToShow = writable<{ path: string; line: number } | null>(null);
+
+/** Shows a file in the editor at a line, like one a log or an error message points to. */
+export async function openFileInEditorAt(path: string, name: string, line: number) {
+  await openFileInEditor(path, name);
+  editorLineToShow.set({ path, line });
+}
 
 /**
  * Show a file in the editor, going to its tab if it's already open, so that two tabs

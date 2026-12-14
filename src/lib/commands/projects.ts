@@ -8,6 +8,8 @@ import { activeTab, fileTabs } from '$lib/stores/fileTabStore';
 import { gitTarget } from '$lib/stores/gitStore';
 import { openWithApps, openWithItem } from '$lib/stores/openWithStore';
 import { pinnedItems } from '$lib/stores/pinnedStore';
+import { activeProject, linkToProject, mainFolder, projectOfFolder, projects } from '$lib/stores/projectStore';
+import { mainFolderChanged, projectEditor, startNewProject, switchProject } from '$lib/projects/switchProject';
 import { explorerRecentFiles, recentFiles } from '$lib/stores/recentFileStore';
 import { savedCommands } from '$lib/stores/savedCommandStore';
 import { isSettingsOpen } from '$lib/stores/settingsStore';
@@ -77,6 +79,7 @@ function projectStep(path: string): Step {
   });
   const commands: Command[] = [
     action('folder', 'Show its folder', () => showFolder(path), 'file manager open'),
+    ...folderProjectActions(path, action),
     {
       id: 'project-action:file',
       title: 'Open a file in it…',
@@ -167,6 +170,84 @@ export const openProjectStep = (): Step => ({
   placeholder: "Type part of a project's name, or a path",
   list: lookedUp(() => listProjects()),
   typed: pathCommands,
+});
+
+// ── Saved projects ───────────────────────────────────────────────────────────
+
+/** For a folder: go into the project it's in, link it to the one in use, or start one with it. */
+function folderProjectActions(path: string, action: (id: string, title: string, run: () => unknown, keywords?: string) => Command): Command[] {
+  const owner = projectOfFolder(path);
+  if (owner) return [action('go-into-project', `Go into ${owner.name}`, () => switchProject(owner.id), 'project switch')];
+  const current = get(activeProject);
+  return [
+    ...(current
+      ? [
+          action('link-to-project', `Link it to ${current.name}`, async () => {
+            const hadFolder = !!mainFolder(current);
+            await linkToProject(current.id, 'folder', path);
+            if (!hadFolder) await mainFolderChanged();
+          }, 'project add folder'),
+        ]
+      : []),
+    action('new-project', 'Start a new project with it', () => startNewProject(folderName(path), [path]), 'project make create'),
+  ];
+}
+
+/** The projects made in the app, to go into, and the way out of them. */
+export const switchProjectStep = (): Step => ({
+  title: 'Switch project',
+  placeholder: 'Which project?',
+  list: lookedUp(async () => {
+    const current = get(activeProject);
+    const saved: Command[] = get(projects).map((project) => ({
+      id: `switch-project:${project.id}`,
+      title: project.name,
+      group: 'Projects',
+      detail: mainFolder(project),
+      keywords: mainFolder(project) ?? '',
+      shortcut: project.id === current?.id ? 'In use' : undefined,
+      run: () => switchProject(project.id),
+    }));
+    return [
+      ...saved,
+      ...(current
+        ? [
+            { id: 'switch-project:edit', title: `Change ${current.name}…`, group: current.name, keywords: 'edit rename folders links delete', run: () => projectEditor.set({ mode: 'edit', id: current.id }) },
+            { id: 'switch-project:none', title: `Leave ${current.name}`, group: current.name, keywords: 'no project exit none', run: () => switchProject(null) },
+          ]
+        : []),
+      {
+        id: 'switch-project:new',
+        title: 'New project…',
+        group: 'New',
+        keywords: 'add create make start',
+        run: () => projectEditor.set({ mode: 'new' }),
+      },
+      {
+        id: 'switch-project:from-found',
+        title: 'New project with a repository on this computer…',
+        group: 'New',
+        keywords: 'add create make git found folder',
+        next: () => ({
+          title: 'New project',
+          placeholder: 'Which repository?',
+          list: lookedUp(async () => {
+            const found = await invoke<string[]>('find_projects', { folders: knownFolders() });
+            return found
+              .sort((a, b) => folderName(a).localeCompare(folderName(b)))
+              .map((path) => ({
+                id: `new-project:${normalizePath(path)}`,
+                title: folderName(path),
+                group: 'Found on this computer',
+                detail: parentPath(path),
+                keywords: path,
+                run: () => startNewProject(folderName(path), [path]),
+              }));
+          }),
+        }),
+      },
+    ];
+  }),
 });
 
 // ── Files ────────────────────────────────────────────────────────────────────

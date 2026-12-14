@@ -26,6 +26,7 @@
     onended,
     onfailed,
     onplaying,
+    onedit,
   }: {
     src: string;
     filename: string;
@@ -46,6 +47,8 @@
     /** It can't be played, not even converted. */
     onfailed: () => void;
     onplaying: () => void;
+    /** Opens the file in the sound editor; left out where there's none. */
+    onedit?: () => void;
   } = $props();
 
   const SKIP_SECONDS = 5;
@@ -508,6 +511,11 @@
         oninput={(e) => setVolume(Number(e.currentTarget.value))}
         title="Volume (Up and Down)" aria-label="Volume"
       />
+      {#if onedit}
+        <button class="icon" onclick={onedit} title="Edit (E)" aria-label="Edit">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
+        </button>
+      {/if}
       <button class="icon" class:active={showList} onclick={() => (showList = !showList)} title="Playlists" aria-label="Playlists" aria-pressed={showList}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h11M3 18h11" /><polygon points="17 12 22 15.5 17 19" fill="currentColor" /></svg>
       </button>

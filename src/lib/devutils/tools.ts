@@ -9,4 +9,5 @@ export const DEV_UTILITIES = [
   { id: 'regex', name: 'Regex', hint: 'Test patterns live' },
   { id: 'diff', name: 'Text Diff', hint: 'Compare two texts' },
   { id: 'color', name: 'Color', hint: 'Convert, contrast, pick' },
+  { id: 'logs', name: 'Log Viewer', hint: 'Read, search and follow logs' },
 ] as const;

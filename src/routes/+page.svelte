@@ -5,10 +5,12 @@
   import { currentPath as terminalPath } from '$lib/stores/path';
   import { isSettingsOpen } from '$lib/stores/settingsStore';
   import { saveBackground } from '$lib/stores/theme';
+  import { reportRestore } from '$lib/services/dataBackup';
   // Layout Components
   import TitleBar from '../components/layout/TitleBar.svelte';
   import NavBar from '../components/layout/NavBar.svelte';
   import CommandPalette from '../components/layout/CommandPalette.svelte';
+  import ProjectEditor from '../components/layout/ProjectEditor.svelte';
   import SetupWizard from '../components/layout/SetupWizard.svelte';
   import ScreenshotShortcut from '../components/layout/ScreenshotShortcut.svelte';
   // The terminal is what the app opens on
@@ -26,6 +28,7 @@
   // others rely on come first. A tool that's opened before its turn jumps the queue.
   type Part = Component<{ active?: boolean }>;
   const parts: Record<string, () => Promise<{ default: unknown }>> = {
+    project: () => import('../components/project/ProjectView.svelte'),
     notes: () => import('../components/notes/NoteBoard.svelte'),
     vault: () => import('../components/vault/VaultView.svelte'),
     files: () => import('../components/filesystem/FilesView.svelte'),
@@ -34,6 +37,7 @@
     editor: () => import('../components/editor/EditorView.svelte'),
     git: () => import('../components/git/GitView.svelte'),
     gantt: () => import('../components/gantt/GanttView.svelte'),
+    snippets: () => import('../components/snippets/SnippetsView.svelte'),
     api: () => import('../components/apitester/ApiTester.svelte'),
     sql: () => import('../components/sql/SqlView.svelte'),
     docker: () => import('../components/docker/DockerView.svelte'),
@@ -69,6 +73,7 @@
     // Only there to cover the time before the theme's own styles are in place.
     document.documentElement.style.removeProperty('background');
     saveBackground();
+    reportRestore().catch((e) => console.error('Could not say what the restore did:', e));
 
     let gone = false;
     const timer = setTimeout(async () => {
@@ -91,6 +96,7 @@
 {/if}
 <SetupWizard />
 <CommandPalette />
+<ProjectEditor />
 <OpenWith />
 <NoticeBox />
 <ScreenshotShortcut area={viewport} />

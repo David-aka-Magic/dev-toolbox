@@ -33,16 +33,27 @@ const SHELL_LANGUAGES: Record<string, ShellKind> = {
 const ANY_SHELL_LANGUAGES = new Set(['shell', 'console', 'terminal']);
 
 /** These can't be typed at a prompt, so they're saved as a script and that gets run. */
-const SCRIPT_LANGUAGES = new Set(['python', 'py', 'python3', 'lua']);
+const NOTE_SCRIPT_LANGUAGES = new Set(['python', 'py', 'python3', 'lua']);
+/**
+ * Code snippets can also run these. Notes don't offer to, as JavaScript in a note is as
+ * likely to be for a web page as something to run with Node.
+ */
+const SCRIPT_LANGUAGES = new Set([...NOTE_SCRIPT_LANGUAGES, 'javascript', 'js', 'node', 'typescript', 'ts']);
 
 export function isScriptLanguage(language: string): boolean {
   return SCRIPT_LANGUAGES.has(language.toLowerCase());
 }
 
-/** Is code in this language something to run in a terminal? */
+/** Is a note's code block in this language something to run in a terminal? */
 export function isCommandLanguage(language: string): boolean {
   const name = language.toLowerCase();
-  return name in SHELL_LANGUAGES || ANY_SHELL_LANGUAGES.has(name) || SCRIPT_LANGUAGES.has(name);
+  return name in SHELL_LANGUAGES || ANY_SHELL_LANGUAGES.has(name) || NOTE_SCRIPT_LANGUAGES.has(name);
+}
+
+/** Can a code snippet in this language be run in a terminal? */
+export function canRunSnippet(language: string): boolean {
+  const name = language.toLowerCase();
+  return name in SHELL_LANGUAGES || SCRIPT_LANGUAGES.has(name);
 }
 
 /** The shell a code block's language asks for, or null if any will do. */

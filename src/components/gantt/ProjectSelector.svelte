@@ -5,6 +5,7 @@
     type GanttProject,
   } from '$lib/stores/ganttStore';
   import ProjectModal from './ProjectModal.svelte';
+  import { activeProject, projectLinks, toggleProjectLink } from '$lib/stores/projectStore';
 
   let modalOpen    = $state(false);
   let editProject: GanttProject | null = $state(null);
@@ -13,6 +14,15 @@
   let taskCounts = $state<Record<string, number>>({});
 
   $effect(() => { loadProjects(); });
+
+  // In a project, its charts come first.
+  const isLinked = (p: GanttProject) => $projectLinks.has('gantt', p.id);
+  const ordered = $derived([...$projects.filter(isLinked), ...$projects.filter((p) => !isLinked(p))]);
+
+  function toggleLink(e: MouseEvent, p: GanttProject) {
+    e.stopPropagation();
+    toggleProjectLink('gantt', p.id, p.name);
+  }
 
   function openCreate() { editProject = null; modalOpen = true; }
   function openEdit(e: MouseEvent, p: GanttProject) {
@@ -59,14 +69,29 @@
       <span>New Project</span>
     </button>
 
-    {#each $projects as p (p.id)}
-      <div class="card card-project" role="button" tabindex="0"
+    {#each ordered as p (p.id)}
+      {@const linked = isLinked(p)}
+      <div class="card card-project" class:linked role="button" tabindex="0"
         onclick={() => selectProject(p)}
         onkeydown={(e) => e.key === 'Enter' && selectProject(p)}
       >
 
         <div class="card-top">
           <span class="card-name">{p.name}</span>
+          {#if $activeProject}
+            <button
+              class="edit-btn link-btn"
+              class:on={linked}
+              onclick={(e) => toggleLink(e, p)}
+              title={linked ? `Take it out of ${$activeProject.name}` : `Add it to ${$activeProject.name}`}
+              aria-label={linked ? `Take ${p.name} out of ${$activeProject.name}` : `Add ${p.name} to ${$activeProject.name}`}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+              </svg>
+            </button>
+          {/if}
           <button class="edit-btn" onclick={(e) => openEdit(e, p)} title="Edit project">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
@@ -74,6 +99,10 @@
             </svg>
           </button>
         </div>
+
+        {#if linked && $activeProject}
+          <span class="in-project">In {$activeProject.name}</span>
+        {/if}
 
         {#if p.description}
           <p class="card-desc">{descriptionPreview(p.description)}</p>
@@ -214,6 +243,16 @@
     transition: opacity 0.15s, color 0.15s;
   }
   .card-project:hover .edit-btn { opacity: 1; }
+  .link-btn.on { opacity: 1; color: var(--border-focus); }
+  .card-project.linked { border-color: var(--border-focus); }
+  .in-project {
+    align-self: flex-start;
+    font-size: 0.7rem;
+    padding: 1px 8px;
+    border-radius: 8px;
+    background: var(--selection);
+    color: var(--text-main);
+  }
   .edit-btn:hover { color: var(--text-main); background: var(--hover-bg); }
 
   .card-desc {

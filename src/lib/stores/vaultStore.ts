@@ -1,6 +1,7 @@
 import { derived, get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { settings } from '$lib/stores/settingsStore';
+import { forgetLinkedTarget, retargetLinks } from '$lib/stores/projectStore';
 import { stickyNotes, updateStickyNote } from '$lib/stores/stickyNoteStore';
 import { graphColorsFile, parseGraphColors, type GraphColors } from '$lib/utils/graphColors';
 import { detectLineEnding, editorTextToFileText } from '$lib/utils/editorText';
@@ -23,6 +24,8 @@ const GRAPH_FILE = '.vault-graph.json';
 
 export const vaultRoot = writable('');
 export const vaultNodes = writable<string[]>([]);
+/** A node that another tool, like the Project page, wants the Vault to show in its tree. */
+export const vaultNodeToShow = writable<string | null>(null);
 export const vaultNotes = writable<TextNote[]>([]);
 export const vaultImages = writable<string[]>([]);
 /** This vault's own named text colors. */
@@ -538,6 +541,7 @@ export async function moveEntry(path: string, parent: string, name: string): Pro
   const notes = get(vaultNotes);
   const isNode = get(vaultNodes).includes(path);
   const newPath = await invoke<string>('vault_move', { root, path, parent, name });
+  if (isNode) retargetLinks('vault-node', path, newPath).catch((e) => console.error('Could not move the project links:', e));
 
   const moved = (old: string) => {
     if (old === path) return newPath;
@@ -595,7 +599,9 @@ export async function moveEntry(path: string, parent: string, name: string): Pro
 /** Sends a note or node to the Recycle Bin. */
 export async function trashEntry(path: string) {
   await flushEditors();
+  const isNode = get(vaultNodes).includes(path);
   await invoke('vault_trash', { root: get(vaultRoot), path });
+  if (isNode) forgetLinkedTarget('vault-node', path).catch((e) => console.error('Could not unlink the node:', e));
   await loadVault();
 }
 

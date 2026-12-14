@@ -11,6 +11,9 @@
   import { sortFiles, type SortConfig } from '$lib/stores/viewModeStore';
   import { formatFileSize, isAudioFile, isImageFile, isPdfFile, isSamePath, isShown, isVideoFile, parentPath } from '../../components/filesystem/hooks/fileUtils';
   import ImageViewer from '../../components/media/ImageViewer.svelte';
+  import ImageEditor from '../../components/media/ImageEditor.svelte';
+  import AudioEditor from '../../components/media/AudioEditor.svelte';
+  import VideoEditor from '../../components/media/VideoEditor.svelte';
   import AudioView from '../../components/media/AudioView.svelte';
   import VideoPlayer from '../../components/media/VideoPlayer.svelte';
   import FfmpegSetup from '../../components/layout/FfmpegSetup.svelte';
@@ -21,6 +24,9 @@
   let fileType: MediaType = 'image';
   let mediaSrc = '';
   let imageMeta = { width: 0, height: 0, size: '', type: '' };
+
+  /** Whether the picture or sound is open in its editor. */
+  let editing = false;
 
   let isTranscoding = false;
   let transcodeError = '';
@@ -41,6 +47,7 @@
     const params = $page.url.searchParams;
     const type = (params.get('type') as MediaType) || 'image';
     show(params.get('filePath') || '', params.get('fileName') || '', type);
+    editing = params.get('edit') === '1' && type !== 'pdf';
     wake();
     const stopWaiting = whenFfmpegArrives(() => {
       if (needsFfmpeg(transcodeError)) show(filePath, fileName, fileType);
@@ -138,19 +145,39 @@
     idleTimer = setTimeout(() => (idle = true), 3000);
   }
 
+  /** After the editor saves: a picture saved over is shown again, and a copy is among the others. */
+  function edited(saved: string, over: boolean) {
+    if (over) {
+      mediaSrc = `${convertFileSrc(saved)}?v=${Date.now()}`;
+      loadSize(saved, showing);
+    }
+    loadFiles();
+  }
+
   async function handleKeydown(e: KeyboardEvent) {
-    if (keyIsTaken(e)) return;
+    // The editor has keys of its own, Esc among them.
+    if (keyIsTaken(e) || editing) return;
     if (e.key === 'Escape') {
       if (await appWindow.isFullscreen()) appWindow.setFullscreen(false);
       else appWindow.close();
       return;
     }
+    const target = e.target as HTMLElement;
+    if (e.key.toLowerCase() === 'e' && fileType === 'audio' && mediaSrc && !e.ctrlKey && !e.altKey && !e.metaKey && !target.matches('select')) {
+      e.preventDefault();
+      editing = true;
+      return;
+    }
     // The audio player goes to the next song itself.
     if (e.ctrlKey || e.altKey || e.metaKey || fileType === 'audio') return;
-    const target = e.target as HTMLElement;
     // Sliders, lists and PDFs use the arrow keys themselves.
     const arrows = fileType !== 'pdf' && !target.matches('input, select');
     const key = e.key.toLowerCase();
+    if (key === 'e' && (fileType === 'image' || fileType === 'video') && mediaSrc) {
+      e.preventDefault();
+      editing = true;
+      return;
+    }
     if ((key === 'n' && !target.matches('select')) || (key === 'arrowright' && arrows)) step(1);
     else if ((key === 'p' && !target.matches('select')) || (key === 'arrowleft' && arrows)) step(-1);
     else return;
@@ -161,15 +188,35 @@
 <svelte:window on:keydown={handleKeydown} on:mousemove={wake} on:focus={loadFiles} />
 
 <div class="media-window">
-  <WindowTitleBar title={position ? `${fileName}  (${position})` : fileName} />
+  <WindowTitleBar title={editing ? `Editing ${fileName}` : position ? `${fileName}  (${position})` : fileName} />
   <div class="media-area">
-  {#if fileType === 'image'}
+  {#if fileType === 'image' && editing}
+    {#if mediaSrc}
+      {#key mediaSrc}
+        <ImageEditor path={filePath} name={fileName} src={mediaSrc} onclose={() => (editing = false)} onsaved={edited} />
+      {/key}
+    {/if}
+  {:else if fileType === 'image'}
     {#if mediaSrc}
       {#key mediaSrc}
         <ImageViewer
           src={mediaSrc}
           filename={fileName}
           bind:meta={imageMeta}
+          onedit={() => (editing = true)}
+        />
+      {/key}
+    {/if}
+  {:else if fileType === 'audio' && editing}
+    {#if mediaSrc}
+      {#key filePath}
+        <AudioEditor
+          path={filePath}
+          name={fileName}
+          src={mediaSrc}
+          convert={async () => convertFileSrc(await invoke<string>('convert_audio', { path: filePath }))}
+          onclose={() => (editing = false)}
+          onsaved={edited}
         />
       {/key}
     {/if}
@@ -185,6 +232,7 @@
         startPlaylist={$page.url.searchParams.get('playlist') ?? ''}
         onshow={(song) => show(song.path, song.name, 'audio')}
         bind:position={songPosition}
+        onedit={() => (editing = true)}
       />
     {/if}
   {:else if fileType === 'pdf'}
@@ -205,7 +253,7 @@
       <div class="loading-container">
         <div class="spinner"></div>
         <p>Preparing video...</p>
-        <p class="hint">Transcoding to web-compatible format</p>
+        <p class="hint">Getting it ready to play here; this can take a while the first time for some kinds of video</p>
       </div>
     {:else if needsFfmpeg(transcodeError)}
       <div class="error-container">
@@ -217,17 +265,22 @@
         <p class="error-title">Failed to load video</p>
         <p class="error-message">{transcodeError}</p>
       </div>
+    {:else if mediaSrc && editing}
+      {#key filePath}
+        <VideoEditor path={filePath} name={fileName} src={mediaSrc} onclose={() => (editing = false)} onsaved={() => loadFiles()} />
+      {/key}
     {:else if mediaSrc}
       {#key mediaSrc}
         <VideoPlayer
           src={mediaSrc}
           filename={fileName}
+          onedit={() => (editing = true)}
         />
       {/key}
     {/if}
   {/if}
 
-  {#if (fileType === 'image' || fileType === 'video') && (hasPrevious || hasNext)}
+  {#if (fileType === 'image' || fileType === 'video') && (hasPrevious || hasNext) && !editing}
     <button class="step previous" class:idle disabled={!hasPrevious} on:click={() => step(-1)} title="Previous (Left)" aria-label="Previous">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 5 8 12 15 19" /></svg>
     </button>

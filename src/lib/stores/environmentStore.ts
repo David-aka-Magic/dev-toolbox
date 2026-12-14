@@ -1,4 +1,5 @@
-import { derived, writable } from 'svelte/store';
+import { derived, get, writable } from 'svelte/store';
+import { savedList } from '$lib/data/savedList';
 import type { VariableValues } from '$lib/utils/apiVariables';
 
 /** Somewhere an API runs, like on this computer or on a test server. */
@@ -22,7 +23,10 @@ interface EnvironmentState {
   active: string;
 }
 
-const STORAGE_KEY = 'api-environments';
+/** Where they were all kept, together, before they moved to the database. */
+const LEGACY_KEY = 'api-environments';
+/** Which one is in use is up to each computer, so it stays here. */
+const ACTIVE_KEY = 'api-environment-active';
 
 function usual(): EnvironmentState {
   return {
@@ -32,54 +36,73 @@ function usual(): EnvironmentState {
   };
 }
 
-function load(): EnvironmentState {
+function legacyState(): Partial<EnvironmentState> | null {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
-    if (!Array.isArray(saved?.environments) || !saved.environments.length || !Array.isArray(saved.variables)) return usual();
-    return saved;
+    return JSON.parse(localStorage.getItem(LEGACY_KEY) ?? 'null');
   } catch {
-    return usual();
+    return null;
   }
 }
 
-function createStore() {
-  const { subscribe, update } = writable<EnvironmentState>(load());
+const isEnvironment = (e: unknown): e is Environment =>
+  typeof (e as Environment)?.id === 'string' && typeof (e as Environment).name === 'string';
+const isVariable = (v: unknown): v is Variable =>
+  typeof (v as Variable)?.id === 'string' && typeof (v as Variable).name === 'string' && typeof (v as Variable).values === 'object';
 
-  function change(how: (state: EnvironmentState) => EnvironmentState) {
-    update((state) => {
-      const next = how(state);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
-  }
+function createStore() {
+  const environmentList = savedList<Environment>('api-environment', {
+    legacy: { key: LEGACY_KEY, read: (s) => ((s as EnvironmentState)?.environments ?? []).filter(isEnvironment) },
+    initial: usual().environments,
+  });
+  const variableList = savedList<Variable>('api-variable', {
+    legacy: { key: LEGACY_KEY, read: (s) => ((s as EnvironmentState)?.variables ?? []).filter(isVariable) },
+    initial: usual().variables,
+  });
+  const active = writable<string>(localStorage.getItem(ACTIVE_KEY) ?? legacyState()?.active ?? usual().active);
+  active.subscribe((id) => localStorage.setItem(ACTIVE_KEY, id));
+
+  // The first time, there are none: start with the usual ones. There's always one
+  // environment after that, so none means it's the first time.
+  Promise.all([environmentList.ready, variableList.ready]).then(() => {
+    if (get(environmentList).length) return;
+    environmentList.set(usual().environments);
+    if (!get(variableList).length) variableList.set(usual().variables);
+  });
+
+  const state = derived([environmentList, variableList, active], ([$environments, $variables, $active]) => ({
+    environments: $environments.length ? $environments : usual().environments,
+    variables: $variables,
+    active: $active,
+  }));
 
   const changeVariable = (id: string, how: (variable: Variable) => Variable) =>
-    change((s) => ({ ...s, variables: s.variables.map((v) => (v.id === id ? how(v) : v)) }));
+    variableList.update((list) => list.map((v) => (v.id === id ? how(v) : v)));
 
   return {
-    subscribe,
-    use: (id: string) => change((s) => ({ ...s, active: id })),
-    addEnvironment: (name: string) =>
-      change((s) => ({ ...s, environments: [...s.environments, { id: crypto.randomUUID(), name }] })),
+    subscribe: state.subscribe,
+    use: (id: string) => active.set(id),
+    addEnvironment: (name: string) => environmentList.update((list) => [...list, { id: crypto.randomUUID(), name }]),
     renameEnvironment: (id: string, name: string) =>
-      change((s) => ({ ...s, environments: s.environments.map((e) => (e.id === id ? { ...e, name } : e)) })),
+      environmentList.update((list) => list.map((e) => (e.id === id ? { ...e, name } : e))),
     /** There's always one left. */
-    removeEnvironment: (id: string) =>
-      change((s) => {
-        const environments = s.environments.filter((e) => e.id !== id);
-        if (!environments.length) return s;
-        const variables = s.variables.map((v) => {
+    removeEnvironment(id: string) {
+      const left = get(environmentList).filter((e) => e.id !== id);
+      if (!left.length) return;
+      environmentList.set(left);
+      variableList.update((list) =>
+        list.map((v) => {
+          if (!(id in v.values)) return v;
           const { [id]: _, ...values } = v.values;
           return { ...v, values };
-        });
-        return { environments, variables, active: s.active === id ? environments[0].id : s.active };
-      }),
-    addVariable: () =>
-      change((s) => ({ ...s, variables: [...s.variables, { id: crypto.randomUUID(), name: '', values: {} }] })),
+        }),
+      );
+      if (get(active) === id) active.set(left[0].id);
+    },
+    addVariable: () => variableList.update((list) => [...list, { id: crypto.randomUUID(), name: '', values: {} }]),
     renameVariable: (id: string, name: string) => changeVariable(id, (v) => ({ ...v, name })),
     setValue: (id: string, environment: string, value: string) =>
       changeVariable(id, (v) => ({ ...v, values: { ...v.values, [environment]: value } })),
-    removeVariable: (id: string) => change((s) => ({ ...s, variables: s.variables.filter((v) => v.id !== id) })),
+    removeVariable: (id: string) => variableList.update((list) => list.filter((v) => v.id !== id)),
   };
 }
 

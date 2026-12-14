@@ -58,6 +58,15 @@ const SCRIPT_FOLDER: &str = "dev-toolkit-scripts";
 /// Long enough that nothing still running loses its file.
 const SCRIPT_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How to run a script with a program, when it isn't just `program file`.
+fn run_command(program: &str, path: &Path) -> String {
+    let file = format!("\"{}\"", path.display());
+    match program {
+        "deno" => format!("deno run {file}"),
+        _ => format!("{program} {file}"),
+    }
+}
+
 /// The file extension for a language, and its programs in the order to try them. The
 /// Python launcher comes first because Windows has a `python` that only offers to
 /// install Python from the store.
@@ -65,6 +74,9 @@ fn script_language(language: &str) -> Option<(&'static str, &'static [&'static s
     match language {
         "python" | "py" | "python3" => Some(("py", &["py", "python", "python3"])),
         "lua" => Some(("lua", &["lua", "lua54", "lua5.4", "luajit"])),
+        "javascript" | "js" | "node" => Some(("js", &["node", "bun", "deno"])),
+        // Bun and tsx run TypeScript as it is; Node does from version 23.6 on.
+        "typescript" | "ts" => Some(("ts", &["bun", "tsx", "node"])),
         _ => None,
     }
 }
@@ -95,7 +107,7 @@ pub fn prepare_script(language: String, code: String) -> Result<String, String> 
         script_language(&language).ok_or_else(|| format!("Can't run {language} as a script"))?;
     let path = write_script(&std::env::temp_dir().join(SCRIPT_FOLDER), extension, &code).map_err(|e| e.to_string())?;
     let program = programs.iter().find(|program| command_exists(program)).unwrap_or(&programs[0]);
-    Ok(format!("{program} \"{}\"", path.display()))
+    Ok(run_command(program, &path))
 }
 
 /// The shell for a profile, started in a folder if there is one, or else the home folder.
@@ -261,7 +273,16 @@ mod tests {
     fn only_known_languages_become_scripts() {
         assert_eq!(script_language("python").map(|l| l.0), Some("py"));
         assert_eq!(script_language("lua").map(|l| l.0), Some("lua"));
+        assert_eq!(script_language("javascript").map(|l| l.0), Some("js"));
+        assert_eq!(script_language("typescript").map(|l| l.0), Some("ts"));
         assert!(script_language("exe").is_none());
+    }
+
+    #[test]
+    fn deno_is_told_to_run_the_script() {
+        let path = Path::new("C:\\temp\\a b.js");
+        assert_eq!(run_command("node", path), "node \"C:\\temp\\a b.js\"");
+        assert_eq!(run_command("deno", path), "deno run \"C:\\temp\\a b.js\"");
     }
 
     #[test]
