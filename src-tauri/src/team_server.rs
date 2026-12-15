@@ -18,9 +18,9 @@ pub const DEFAULT_PORT: u16 = 8787;
 
 /// What Credential Manager holds for each server.
 #[derive(Serialize, Deserialize)]
-struct Saved {
-    token: String,
-    user: UserInfo,
+pub(crate) struct Saved {
+    pub(crate) token: String,
+    pub(crate) user: UserInfo,
 }
 
 /// A server that answered `/health`.
@@ -162,7 +162,7 @@ pub fn normalize_url(raw: &str) -> Result<String, String> {
 
 // ---------- Talking to the server ----------
 
-fn client() -> reqwest::Client {
+pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
@@ -175,7 +175,7 @@ fn device_name() -> Option<String> {
 }
 
 #[derive(Debug)]
-enum CallError {
+pub(crate) enum CallError {
     /// Nothing answered.
     Offline(String),
     /// The server answered with an error, and said why.
@@ -185,7 +185,7 @@ enum CallError {
 }
 
 impl CallError {
-    fn explain(self, url: &str) -> String {
+    pub(crate) fn explain(self, url: &str) -> String {
         match self {
             CallError::Offline(detail) => format!(
                 "Can't reach {url}. Check that the server is running and that this computer can reach it (on Tailscale, both have to be on the tailnet). ({detail})"
@@ -196,7 +196,7 @@ impl CallError {
     }
 }
 
-async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, CallError> {
+pub(crate) async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, CallError> {
     let response = answer(request).await?;
     let bytes = response.bytes().await.map_err(|e| CallError::Offline(e.to_string()))?;
     serde_json::from_slice(&bytes).map_err(|e| CallError::Unexpected(e.to_string()))
@@ -251,7 +251,7 @@ fn entry(url: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, url).map_err(|e| format!("Credential Manager: {e}"))
 }
 
-fn load(url: &str) -> Option<Saved> {
+pub(crate) fn load(url: &str) -> Option<Saved> {
     let secret = entry(url).ok()?.get_password().ok()?;
     serde_json::from_str(&secret).ok()
 }

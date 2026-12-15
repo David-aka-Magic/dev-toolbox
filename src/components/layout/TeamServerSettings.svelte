@@ -1,6 +1,6 @@
 <script lang="ts">
   // Settings → Team Server: connecting to a toolkit-server, making its admin
-  // account the first time, and signing in or out.
+  // account the first time, signing in or out, and how syncing is going.
   import { settings } from '$lib/stores/settingsStore';
   import {
     checkServer,
@@ -9,6 +9,8 @@
     setUpAdmin,
     signIn,
     signOut,
+    syncNow,
+    syncStatus,
     teamStatus,
     type ServerInfo,
   } from '$lib/stores/teamServerStore';
@@ -24,6 +26,30 @@
   let error = $state('');
 
   const signedIn = $derived($teamStatus?.user != null && $teamStatus.state !== 'signedOut');
+
+  /** One line on how syncing is going. */
+  const syncText = $derived.by(() => {
+    const s = $syncStatus;
+    const waiting = s.pending === 1 ? '1 change is waiting to be sent.' : `${s.pending} changes are waiting to be sent.`;
+    const last = s.lastSynced ? `Last synced at ${new Date(s.lastSynced).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '';
+    switch (s.state) {
+      case 'syncing':
+        return `Syncing… ${waiting}`;
+      case 'synced':
+        return s.pending > 0 ? waiting : last;
+      case 'problem':
+        return `Syncing stopped: ${s.message ?? 'the server answered with an error.'}`;
+      case 'offline':
+        return s.pending > 0 ? waiting : last;
+      default:
+        return '';
+    }
+  });
+
+  async function checkAndSync() {
+    syncNow();
+    await refreshTeamStatus();
+  }
 
   const STATE_TEXT = {
     connected: 'Connected',
@@ -89,11 +115,16 @@
       </div>
     </div>
     <div class="actions">
-      <button class="btn-plain" disabled={busy} onclick={() => run(refreshTeamStatus)}>Check now</button>
+      <button class="btn-plain" disabled={busy} onclick={() => run(checkAndSync)}>Sync now</button>
       <button class="btn-plain" disabled={busy} onclick={() => run(signOut)}>Sign out</button>
       <button class="btn-plain" disabled={busy} onclick={() => run(forgetServer)}>Forget this server</button>
     </div>
-    <p class="hint">Nothing is synced yet. This is the first step: signing in. Your data stays on this computer.</p>
+    {#if syncText}<p class="hint" class:error={$syncStatus.state === 'problem'}>{syncText}</p>{/if}
+    <p class="hint">
+      Projects sync between your computers: changes go to the server a few seconds after you make them, and changes
+      from your other computers come in every half minute and when this window comes back into focus.
+      Saved commands and Gantt come next.
+    </p>
   {:else}
     {#if $teamStatus?.message}
       <p class="hint error">{$teamStatus.message}</p>

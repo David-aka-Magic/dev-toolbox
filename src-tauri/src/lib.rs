@@ -35,6 +35,7 @@ mod folder_watch;
 mod audio_edit;
 mod video_edit;
 mod team_server;
+mod team_sync;
 
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,6 +128,11 @@ pub fn run() {
                 .map_err(|e| { error!("setup: project_db::initialize failed: {e}"); e })?;
             app.manage(project_db::ProjectDb(std::sync::Mutex::new(pconn)));
             info!("setup: projects DB initialized");
+
+            // Syncs projects.db with the team server once the page names one.
+            let team_sync = team_sync::TeamSync::default();
+            app.manage(team_sync.clone());
+            team_sync::start(app.handle().clone(), team_sync);
 
             let data_path = data_dir.join("toolkit.db");
             debug!("setup: initializing saved data DB at {:?}", data_path);
@@ -233,6 +239,9 @@ pub fn run() {
             team_server::team_server_sign_in,
             team_server::team_server_sign_out,
             team_server::team_server_status,
+            team_sync::team_sync_set_server,
+            team_sync::team_sync_now,
+            team_sync::team_sync_status,
             sql_client::sql_test_connection,
             sql_client::sql_connect,
             sql_client::sql_disconnect,

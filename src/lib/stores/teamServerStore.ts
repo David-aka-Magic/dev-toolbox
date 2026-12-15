@@ -1,10 +1,14 @@
-// Signing in to a team server, and whether it can be reached.
+// Signing in to a team server, whether it can be reached, and syncing with it.
 // The Rust side (src-tauri/src/team_server.rs) keeps the sign-in token in
 // Windows Credential Manager; this page only ever sees who is signed in.
+// Syncing runs in Rust too (src-tauri/src/team_sync.rs); this page tells it which
+// server, and hears back how it's going.
 
 import { get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { settings } from './settingsStore';
+import { refreshProjects } from './projectStore';
 
 export type ConnectionState = 'signedOut' | 'connected' | 'offline' | 'problem';
 
@@ -33,6 +37,31 @@ export interface ServerInfo {
 /** The state of the server in Settings. null when no server has been set. */
 export const teamStatus = writable<TeamStatus | null>(null);
 
+export type SyncState = 'off' | 'signedOut' | 'syncing' | 'synced' | 'offline' | 'problem';
+
+/** How syncing is going (team_sync.rs's `SyncStatus`). */
+export interface SyncStatus {
+  state: SyncState;
+  /** Changes made here that the server doesn't have yet. */
+  pending: number;
+  /** When the last sync finished, in milliseconds since 1970. */
+  lastSynced: number | null;
+  message: string | null;
+}
+
+export const syncStatus = writable<SyncStatus>({ state: 'off', pending: 0, lastSynced: null, message: null });
+
+/** Tells the sync loop which server to sync with, and to start now. */
+function syncWith(url: string | null) {
+  invoke('team_sync_set_server', { url }).catch((e) => console.error('Could not set the sync server:', e));
+  syncNow();
+}
+
+/** Asks the sync loop to sync now instead of at its next turn. */
+export function syncNow() {
+  invoke('team_sync_now').catch((e) => console.error('Could not start a sync:', e));
+}
+
 /** How often to check the server while the app is open. */
 const CHECK_EVERY_MS = 60_000;
 
@@ -57,6 +86,7 @@ export function checkServer(url: string): Promise<ServerInfo> {
 function remember(status: TeamStatus) {
   settings.update((s) => ({ ...s, teamServerUrl: status.url }));
   teamStatus.set(status);
+  syncWith(status.url);
 }
 
 export async function setUpAdmin(url: string, setupCode: string, username: string, password: string): Promise<void> {
@@ -73,6 +103,7 @@ export async function signOut(): Promise<void> {
   if (!url) return;
   await invoke('team_server_sign_out', { url });
   teamStatus.set({ url, state: 'signedOut', user: null, message: null });
+  syncNow();
 }
 
 /** Forgets the server altogether. */
@@ -80,22 +111,46 @@ export async function forgetServer(): Promise<void> {
   await signOut();
   settings.update((s) => ({ ...s, teamServerUrl: '' }));
   teamStatus.set(null);
+  syncWith(null);
 }
 
+/** Sync states in which the sign-in may have changed, so `teamStatus` is checked again. */
+const RECHECK: SyncState[] = ['signedOut', 'offline', 'problem'];
+
 /**
- * Keeps `teamStatus` current in the main window: now, every minute, when the
- * window comes back into focus, and when Windows says the network is back.
- * Returns a function that stops it.
+ * Keeps `teamStatus` and `syncStatus` current in the main window, and Projects
+ * in step with what syncing brings in. Checks the server now, every minute, when
+ * the window comes back into focus, and when Windows says the network is back;
+ * those last two sync right away too. Returns a function that stops it.
  */
 export function watchTeamServer(): () => void {
   const check = () => void refreshTeamStatus();
+  const checkAndSync = () => {
+    check();
+    syncNow();
+  };
   check();
+  syncWith(get(settings).teamServerUrl || null);
+  invoke<SyncStatus>('team_sync_status').then(syncStatus.set).catch(() => {});
+
   const timer = setInterval(check, CHECK_EVERY_MS);
-  window.addEventListener('focus', check);
-  window.addEventListener('online', check);
+  window.addEventListener('focus', checkAndSync);
+  window.addEventListener('online', checkAndSync);
+  const unlisten = [
+    listen<SyncStatus>('team-sync-status', ({ payload }) => {
+      const before = get(syncStatus).state;
+      syncStatus.set(payload);
+      // Going into, or out of, a state that says something about the sign-in.
+      if (payload.state !== before && (RECHECK.includes(payload.state) || RECHECK.includes(before))) check();
+    }),
+    listen('projects-changed', () => {
+      refreshProjects().catch((e) => console.error('Could not reload projects after a sync:', e));
+    }),
+  ];
   return () => {
     clearInterval(timer);
-    window.removeEventListener('focus', check);
-    window.removeEventListener('online', check);
+    window.removeEventListener('focus', checkAndSync);
+    window.removeEventListener('online', checkAndSync);
+    for (const stop of unlisten) void stop.then((f) => f());
   };
 }

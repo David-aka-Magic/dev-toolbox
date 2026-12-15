@@ -1,0 +1,360 @@
+//! Keeps this computer's Projects in step with the team server, in the background.
+//!
+//! Every few seconds it looks for changes made here and sends them; every half
+//! minute, and when the window comes back into focus, it also pulls what changed
+//! elsewhere. What goes into SQLite and out of it is sync_store's business; the
+//! sign-in is team_server's. The web page hears about it through two events:
+//! `team-sync-status` with a [`SyncStatus`], and `projects-changed` when rows
+//! from the server changed what's in projects.db.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use rusqlite::Connection;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+use toolkit_sync::api::{PullQuery, PullResponse, PushRequest, PushResponse, UserInfo, MAX_PUSH};
+
+use crate::project_db::ProjectDb;
+use crate::sync_store::{self, PROJECT_TABLES};
+use crate::team_server::{self, CallError};
+
+/// How often to look for changes made here.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// How often to pull changes made elsewhere.
+const PULL_EVERY: Duration = Duration::from_secs(30);
+/// How many rows to ask for in one pull.
+const PULL_PAGE: u32 = 500;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncState {
+    /// No team server set up.
+    Off,
+    /// Not signed in to it.
+    SignedOut,
+    /// Sending changes made here.
+    Syncing,
+    /// Everything here is on the server, as of `last_synced`.
+    Synced,
+    /// The server can't be reached; changes wait here until it can.
+    Offline,
+    /// The server answered with something that stopped syncing.
+    Problem,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub state: SyncState,
+    /// Changes made here that the server doesn't have yet.
+    pub pending: i64,
+    /// When the last round finished, in milliseconds since 1970.
+    pub last_synced: Option<i64>,
+    pub message: Option<String>,
+}
+
+impl Default for SyncStatus {
+    fn default() -> Self {
+        SyncStatus { state: SyncState::Off, pending: 0, last_synced: None, message: None }
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    /// The server's address, as team_server saves it.
+    url: Mutex<Option<String>>,
+    status: Mutex<SyncStatus>,
+    /// Rings to sync now instead of waiting.
+    wake: Notify,
+}
+
+/// The sync loop's state, managed by Tauri.
+#[derive(Clone, Default)]
+pub struct TeamSync(Arc<Shared>);
+
+/// Starts the loop. It does nothing until the page names a server.
+pub fn start(app: AppHandle, sync: TeamSync) {
+    tauri::async_runtime::spawn(run(app, sync.0));
+}
+
+// ---------- Commands ----------
+
+/// Which server to sync with, or none. The page calls this when it starts and
+/// whenever the server in Settings changes.
+#[tauri::command]
+pub fn team_sync_set_server(sync: tauri::State<'_, TeamSync>, url: Option<String>) -> Result<(), String> {
+    let url = url.filter(|u| !u.trim().is_empty()).map(|u| team_server::normalize_url(&u)).transpose()?;
+    let mut current = sync.0.url.lock().unwrap();
+    if *current != url {
+        *current = url;
+        sync.0.wake.notify_one();
+    }
+    Ok(())
+}
+
+/// Sync now, such as when the window comes back into focus or after signing in.
+#[tauri::command]
+pub fn team_sync_now(sync: tauri::State<'_, TeamSync>) {
+    sync.0.wake.notify_one();
+}
+
+#[tauri::command]
+pub fn team_sync_status(sync: tauri::State<'_, TeamSync>) -> SyncStatus {
+    sync.0.status.lock().unwrap().clone()
+}
+
+// ---------- The loop ----------
+
+/// Why a round stopped.
+enum Stop {
+    SignedOut(Option<String>),
+    Offline(String),
+    Problem(String),
+}
+
+impl Stop {
+    fn from_call(error: CallError, url: &str) -> Stop {
+        match error {
+            CallError::Offline(detail) => Stop::Offline(detail),
+            CallError::Rejected { status: StatusCode::UNAUTHORIZED, message } => Stop::SignedOut(Some(message)),
+            other => Stop::Problem(other.explain(url)),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Stop {
+    fn from(e: rusqlite::Error) -> Self {
+        Stop::Problem(format!("projects.db: {e}"))
+    }
+}
+
+async fn run(app: AppHandle, shared: Arc<Shared>) {
+    let mut next_pull = Instant::now();
+    // After a round that didn't get through, wait for the next pull, or a wake,
+    // before trying again, instead of every few seconds.
+    let mut stuck = false;
+    loop {
+        let woken = tokio::select! {
+            _ = shared.wake.notified() => true,
+            _ = tokio::time::sleep(LOOK_EVERY) => false,
+        };
+        let Some(url) = shared.url.lock().unwrap().clone() else {
+            update(&app, &shared, SyncStatus::default());
+            continue;
+        };
+        let pull = woken || Instant::now() >= next_pull;
+        let pending = count_pending(&app).unwrap_or(0);
+        if !pull && (stuck || pending == 0) {
+            // Nothing to do now, but the count of what's waiting can change.
+            let mut status = shared.status.lock().unwrap().clone();
+            status.pending = pending;
+            update(&app, &shared, status);
+            continue;
+        }
+        if pull {
+            next_pull = Instant::now() + PULL_EVERY;
+        }
+
+        let last_synced = shared.status.lock().unwrap().last_synced;
+        let outcome = round(&app, &shared, &url, pull).await;
+        let pending = count_pending(&app).unwrap_or(0);
+        stuck = outcome.is_err();
+        let status = match outcome {
+            Ok(()) => SyncStatus { state: SyncState::Synced, pending, last_synced: Some(now_ms()), message: None },
+            Err(Stop::SignedOut(message)) => SyncStatus { state: SyncState::SignedOut, pending, last_synced, message },
+            Err(Stop::Offline(detail)) => SyncStatus { state: SyncState::Offline, pending, last_synced, message: Some(detail) },
+            Err(Stop::Problem(message)) => {
+                log::warn!("team sync: {message}");
+                SyncStatus { state: SyncState::Problem, pending, last_synced, message: Some(message) }
+            }
+        };
+        update(&app, &shared, status);
+    }
+}
+
+/// One round for the app: the sign-in from Credential Manager, projects.db, and
+/// the status and events for the page.
+async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Result<(), Stop> {
+    let saved = team_server::load(url).ok_or(Stop::SignedOut(None))?;
+    let db = app.state::<ProjectDb>();
+    let sending = |count: usize| {
+        let mut status = shared.status.lock().unwrap().clone();
+        status.state = SyncState::Syncing;
+        status.pending = count as i64;
+        update(app, shared, status);
+    };
+    let rewritten = sync_db(&db.0, url, &saved.token, &saved.user, pull, sending).await?;
+    if rewritten > 0 {
+        let _ = app.emit("projects-changed", ());
+    }
+    Ok(())
+}
+
+/// Sends what changed in `db`, then, if `pull`, takes in what changed elsewhere.
+/// `sending` hears how many changes are about to go, when there are any. Gives
+/// back how many rows here were changed to match the server.
+async fn sync_db(
+    db: &Mutex<Connection>,
+    url: &str,
+    token: &str,
+    user: &UserInfo,
+    pull: bool,
+    sending: impl FnOnce(usize),
+) -> Result<usize, Stop> {
+    let account = format!("{url} {}", user.id);
+    let project_id = &user.personal_project_id;
+
+    let (rebound, changes, sent) = {
+        let conn = db.lock().unwrap();
+        let rebound = sync_store::bind(&conn, PROJECT_TABLES, &account)?;
+        let (changes, sent) = sync_store::collect(&conn, PROJECT_TABLES)?;
+        (rebound, changes, sent)
+    };
+    if rebound {
+        log::info!("team sync: projects.db is now synced with {account}");
+    }
+
+    let mut rewritten = 0;
+    if !changes.is_empty() {
+        sending(changes.len());
+    }
+    for (chunk, chunk_sent) in changes.chunks(MAX_PUSH).zip(sent.chunks(MAX_PUSH)) {
+        let body = PushRequest { project_id: project_id.clone(), changes: chunk.to_vec() };
+        let request = team_server::client().post(format!("{url}/api/sync/push")).bearer_auth(token).json(&body);
+        let answer: PushResponse = team_server::send(request).await.map_err(|e| Stop::from_call(e, url))?;
+        if answer.results.len() != chunk.len() {
+            return Err(Stop::Problem(format!(
+                "The server answered {} of the {} changes sent.",
+                answer.results.len(),
+                chunk.len()
+            )));
+        }
+        let conn = db.lock().unwrap();
+        rewritten += sync_store::settle(&conn, PROJECT_TABLES, chunk_sent, &answer.results)?;
+    }
+
+    if pull || rebound {
+        // All the pages first, then into SQLite in one go, so that a link whose
+        // project comes on a later page still finds it there.
+        let mut after = sync_store::cursor(&db.lock().unwrap())?;
+        let mut items = Vec::new();
+        loop {
+            let query = PullQuery { project_id: project_id.clone(), after, limit: Some(PULL_PAGE) };
+            let request = team_server::client().get(format!("{url}/api/sync/pull")).bearer_auth(token).query(&query);
+            let page: PullResponse = team_server::send(request).await.map_err(|e| Stop::from_call(e, url))?;
+            items.extend(page.items);
+            after = page.next_after;
+            if !page.more {
+                break;
+            }
+        }
+        let conn = db.lock().unwrap();
+        rewritten += sync_store::absorb(&conn, PROJECT_TABLES, &items, after)?;
+    }
+    Ok(rewritten)
+}
+
+fn count_pending(app: &AppHandle) -> rusqlite::Result<i64> {
+    let db = app.state::<ProjectDb>();
+    let conn = db.0.lock().unwrap();
+    sync_store::pending(&conn, PROJECT_TABLES)
+}
+
+/// Saves the status, and tells the page when it changed.
+fn update(app: &AppHandle, shared: &Shared, status: SyncStatus) {
+    let mut current = shared.status.lock().unwrap();
+    if *current != status {
+        *current = status.clone();
+        drop(current);
+        let _ = app.emit("team-sync-status", status);
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Two computers' projects.db syncing through a real toolkit-server. Skipped
+    //! unless TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD are set,
+    //! such as `http://localhost:8787`, `test` and `dev-toolbox` for the Docker one.
+    //! It adds a project to that account and deletes it again at the end.
+
+    use super::*;
+    use crate::project_db;
+    use toolkit_sync::api::{LoginRequest, SessionResponse};
+
+    async fn sign_in() -> Option<(String, SessionResponse)> {
+        let url = std::env::var("TEAM_SERVER_URL").ok()?;
+        let body = LoginRequest {
+            username: std::env::var("TEAM_SERVER_USER").ok()?,
+            password: std::env::var("TEAM_SERVER_PASSWORD").ok()?,
+            device_name: Some("team_sync test".into()),
+        };
+        let session = team_server::send(team_server::client().post(format!("{url}/api/auth/login")).json(&body)).await.ok()?;
+        Some((url, session))
+    }
+
+    fn computer() -> Mutex<Connection> {
+        let conn = Connection::open_in_memory().unwrap();
+        project_db::create_tables(&conn).unwrap();
+        Mutex::new(conn)
+    }
+
+    async fn sync(db: &Mutex<Connection>, url: &str, session: &SessionResponse) -> usize {
+        match sync_db(db, url, &session.token, &session.user, true, |_| {}).await {
+            Ok(n) => n,
+            Err(Stop::Offline(e) | Stop::Problem(e)) => panic!("{e}"),
+            Err(Stop::SignedOut(e)) => panic!("signed out: {e:?}"),
+        }
+    }
+
+    fn names(db: &Mutex<Connection>) -> Vec<(String, Vec<String>)> {
+        project_db::list(&db.lock().unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.name, p.links.into_iter().map(|l| l.target).collect()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn two_computers_sync_through_the_server() {
+        let Some((url, session)) = sign_in().await else {
+            eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
+            return;
+        };
+        let (desk, laptop) = (computer(), computer());
+        // Whatever the account already has comes down to both first.
+        sync(&desk, &url, &session).await;
+        sync(&laptop, &url, &session).await;
+        let before = names(&desk);
+
+        let name = format!("team_sync test {}", uuid::Uuid::new_v4());
+        let p = project_db::create(&desk.lock().unwrap(), &name).unwrap();
+        project_db::link(&desk.lock().unwrap(), &p, "folder", "C:\\code\\toolkit", "").unwrap();
+        sync(&desk, &url, &session).await;
+        assert_eq!(sync(&laptop, &url, &session).await, 2);
+        assert!(names(&laptop).contains(&(name.clone(), vec!["C:\\code\\toolkit".to_string()])));
+
+        project_db::rename(&laptop.lock().unwrap(), &p, "renamed on the laptop").unwrap();
+        sync(&laptop, &url, &session).await;
+        sync(&desk, &url, &session).await;
+        assert!(names(&desk).iter().any(|(n, _)| n == "renamed on the laptop"));
+
+        project_db::delete(&desk.lock().unwrap(), &p).unwrap();
+        sync(&desk, &url, &session).await;
+        sync(&laptop, &url, &session).await;
+        assert_eq!(names(&desk), before);
+        assert_eq!(names(&laptop), before);
+        for db in [&desk, &laptop] {
+            assert_eq!(sync_store::pending(&db.lock().unwrap(), PROJECT_TABLES).unwrap(), 0);
+        }
+
+        let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+}

@@ -174,10 +174,12 @@ Ticked items are done.
 - [x] Wrong passwords are rate-limited per username, and at most one password hash per CPU core runs at once, so a burst of sign-ins can't use up the server's memory.
 - [x] Sign-in from the app, with the token in Windows Credential Manager (**Settings → Team Server**, `src-tauri/src/team_server.rs`). The web page never sees the token.
 - [x] A connection status in the title bar: connected, offline, a problem, or signed out by the server. It's checked every minute, when the window comes back into focus and when the network comes back.
-- [ ] "Synced" and "syncing" in that status, once there's syncing.
+- [x] "Synced" and "Syncing…" in that status, with when it last synced and how many changes are waiting.
 - [x] The change format and the conflict rules, in `toolkit-sync` (`change.rs`, `merge.rs`).
 - [x] The server's endpoints for sending changes and fetching new ones: `POST /api/sync/push` and `GET /api/sync/pull` (`server/src/sync.rs`). Pushes to one project take turns, so a pull can never skip a change that was still being saved. Each row keeps when each of its fields last changed (`items.stamps`), and changes that lost a conflict stay in `changes` with what lost.
-- [ ] Personal space sync for Projects, saved commands and Gantt first, then the rest.
+- [x] Personal space sync for **Projects** (`src-tauri/src/sync_store.rs` for SQLite, `src-tauri/src/team_sync.rs` for the background loop). Changes go a few seconds after they're made; changes from elsewhere come every 30 seconds and when the window gets focus. Folder links sync as they are, and can point somewhere else on one computer only (`local_paths`).
+- [ ] Showing "not on this computer" for a missing folder in the project editor, with a way to choose where it is here.
+- [ ] Personal space sync for saved commands and Gantt, then the rest.
 - [x] Server backups: a `backup` service in the compose file backs up once a day (or when the computer is next on), keeps 30 days, and restores, saving the current database first (`server/backup.sh`).
 
 **Phase 2: friends.**

@@ -174,7 +174,7 @@ docs/           Plans for bigger features, like the team server
 
 `toolkit-server` is a separate program that will let you sync your data between your own computers and share projects with a few friends. The app never needs it in order to work. The plan is in [docs/team-server-plan.md](docs/team-server-plan.md).
 
-So far it has accounts and sign-in; nothing syncs yet. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
+So far it has accounts and sign-in, and syncs **Projects** between your own computers; saved commands and Gantt come next. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
 
 ```powershell
 docker compose -f server/docker-compose.yml up -d --build
@@ -188,7 +188,9 @@ docker compose -f server/docker-compose.yml logs server
 
 In the app, open **Settings → Team Server**, type the server's address (`localhost` on the same computer, or its Tailscale name or address from another one; port 8787 is added when you leave it out) and choose **Connect**. A new server asks for that setup code and makes your account its admin. After that, the same place signs in and out.
 
-The app keeps the sign-in in Windows Credential Manager, never in a file or the web page's storage. A dot in the title bar shows the connection: green when connected, grey when the server can't be reached (everything keeps working), and amber for a problem. Clicking it opens Settings → Team Server.
+The app keeps the sign-in in Windows Credential Manager, never in a file or the web page's storage. A dot in the title bar shows how it's going: green when synced, blue and "Syncing…" while changes are being sent, grey when the server can't be reached (everything keeps working, and changes wait to be sent), and amber for a problem. Its tooltip says when it last synced and how many changes are waiting. Clicking it opens Settings → Team Server, which has **Sync now**.
+
+While signed in, the app syncs in the background (`src-tauri/src/team_sync.rs`): changes made here go to the server a few seconds after you make them, and changes from your other computers come in every 30 seconds and whenever the window comes back into focus. When the same thing was changed on two computers, the later edit wins, field by field. A linked folder's path syncs as it is; on a computer where that folder doesn't exist, the link can point somewhere else on that computer only (`project_set_local_path`).
 
 The database password defaults to `dev-toolbox`, which is fine for trying it out. To change it, copy `server/.env.example` to `server/.env` and edit it before the first start.
 
@@ -250,6 +252,12 @@ $env:TEST_DATABASE_URL = "postgres://toolkit:dev-toolbox@127.0.0.1:55433/toolkit
 
 ```powershell
 docker stop toolkit-test-db
+```
+
+The app's sync has two kinds of tests. Two pretend computers syncing through a pretend server run with the app's other tests (`cargo test -p dev-toolkit --lib sync_store`). The same through the real server in Docker is skipped unless it's told where the server is and which account to use; it adds a project to that account and deletes it again:
+
+```powershell
+$env:TEAM_SERVER_URL = "http://localhost:8787"; $env:TEAM_SERVER_USER = "test"; $env:TEAM_SERVER_PASSWORD = "dev-toolbox"; cargo test -p dev-toolkit --lib team_sync
 ```
 
 ## Data storage
