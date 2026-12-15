@@ -31,7 +31,7 @@ base64 = "0.21"
 uuid = { version = "1.0", features = ["v4"] }
 dirs = "5"
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
-rusqlite = { version = "0.31", features = ["bundled", "backup"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 tokio-postgres = "0.7"
 postgres-native-tls = "0.5"
 native-tls = "0.2"
@@ -41,7 +41,7 @@ chrono = "0.4"
 # Zips the Vault for its daily backups.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Sends the API Tester's requests. Also downloads FFmpeg when asked to, and checks that it's the right file.
-reqwest = { version = "0.12", default-features = false, features = ["native-tls", "system-proxy", "gzip", "brotli", "deflate", "zstd"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "system-proxy", "gzip", "brotli", "deflate", "zstd", "json"] }
 sha2 = "0.10"
 # Searches logs in the Log Viewer with regular expressions.
 regex = "1"
@@ -52,15 +52,11 @@ notify = { version = "8", default-features = false }
 # The sound editors' per-sample loops, built optimized even in development (below).
 sound-levels = { path = "sound-levels" }
 tauri-plugin-notification = "2"
+# The API messages and roles the app shares with the team server (server/).
+toolkit-sync = { path = "../crates/toolkit-sync" }
 trash = "5.4.0"
 sysinfo = "0.38.4"
 nvml-wrapper = "0.13.0"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Com", "Win32_System_Performance", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
-# Reading an hour of sound takes over 20 seconds unoptimized, and a few seconds optimized.
-[profile.dev.package.sound-levels]
-opt-level = 3
-
-[profile.release]
-debug = true
-strip = false
+# Build profiles are in the workspace's Cargo.toml at the repository root.

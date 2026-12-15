@@ -1,0 +1,20 @@
+# One Cargo workspace for the app, the team server and the code they share,
+# so they can't drift apart on the change format, roles or conflict rules.
+[workspace]
+resolver = "2"
+members = [
+    "src-tauri",
+    "src-tauri/sound-levels",
+    "crates/toolkit-sync",
+    "server",
+]
+
+# Profiles only count in the workspace root, so the app's live here.
+
+# Reading an hour of sound takes over 20 seconds unoptimized, and a few seconds optimized.
+[profile.dev.package.sound-levels]
+opt-level = 3
+
+[profile.release]
+debug = true
+strip = false

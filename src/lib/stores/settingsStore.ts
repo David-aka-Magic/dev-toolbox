@@ -98,6 +98,10 @@ interface Settings {
   /** Where automatic backups go. Empty means the Dev Toolkit Backups folder in Documents. */
   dataBackupPath: string;
 
+  // Team server
+  /** The team server this computer signs in to, as `http://host:port`. Empty for none. The sign-in itself is in Credential Manager. */
+  teamServerUrl: string;
+
   // Sticky Notes
   notesFontFamily: string;
   notesFontSize: number;
@@ -197,6 +201,9 @@ const defaultSettings: Settings = {
   },
   dataBackupDays: 30,
   dataBackupPath: '',
+
+  // Team server
+  teamServerUrl: '',
 
   // Sticky Notes
   notesFontFamily: 'Segoe Print',

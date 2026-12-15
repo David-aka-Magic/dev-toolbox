@@ -1,0 +1,10 @@
+# Only the server's image is built from this folder. Send Docker just what it
+# needs, not node_modules or build output.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!server/
+!src-tauri/Cargo.toml
+!src-tauri/sound-levels/Cargo.toml
+**/target

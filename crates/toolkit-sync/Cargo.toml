@@ -1,0 +1,13 @@
+[package]
+name = "toolkit-sync"
+version = "0.1.0"
+edition = "2021"
+description = "Code shared by the Dev Toolkit app and toolkit-server: the API's messages, roles, and later the change format and conflict rules"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+serde_json = "1"

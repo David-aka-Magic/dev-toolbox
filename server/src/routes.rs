@@ -1,0 +1,113 @@
+//! The HTTP API. Every body is JSON; the shapes are in `toolkit_sync::api`.
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use toolkit_sync::api::{HealthResponse, LoginRequest, SessionResponse, SetupRequest, UserInfo};
+use toolkit_sync::API_VERSION;
+
+use crate::accounts::{create_user, get_user};
+use crate::auth::{
+    check_new_password, create_session, hash_password, normalize_username, same_code, verify_password, AuthUser,
+};
+use crate::error::AppError;
+use crate::state::AppState;
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/api/setup", post(setup))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/me", get(me))
+        .with_state(state)
+}
+
+/// Whether the server and its database are up, and whether it needs its first admin.
+async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, AppError> {
+    let has_users: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| AppError::Unavailable(format!("health check: {e}")))?;
+    Ok(Json(HealthResponse {
+        status: "ok".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        api_version: API_VERSION,
+        needs_setup: !has_users,
+    }))
+}
+
+/// Makes the first account, the admin, using the setup code from the server's log.
+async fn setup(State(state): State<AppState>, Json(req): Json<SetupRequest>) -> Result<Json<SessionResponse>, AppError> {
+    let username = normalize_username(&req.username)?;
+    check_new_password(&req.password)?;
+    {
+        let code = state.setup_code.lock().unwrap();
+        match code.as_deref() {
+            None => return Err(AppError::Conflict("This server already has an admin. Sign in instead.".into())),
+            Some(code) if !same_code(code, &req.setup_code) => {
+                return Err(AppError::Forbidden("That setup code is wrong. It's in the server's log.".into()))
+            }
+            Some(_) => {}
+        }
+    }
+
+    let password_hash = hash_password(req.password).await?;
+    let mut tx = state.db.begin().await?;
+    // Two setups at once must not make two admins: this lock makes the second wait,
+    // and it then finds the first one's account.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('toolkit-server setup'))").execute(&mut *tx).await?;
+    let has_users: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&mut *tx).await?;
+    if has_users {
+        return Err(AppError::Conflict("This server already has an admin. Sign in instead.".into()));
+    }
+    let user = create_user(&mut tx, &username, &password_hash, true).await?;
+    let (token, expires_at) = create_session(&mut *tx, user.id, req.device_name).await?;
+    tx.commit().await?;
+
+    *state.setup_code.lock().unwrap() = None;
+    tracing::info!("Made the admin account \"{username}\". The setup code no longer works.");
+    Ok(Json(SessionResponse { token, expires_at, user }))
+}
+
+async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> Result<Json<SessionResponse>, AppError> {
+    let username = req.username.trim().to_lowercase();
+    let limiter = &state.login_limiter;
+    if limiter.is_blocked(&username) {
+        return Err(AppError::TooManyRequests("Too many wrong passwords. Try again in 15 minutes.".into()));
+    }
+
+    let row: Option<(uuid::Uuid, String, bool)> =
+        sqlx::query_as("SELECT id, password_hash, disabled_at IS NOT NULL FROM users WHERE username = $1")
+            .bind(&username)
+            .fetch_optional(&state.db)
+            .await?;
+
+    let stored_hash = row.as_ref().map(|(_, hash, _)| hash.clone());
+    let password_ok = verify_password(req.password, stored_hash).await?;
+    let Some((user_id, _, disabled)) = row.filter(|_| password_ok) else {
+        limiter.record_failure(&username);
+        tracing::info!("Wrong username or password for \"{username}\".");
+        return Err(AppError::Unauthorized("Wrong username or password.".into()));
+    };
+    limiter.record_success(&username);
+    if disabled {
+        return Err(AppError::Forbidden("This account has been turned off by the server's admin.".into()));
+    }
+
+    let (token, expires_at) = create_session(&state.db, user_id, req.device_name).await?;
+    let user = get_user(&state.db, user_id).await?;
+    tracing::info!("\"{username}\" signed in.");
+    Ok(Json(SessionResponse { token, expires_at, user }))
+}
+
+/// Ends the session the request was made with. Other devices stay signed in.
+async fn logout(State(state): State<AppState>, auth: AuthUser) -> Result<StatusCode, AppError> {
+    sqlx::query("DELETE FROM sessions WHERE id = $1").bind(auth.session_id).execute(&state.db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Json<UserInfo>, AppError> {
+    Ok(Json(get_user(&state.db, auth.user_id).await?))
+}

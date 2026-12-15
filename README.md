@@ -149,7 +149,7 @@ $env:DEV_TOOLKIT_IGNORE_FFMPEG = "1"
 bun run tauri dev
 ```
 
-Or create a release build, which is written to `src-tauri/target/release/bundle`:
+Or create a release build, which is written to `target/release/bundle` (the app, the team server and the code they share are one Cargo workspace, so its build output is at the repository root):
 
 ```powershell
 bun run tauri build
@@ -163,7 +163,48 @@ src/            Svelte frontend
   lib/          Shared stores and helpers
   routes/       Main window and pop-out windows
 src-tauri/      Rust backend and Tauri configuration
+server/         toolkit-server, the team server, with its Dockerfile and docker-compose.yml
+crates/
+  toolkit-sync/ Code shared by the app and the server: API messages and roles
 docs/           Plans for bigger features, like the team server
+```
+
+## Team server (in progress)
+
+`toolkit-server` is a separate program that will let you sync your data between your own computers and share projects with a few friends. The app never needs it in order to work. The plan is in [docs/team-server-plan.md](docs/team-server-plan.md).
+
+So far it has accounts and sign-in; nothing syncs yet. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
+
+```powershell
+docker compose -f server/docker-compose.yml up -d --build
+```
+
+It listens on port 8787. The first time it starts it has no accounts, and prints a one-time setup code in its log:
+
+```powershell
+docker compose -f server/docker-compose.yml logs server
+```
+
+In the app, open **Settings → Team Server**, type the server's address (`localhost` on the same computer, or its Tailscale name or address from another one; port 8787 is added when you leave it out) and choose **Connect**. A new server asks for that setup code and makes your account its admin. After that, the same place signs in and out.
+
+The app keeps the sign-in in Windows Credential Manager, never in a file or the web page's storage. A dot in the title bar shows the connection: green when connected, grey when the server can't be reached (everything keeps working), and amber for a problem. Clicking it opens Settings → Team Server.
+
+The database password defaults to `dev-toolbox`, which is fine for trying it out. To change it, copy `server/.env.example` to `server/.env` and edit it before the first start.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Whether the server and its database are up, and whether it still needs its admin |
+| `POST /api/setup` | Makes the first account, the admin, with the setup code |
+| `POST /api/auth/login` | Signs in and returns a token |
+| `POST /api/auth/logout` | Signs out the device the token belongs to |
+| `GET /api/me` | The signed-in account |
+
+Signed-in requests send `Authorization: Bearer <token>`. A token stops working after 90 days without use. Passwords are stored as Argon2id hashes, tokens as SHA-256 hashes, and 10 wrong passwords for one username block it for 15 minutes. At most one password check per CPU core runs at a time, so a burst of sign-ins can't use up the server's memory.
+
+The server's tests run with:
+
+```powershell
+cargo test -p toolkit-server -p toolkit-sync
 ```
 
 ## Data storage

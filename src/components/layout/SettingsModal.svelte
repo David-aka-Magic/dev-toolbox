@@ -6,6 +6,7 @@
 import { currentView } from '$lib/stores/viewStore';
   import { theme, themeOptions } from '$lib/stores/theme';
   import FfmpegSetup from './FfmpegSetup.svelte';
+  import TeamServerSettings from './TeamServerSettings.svelte';
   import ThemeBuilder from './ThemeBuilder.svelte';
   import VaultColors from '../vault/VaultColors.svelte';
   import { viewMode, sortConfig } from '$lib/stores/viewModeStore';
@@ -1145,6 +1146,17 @@ import { currentView } from '$lib/stores/viewStore';
         <Checkbox label="Show progress bars on task bars" bind:checked={$settings.ganttShowProgressBars} />
         <Checkbox label="Show weekends in day view" bind:checked={$settings.ganttShowWeekends} />
         <Checkbox label="Snap to grid when dragging" bind:checked={$settings.ganttSnapToGrid} />
+      </section>
+
+      <hr class="divider" />
+
+      <!-- TEAM SERVER -->
+      <section id="section-team">
+        <div class="section-header">
+          <h3>Team Server</h3>
+          <p>Signing in to a toolkit-server, to sync between your computers and share projects with friends later.</p>
+        </div>
+        <TeamServerSettings />
       </section>
 
       <hr class="divider" />

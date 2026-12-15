@@ -6,6 +6,7 @@
   import { isSettingsOpen } from '$lib/stores/settingsStore';
   import { saveBackground } from '$lib/stores/theme';
   import { reportRestore } from '$lib/services/dataBackup';
+  import { watchTeamServer } from '$lib/stores/teamServerStore';
   // Layout Components
   import TitleBar from '../components/layout/TitleBar.svelte';
   import NavBar from '../components/layout/NavBar.svelte';
@@ -74,6 +75,7 @@
     document.documentElement.style.removeProperty('background');
     saveBackground();
     reportRestore().catch((e) => console.error('Could not say what the restore did:', e));
+    const stopTeamServer = watchTeamServer();
 
     let gone = false;
     const timer = setTimeout(async () => {
@@ -87,6 +89,7 @@
     return () => {
       gone = true;
       clearTimeout(timer);
+      stopTeamServer();
     };
   });
 </script>

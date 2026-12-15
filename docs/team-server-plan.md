@@ -1,6 +1,6 @@
 # Team Server: Design Plan
 
-Status: planning. No code yet.
+Status: Phase 1 started. The server runs, and the app can make its admin account and sign in to it; nothing syncs yet.
 
 ## 1. Goal
 
@@ -153,28 +153,37 @@ None of this is legal advice. It's something to check properly if that day comes
 
 ## 10. Phases
 
-**Phase 0: groundwork. No server yet. Useful on its own. Done (not yet committed).**
-- Saved commands, snippets, API collections and environments, SQL connections and query history moved out of localStorage into `toolkit.db` (`src-tauri/src/local_data.rs`, `src/lib/data/savedList.ts`). They're moved automatically, once, the first time the new version runs. The old copy is left in place, unused.
-- Change tracking (version, time, not-sent flag, deletions) on every table in `toolkit.db`, `planner.db`, `gantt.db`, `sticky_notes.db` and `projects.db`.
-- **Settings → Backups** backs up each part (Vault notes, databases, settings) on its own schedule when it has changed, saves backups by hand, and puts back the parts you choose, saving a copy of how they were first (`src-tauri/src/data_backup.rs`).
+Ticked items are done.
+
+**Phase 0: groundwork. No server yet. Useful on its own. Done.**
+- [x] Saved commands, snippets, API collections and environments, SQL connections and query history moved out of localStorage into `toolkit.db` (`src-tauri/src/local_data.rs`, `src/lib/data/savedList.ts`). They're moved automatically, once, the first time the new version runs. The old copy is left in place, unused.
+- [x] Change tracking (version, time, not-sent flag, deletions) on every table in `toolkit.db`, `planner.db`, `gantt.db`, `sticky_notes.db` and `projects.db`.
+- [x] **Settings → Backups** backs up each part (Vault notes, databases, settings) on its own schedule when it has changed, saves backups by hand, and puts back the parts you choose, saving a copy of how they were first (`src-tauri/src/data_backup.rs`).
 - Kept in localStorage for now, as they belong to one computer: settings, the theme, playlists, colour palettes, pinned folders, layouts and other UI state. Settings that should follow you between computers move when Phase 1 needs them.
 - Moved to Phase 2: letting saved commands, Planner items and API collections belong to a project.
 
 **Phase 1: the server and your own computers.**
-- `toolkit-server` in Docker with Postgres, an admin account, and sign-in from the app.
-- Personal space sync for Gantt, saved commands and Projects first, then the rest.
-- A connection status in the title bar: synced, syncing, offline, or a problem.
+- [x] One Cargo workspace at the repository root for the app, `server/` and `crates/toolkit-sync`. The app moved from `rusqlite` 0.31 to 0.32 so that it and `sqlx` can share one copy of SQLite in the workspace's lock file.
+- [x] `toolkit-server` in Docker with Postgres, and its first tables (`server/migrations`).
+- [x] The admin account, made with a one-time setup code that the server prints in its log.
+- [x] Sign-in and sign-out over HTTP. Sessions are random tokens; the server keeps only their SHA-256 hash, and a token ends after 90 days without use.
+- [x] Wrong passwords are rate-limited per username, and at most one password hash per CPU core runs at once, so a burst of sign-ins can't use up the server's memory.
+- [x] Sign-in from the app, with the token in Windows Credential Manager (**Settings → Team Server**, `src-tauri/src/team_server.rs`). The web page never sees the token.
+- [x] A connection status in the title bar: connected, offline, a problem, or signed out by the server. It's checked every minute, when the window comes back into focus and when the network comes back.
+- [ ] "Synced" and "syncing" in that status, once there's syncing.
+- [ ] Personal space sync for Gantt, saved commands and Projects first, then the rest.
+- [ ] `toolkit-server backup`, and a nightly backup in the compose file.
 
 **Phase 2: friends.**
-- Invite links, roles, and sharing a project.
-- Saved commands with the "check before running" rule.
-- Encrypted secrets.
-- Who's online, as a simple dot on each project.
+- [ ] Invite links, roles, and sharing a project.
+- [ ] Saved commands with the "check before running" rule.
+- [ ] Encrypted secrets.
+- [ ] Who's online, as a simple dot on each project.
 
 **Phase 3: nicer teamwork.**
-- Merging Vault notes automatically, and live updates while two people have the same note open.
-- History for each item, with "put back".
-- Email invites, Google sign-in, and notifications for things assigned to you.
+- [ ] Merging Vault notes automatically, and live updates while two people have the same note open.
+- [ ] History for each item, with "put back".
+- [ ] Email invites, Google sign-in, and notifications for things assigned to you.
 
 **Maybe later:** hosting for others, a fee, and a web version.
 
@@ -183,5 +192,5 @@ None of this is legal advice. It's something to check properly if that day comes
 1. Does Vault sharing link a whole notes folder to a project, or pick notes one at a time? Suggested: a whole folder.
 2. Should a viewer be able to *run* a project's saved commands, or only see them? Suggested: run them, with the same check-first rule.
 3. What happens to a project's data on someone's computer when they leave? Suggested: shared items are removed, and a copy goes into their own space only if the owner allows it.
-4. Is one server per group enough, or should one server host many unrelated groups? This decides whether the "admin" and "owner" roles are different.
+4. ~~Is one server per group enough, or should one server host many unrelated groups?~~ Decided: one group per server for now. The admin is a flag on the account (`users.is_admin`), separate from a project's owner role, so many groups stay possible later.
 5. Images in Vault notes: sync them as attachments with a size limit (for example 20 MB each)?

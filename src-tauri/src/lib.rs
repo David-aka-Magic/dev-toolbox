@@ -33,6 +33,7 @@ mod logs;
 mod folder_watch;
 mod audio_edit;
 mod video_edit;
+mod team_server;
 
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -226,6 +227,11 @@ pub fn run() {
             logs::log_close,
             logs::log_find_path,
             folder_watch::watch_folder,
+            team_server::team_server_check,
+            team_server::team_server_setup,
+            team_server::team_server_sign_in,
+            team_server::team_server_sign_out,
+            team_server::team_server_status,
             sql_client::sql_test_connection,
             sql_client::sql_connect,
             sql_client::sql_disconnect,

@@ -1,0 +1,46 @@
+# toolkit-server and its Postgres database.
+#
+#   docker compose -f server/docker-compose.yml up -d --build
+#
+# The first time it starts, the server prints a setup code in its log
+# (docker compose -f server/docker-compose.yml logs server). Use it to make the admin account.
+#
+# The passwords below are development defaults. To change them, copy
+# server/.env.example to server/.env and edit it before the first start.
+
+name: toolkit-server
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: toolkit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev-toolbox}
+      POSTGRES_DB: toolkit
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U toolkit -d toolkit"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # No ports: only the server can reach the database.
+
+  server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: toolkit-server:dev
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://toolkit:${POSTGRES_PASSWORD:-dev-toolbox}@db:5432/toolkit
+      RUST_LOG: ${RUST_LOG:-toolkit_server=info,tower_http=info}
+    ports:
+      - "${SERVER_PORT:-8787}:8787"
+
+volumes:
+  pgdata:

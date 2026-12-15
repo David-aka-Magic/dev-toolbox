@@ -12,6 +12,7 @@
     { id: 'vault', label: 'Vault' },
     { id: 'notes', label: 'Sticky Notes' },
     { id: 'gantt', label: 'Gantt Chart' },
+    { id: 'team', label: 'Team Server' },
     { id: 'data', label: 'Backups' },
   ];
 </script>
