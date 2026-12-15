@@ -2,13 +2,15 @@
 // The Rust side (src-tauri/src/team_server.rs) keeps the sign-in token in
 // Windows Credential Manager; this page only ever sees who is signed in.
 // Syncing runs in Rust too (src-tauri/src/team_sync.rs); this page tells it which
-// server, and hears back how it's going.
+// server, hears back how it's going, and reloads Projects and Gantt when it changed
+// them. Saved lists, like saved commands, reload themselves (savedList.ts).
 
 import { get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { settings } from './settingsStore';
 import { refreshProjects } from './projectStore';
+import { reloadAfterSync as reloadGantt } from './ganttStore';
 
 export type ConnectionState = 'signedOut' | 'connected' | 'offline' | 'problem';
 
@@ -145,6 +147,9 @@ export function watchTeamServer(): () => void {
     }),
     listen('projects-changed', () => {
       refreshProjects().catch((e) => console.error('Could not reload projects after a sync:', e));
+    }),
+    listen('gantt-changed', () => {
+      reloadGantt().catch((e) => console.error('Could not reload Gantt charts after a sync:', e));
     }),
   ];
   return () => {

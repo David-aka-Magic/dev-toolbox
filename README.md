@@ -176,7 +176,7 @@ docs/           Plans for bigger features, like the team server
 
 `toolkit-server` is a separate program that will let you sync your data between your own computers and share projects with a few friends. The app never needs it in order to work. The plan is in [docs/team-server-plan.md](docs/team-server-plan.md).
 
-So far it has accounts and sign-in, and syncs **Projects** and the **saved commands** beside the terminal between your own computers; Gantt comes next. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
+So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers; sharing with friends comes next. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
 
 ```powershell
 docker compose -f server/docker-compose.yml up -d --build

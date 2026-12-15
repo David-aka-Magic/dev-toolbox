@@ -180,7 +180,8 @@ Ticked items are done.
 - [x] Personal space sync for **Projects** (`src-tauri/src/sync_store.rs` for SQLite, `src-tauri/src/team_sync.rs` for the background loop). Changes go a few seconds after they're made; changes from elsewhere come every 30 seconds and when the window gets focus. Folder links sync as they are, and can point somewhere else on one computer only (`local_paths`).
 - [x] "Not on this computer" for a missing folder in the project's window, page and Folder tile, with **Choose where it is…** for this computer only, and **Use the shared path** to go back.
 - [x] Personal space sync for **saved commands** (the `command` list in `toolkit.db`'s `items`, as `saved_commands` on the server). Only that list of `toolkit.db` syncs. A command goes to the server as JSON, and the later edit to it wins as a whole.
-- [ ] Personal space sync for Gantt, then the rest.
+- [x] Personal space sync for **Gantt charts**: their tasks, dependencies and milestones (`gantt.db`). A row can name several parents (a dependency names two tasks), and a subtask that comes in before its parent task waits for it within the same pull; links between rows are checked once a whole pull is written, so deletions can come in any order.
+- [ ] Personal space sync for the rest (the Planner, sticky notes, snippets and the other lists), as they're needed.
 - [x] Server backups: a `backup` service in the compose file backs up once a day (or when the computer is next on), keeps 30 days, and restores, saving the current database first (`server/backup.sh`).
 
 **Phase 2: friends.**

@@ -1,13 +1,13 @@
-//! Keeps this computer's Projects and saved commands in step with the team server,
-//! in the background.
+//! Keeps this computer's Projects, saved commands and Gantt charts in step with the
+//! team server, in the background.
 //!
 //! Every few seconds it looks for changes made here and sends them; every half
 //! minute, and when the window comes back into focus, it also pulls what changed
 //! elsewhere. What goes into SQLite and out of it is sync_store's business; the
 //! sign-in is team_server's. The web page hears about it through these events:
 //! `team-sync-status` with a [`SyncStatus`], `projects-changed` when rows from the
-//! server changed what's in projects.db, and `saved-data-changed` with the lists
-//! of toolkit.db that changed, like `["command"]`.
+//! server changed what's in projects.db, `saved-data-changed` with the lists of
+//! toolkit.db that changed, like `["command"]`, and `gantt-changed` for gantt.db.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,9 +20,10 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use toolkit_sync::api::{PullQuery, PullResponse, PushRequest, PushResponse, UserInfo, MAX_PUSH};
 
+use crate::gantt_db::GanttDb;
 use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
-use crate::sync_store::{self, Table, PROJECT_TABLES, TOOLKIT_TABLES};
+use crate::sync_store::{self, Table, GANTT_TABLES, PROJECT_TABLES, TOOLKIT_TABLES};
 use crate::team_server::{self, CallError};
 
 /// How often to look for changes made here.
@@ -181,10 +182,11 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
 
 /// The databases that sync: each one's connection, its tables, and the event that
 /// tells the page when rows from the server changed it.
-fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 2] {
+fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 3] {
     [
         (&app.state::<ProjectDb>().inner().0, PROJECT_TABLES, "projects-changed"),
         (&app.state::<LocalData>().inner().0, TOOLKIT_TABLES, "saved-data-changed"),
+        (&app.state::<GanttDb>().inner().0, GANTT_TABLES, "gantt-changed"),
     ]
 }
 
@@ -405,12 +407,60 @@ mod tests {
         let on_laptop = crate::local_data::list(&laptop.lock().unwrap(), "command").unwrap();
         assert!(on_laptop.iter().any(|item| item.data == command));
 
-        crate::local_data::write(&mut laptop.lock().unwrap(), "command", &[], &[id.clone()]).unwrap();
+        crate::local_data::write(&mut laptop.lock().unwrap(), "command", &[], std::slice::from_ref(&id)).unwrap();
         assert!(sync(&laptop).await.is_ok());
         assert!(sync(&desk).await.is_ok());
         assert!(!crate::local_data::list(&desk.lock().unwrap(), "command").unwrap().iter().any(|item| item.id == id));
         for db in [&desk, &laptop] {
             assert_eq!(sync_store::pending(&db.lock().unwrap(), TOOLKIT_TABLES).unwrap(), 0);
+        }
+        let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+
+    #[tokio::test]
+    async fn gantt_charts_sync_through_the_server() {
+        let Some((url, session)) = sign_in().await else {
+            eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
+            return;
+        };
+        let gantt = || Mutex::new(crate::gantt_db::initialize(std::path::Path::new(":memory:")).unwrap());
+        let sync = |db| sync_db(db, GANTT_TABLES, &url, &session.token, &session.user, true, &|_| {});
+        let (desk, laptop) = (gantt(), gantt());
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+
+        let g = format!("team_sync-test-{}", uuid::Uuid::new_v4());
+        desk.lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO gantt_projects (id, name, start_date) VALUES ('{g}', 'Test chart', '2026-12-01');
+                 INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date) VALUES ('{g}-t1', '{g}', 'Parent', '2026-12-01', '2026-12-05');
+                 INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, parent_task_id)
+                     VALUES ('{g}-t2', '{g}', 'Child', '2026-12-01', '2026-12-02', '{g}-t1');
+                 INSERT INTO gantt_milestones (id, project_id, title, date) VALUES ('{g}-m1', '{g}', 'Done', '2026-12-06');"
+            ))
+            .unwrap();
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+        let parent: String = laptop
+            .lock()
+            .unwrap()
+            .query_row(&format!("SELECT parent_task_id FROM gantt_tasks WHERE id = '{g}-t2'"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(parent, format!("{g}-t1"));
+
+        laptop.lock().unwrap().execute(&format!("DELETE FROM gantt_projects WHERE id = '{g}'"), []).unwrap();
+        assert!(sync(&laptop).await.is_ok());
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+        assert!(sync(&desk).await.is_ok());
+        for db in [&desk, &laptop] {
+            let conn = db.lock().unwrap();
+            let left: i64 = conn
+                .query_row(&format!("SELECT (SELECT COUNT(*) FROM gantt_projects WHERE id = '{g}') + (SELECT COUNT(*) FROM gantt_tasks WHERE project_id = '{g}')"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(left, 0);
+            assert_eq!(sync_store::pending(&conn, GANTT_TABLES).unwrap(), 0);
         }
         let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
     }

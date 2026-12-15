@@ -37,9 +37,10 @@ pub struct Table {
     /// Columns that hold JSON as text. They're sent as JSON, so the server
     /// keeps them readable and a different key order isn't a change.
     pub json: &'static [&'static str],
-    /// A column that must name an existing row of another table, as
-    /// `(column, table)`. A row whose parent isn't here is left out.
-    pub parent: Option<(&'static str, &'static str)>,
+    /// Columns that must name an existing row, of another table or this one, as
+    /// `(column, table)`. A row whose parent isn't here is left out; an empty
+    /// column names no parent.
+    pub parents: &'static [(&'static str, &'static str)],
     /// Columns that are unique together. A row from the server replaces a row
     /// made here with the same values in them, as both mean the same thing.
     pub unique: &'static [&'static str],
@@ -47,14 +48,14 @@ pub struct Table {
 
 /// The tables of projects.db, parents first.
 pub const PROJECT_TABLES: &[Table] = &[
-    Table { kind: "projects", name: "projects", scope: None, columns: &["name", "created"], json: &[], parent: None, unique: &[] },
+    Table { kind: "projects", name: "projects", scope: None, columns: &["name", "created"], json: &[], parents: &[], unique: &[] },
     Table {
         kind: "project_links",
         name: "project_links",
         scope: None,
         columns: &["project_id", "kind", "target", "label", "main", "position"],
         json: &[],
-        parent: Some(("project_id", "projects")),
+        parents: &[("project_id", "projects")],
         unique: &["project_id", "kind", "target"],
     },
 ];
@@ -66,9 +67,64 @@ pub const TOOLKIT_TABLES: &[Table] = &[Table {
     scope: Some(("kind", "command")),
     columns: &["position", "data"],
     json: &["data"],
-    parent: None,
+    parents: &[],
     unique: &[],
 }];
+
+/// The tables of gantt.db, parents first.
+pub const GANTT_TABLES: &[Table] = &[
+    Table {
+        kind: "gantt_projects",
+        name: "gantt_projects",
+        scope: None,
+        columns: &["name", "description", "start_date", "color_scheme", "zoom_level", "created_at", "updated_at"],
+        json: &[],
+        parents: &[],
+        unique: &[],
+    },
+    Table {
+        kind: "gantt_tasks",
+        name: "gantt_tasks",
+        scope: None,
+        columns: &[
+            "project_id",
+            "title",
+            "start_date",
+            "end_date",
+            "progress",
+            "color",
+            "group_name",
+            "sort_order",
+            "collapsed",
+            "parent_task_id",
+            "assigned_to",
+            "notes",
+            "created_at",
+            "updated_at",
+        ],
+        json: &[],
+        parents: &[("project_id", "gantt_projects"), ("parent_task_id", "gantt_tasks")],
+        unique: &[],
+    },
+    Table {
+        kind: "gantt_dependencies",
+        name: "gantt_dependencies",
+        scope: None,
+        columns: &["project_id", "from_task_id", "to_task_id", "dependency_type"],
+        json: &[],
+        parents: &[("project_id", "gantt_projects"), ("from_task_id", "gantt_tasks"), ("to_task_id", "gantt_tasks")],
+        unique: &["from_task_id", "to_task_id"],
+    },
+    Table {
+        kind: "gantt_milestones",
+        name: "gantt_milestones",
+        scope: None,
+        columns: &["project_id", "title", "date", "color", "sort_order", "created_at", "updated_at"],
+        json: &[],
+        parents: &[("project_id", "gantt_projects")],
+        unique: &[],
+    },
+];
 
 /// Separates the parts of a key in `sync_tombstones`, as sync_track joins them.
 const KEY_JOIN: char = '\u{1f}';
@@ -265,18 +321,26 @@ fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
 
-/// Writes a row as the server has it, without it counting as a change made here.
-/// Gives back false when it was left out because its parent isn't here.
-fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool> {
-    let columns: Vec<&str> = table.columns.iter().copied().filter(|c| item.fields.contains_key(*c)).collect();
-    if let Some((column, parent)) = table.parent {
-        if let Some(Value::String(parent_id)) = item.fields.get(column) {
+/// Whether every row that `item` names as its parent is here.
+fn parents_here(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool> {
+    for (column, parent) in table.parents {
+        if let Some(Value::String(parent_id)) = item.fields.get(*column) {
             let exists: bool =
                 conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {parent} WHERE id = ?1)"), [parent_id], |r| r.get(0))?;
             if !exists {
                 return Ok(false);
             }
         }
+    }
+    Ok(true)
+}
+
+/// Writes a row as the server has it, without it counting as a change made here.
+/// Gives back false when it was left out because a parent of it isn't here.
+fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool> {
+    let columns: Vec<&str> = table.columns.iter().copied().filter(|c| item.fields.contains_key(*c)).collect();
+    if !parents_here(conn, table, item)? {
+        return Ok(false);
     }
     // The same thing made on two computers under two ids, like one folder linked to
     // a project on both while offline. Every computer keeps the one with the smaller
@@ -420,6 +484,8 @@ pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<
 /// that newer change goes in the next push. Gives back how many rows changed here.
 pub fn settle(conn: &Connection, tables: &[Table], sent: &[Sent], results: &[PushResult]) -> Result<usize> {
     let tx = conn.unchecked_transaction()?;
+    // A row may be written before a row it names; they're checked at the end.
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut rewritten = 0;
     for (sent, result) in sent.iter().zip(results) {
         let table = &tables[sent.table];
@@ -488,7 +554,11 @@ pub fn absorb(conn: &Connection, tables: &[Table], items: &[SyncedItem], cursor:
     });
 
     let tx = conn.unchecked_transaction()?;
+    // Rows that name each other, like a task and its parent task, can come in
+    // any order; they're checked once all of them are in.
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut changed = 0;
+    let mut waiting: Vec<(&Table, &SyncedItem)> = Vec::new();
     for (table, item) in known {
         let dirty: bool = tx
             .query_row(&format!("SELECT sync_dirty FROM {} WHERE {}", table.name, table.row_sql()), [&item.id], |r| r.get::<_, i64>(0))
@@ -503,19 +573,48 @@ pub fn absorb(conn: &Connection, tables: &[Table], items: &[SyncedItem], cursor:
             continue;
         }
         if item.deleted {
+            // Rows still waiting for a parent get their last try before deletions start.
+            changed += write_waiting(&tx, &mut waiting)?;
             if row(&tx, table, &item.id)?.is_some() {
                 changed += 1;
             }
             remove_row(&tx, table, item)?;
         } else if row(&tx, table, &item.id)?.map(|(fields, _)| fields) != Some(item.fields.clone()) {
-            changed += write_row(&tx, table, item)? as usize;
+            if parents_here(&tx, table, item)? {
+                changed += write_row(&tx, table, item)? as usize;
+            } else {
+                // Its parent may come later in this pull, like a parent task changed after its subtask.
+                waiting.push((table, item));
+            }
         } else {
             set_shadow(&tx, table, item)?;
         }
     }
+    changed += write_waiting(&tx, &mut waiting)?;
     set_meta(&tx, "cursor", &cursor.to_string())?;
     tx.commit()?;
     Ok(changed)
+}
+
+/// Writes the rows that were waiting for a parent, again and again while that
+/// lets more of them in. Those whose parent never came are left out.
+fn write_waiting(conn: &Connection, waiting: &mut Vec<(&Table, &SyncedItem)>) -> Result<usize> {
+    let mut changed = 0;
+    loop {
+        let before = waiting.len();
+        let mut still = Vec::new();
+        for (table, item) in waiting.drain(..) {
+            if parents_here(conn, table, item)? {
+                changed += write_row(conn, table, item)? as usize;
+            } else {
+                still.push((table, item));
+            }
+        }
+        *waiting = still;
+        if waiting.is_empty() || waiting.len() == before {
+            return Ok(changed);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -947,5 +1046,168 @@ mod tests {
         let (changes, _) = collect(&desk.0, TOOLKIT_TABLES).unwrap();
         assert!(changes.is_empty());
         assert_eq!(desk.pending(), 0);
+    }
+
+    // ---------- gantt.db ----------
+
+    struct Gantt(Connection);
+
+    impl Gantt {
+        fn new() -> Self {
+            let conn = crate::gantt_db::initialize(std::path::Path::new(":memory:")).unwrap();
+            bind(&conn, GANTT_TABLES, "http://server:8787 me").unwrap();
+            Gantt(conn)
+        }
+
+        fn sync(&self, server: &mut Server) {
+            let (changes, sent) = collect(&self.0, GANTT_TABLES).unwrap();
+            let results = server.push(&changes);
+            settle(&self.0, GANTT_TABLES, &sent, &results).unwrap();
+            let (items, next) = server.pull(cursor(&self.0).unwrap());
+            absorb(&self.0, GANTT_TABLES, &items, next).unwrap();
+        }
+
+        fn run(&self, sql: &str) {
+            self.0.execute_batch(sql).unwrap();
+        }
+
+        /// Each task as "title (parent title)", in order.
+        fn tasks(&self) -> Vec<String> {
+            self.0
+                .prepare(
+                    "SELECT t.title, p.title FROM gantt_tasks t LEFT JOIN gantt_tasks p ON p.id = t.parent_task_id
+                     ORDER BY t.sort_order, t.title",
+                )
+                .unwrap()
+                .query_map([], |r| {
+                    let (title, parent): (String, Option<String>) = (r.get(0)?, r.get(1)?);
+                    Ok(match parent {
+                        Some(parent) => format!("{title} ({parent})"),
+                        None => title,
+                    })
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        }
+
+        fn count(&self, table: &str) -> i64 {
+            self.0.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        }
+
+        fn pending(&self) -> i64 {
+            pending(&self.0, GANTT_TABLES).unwrap()
+        }
+    }
+
+    const A_CHART: &str = "
+        INSERT INTO gantt_projects (id, name, start_date) VALUES ('g1', 'Launch', '2026-12-01');
+        INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, sort_order)
+            VALUES ('t1', 'g1', 'Design', '2026-12-01', '2026-12-05', 0);
+        INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, sort_order, parent_task_id)
+            VALUES ('t2', 'g1', 'Mockups', '2026-12-01', '2026-12-03', 1, 't1');
+        INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, sort_order)
+            VALUES ('t3', 'g1', 'Build', '2026-12-06', '2026-12-20', 2);
+        INSERT INTO gantt_dependencies (id, project_id, from_task_id, to_task_id) VALUES ('d1', 'g1', 't1', 't3');
+        INSERT INTO gantt_milestones (id, project_id, title, date) VALUES ('m1', 'g1', 'Ship', '2026-12-21');
+    ";
+
+    #[test]
+    fn a_gantt_chart_reaches_the_other_computer_whole() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Gantt::new(), Gantt::new());
+        desk.run(A_CHART);
+        assert_eq!(desk.pending(), 6);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        assert_eq!(laptop.tasks(), ["Design", "Mockups (Design)", "Build"]);
+        assert_eq!((laptop.count("gantt_dependencies"), laptop.count("gantt_milestones")), (1, 1));
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn a_parent_task_changed_after_its_subtask_still_lets_the_subtask_in() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Gantt::new(), Gantt::new());
+        // The subtask goes to the server first; its parent is changed, and so sent, after it.
+        desk.run("
+            INSERT INTO gantt_projects (id, name, start_date) VALUES ('g1', 'Launch', '2026-12-01');
+            INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date) VALUES ('t1', 'g1', 'Design', '2026-12-01', '2026-12-05');
+            INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, parent_task_id)
+                VALUES ('t2', 'g1', 'Mockups', '2026-12-01', '2026-12-03', 't1');");
+        desk.sync(&mut server);
+        desk.run("UPDATE gantt_tasks SET title = 'Design it' WHERE id = 't1'");
+        desk.sync(&mut server);
+        let (items, _) = server.pull(0);
+        let order: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(order, ["g1", "t2", "t1"], "the subtask comes before its parent");
+
+        laptop.sync(&mut server);
+        assert_eq!(laptop.tasks(), ["Design it", "Mockups (Design it)"]);
+        assert_eq!(laptop.pending(), 0);
+    }
+
+    #[test]
+    fn deleting_a_gantt_chart_deletes_its_tasks_everywhere() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Gantt::new(), Gantt::new());
+        desk.run(A_CHART);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        laptop.run("DELETE FROM gantt_projects WHERE id = 'g1'");
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+
+        for table in ["gantt_projects", "gantt_tasks", "gantt_dependencies", "gantt_milestones"] {
+            assert_eq!((desk.count(table), laptop.count(table)), (0, 0), "{table}");
+        }
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn deleting_a_parent_task_and_its_subtask_works_in_either_order() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Gantt::new(), Gantt::new());
+        desk.run(A_CHART);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        // The subtask's link to its parent has no ON DELETE, so the order matters to SQLite.
+        desk.run("DELETE FROM gantt_tasks WHERE id = 't2'; DELETE FROM gantt_tasks WHERE id = 't1';");
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        assert_eq!(laptop.tasks(), ["Build"]);
+        assert_eq!(laptop.count("gantt_dependencies"), 0);
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn edits_to_different_tasks_and_fields_on_two_computers_all_stick() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Gantt::new(), Gantt::new());
+        desk.run(A_CHART);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        desk.run("UPDATE gantt_tasks SET progress = 50 WHERE id = 't3'");
+        laptop.run("UPDATE gantt_tasks SET end_date = '2026-12-24' WHERE id = 't3'; UPDATE gantt_milestones SET date = '2026-12-25' WHERE id = 'm1';");
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+
+        for computer in [&desk, &laptop] {
+            let (progress, end): (i64, String) =
+                computer.0.query_row("SELECT progress, end_date FROM gantt_tasks WHERE id = 't3'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!((progress, end.as_str()), (50, "2026-12-24"));
+            let date: String = computer.0.query_row("SELECT date FROM gantt_milestones WHERE id = 'm1'", [], |r| r.get(0)).unwrap();
+            assert_eq!(date, "2026-12-25");
+        }
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
     }
 }

@@ -208,6 +208,33 @@ export async function loadProjectData(projectId: string): Promise<GanttProjectDe
   return detail;
 }
 
+/**
+ * Reads the charts again after syncing with a team server changed gantt.db (see
+ * team_sync.rs). The open chart keeps where it's scrolled to and its zoom; one
+ * deleted on another computer closes.
+ */
+export async function reloadAfterSync(): Promise<void> {
+  const list = await loadProjects();
+  const open = get(currentProject);
+  if (!open) return;
+  if (!list.some((p) => p.id === open.id)) {
+    currentProject.set(null);
+    tasks.set([]);
+    dependencies.set([]);
+    milestones.set([]);
+    selectedTaskId.set(null);
+    return;
+  }
+  const detail = await invoke<GanttProjectDetail>('get_gantt_project', { id: open.id });
+  if (get(currentProject)?.id !== open.id) return; // Another chart was opened meanwhile.
+  currentProject.set(detail.project);
+  tasks.set(detail.tasks);
+  dependencies.set(detail.dependencies);
+  milestones.set(detail.milestones);
+  const selected = get(selectedTaskId);
+  if (selected && !detail.tasks.some((t) => t.id === selected)) selectedTaskId.set(null);
+}
+
 // ─── Task functions ───────────────────────────────────────────────────────────
 
 export async function createTask(input: GanttTaskInput): Promise<GanttTask> {
