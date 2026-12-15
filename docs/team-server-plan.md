@@ -102,10 +102,11 @@ Your own secrets syncing between your own computers work the same way. Your pers
 - `sync_version`, `sync_updated_at` and `sync_dirty` columns, kept up to date by SQLite triggers (`src-tauri/src/sync_track.rs`), so the code that reads and writes the tables didn't change. `sync_dirty` is the outbox: 1 means "not sent yet".
 - `sync_tombstones`: a deleted row leaves its key and when it went, so other computers learn about it. Deletions older than 90 days are forgotten.
 - Still to add when syncing is built: who made each change (`updated_by`).
+- Still to add when syncing is built: a copy of each row as the server last confirmed it, with the server's version of it. Tracking is per row, but conflicts are per field, so the app compares a row with that copy to send only the fields that changed (`changed_fields` in `crates/toolkit-sync/src/merge.rs`), and sends that copy's version as the version its change was based on.
 
 **The flow:**
 1. Every local change marks its row as not sent yet, with the version it had.
-2. The app sends the outbox to the server over a WebSocket, or over plain HTTP if the socket is down.
+2. The app sends the outbox to the server. The first version uses plain HTTP: changes go a few seconds after an edit, and new ones are fetched every 30 seconds and when the window comes into focus. A WebSocket for live updates comes with friends in Phase 2.
 3. The server checks the person's role, applies the change, gives it a sequence number and tells the other connected apps.
 4. Each app remembers the last sequence number it has, and asks for "everything after N" when it reconnects.
 
@@ -113,7 +114,10 @@ Your own secrets syncing between your own computers work the same way. Your pers
 - A change based on the current version always applies. Someone who saw your edit and then changed it again isn't a conflict.
 - Two changes to the **same field** based on the same old version are a conflict. The **higher role wins**; with equal roles, the **later change wins**.
 - Changes to different fields of the same item both apply. If you move a Gantt task's dates while a friend renames it, both changes stick.
+- A deletion and an edit its author hadn't seen are settled the same way. A row whose deletion was seen and is then made again simply comes back.
+- "Later" means when the edit was made on the computer, not when the server got it, so an edit made offline on Monday and sent on Wednesday doesn't beat one made on Tuesday. A time later than the server's clock counts as the server's time, so a computer whose clock runs ahead can't win every conflict. Two changes with the same role and time keep what the server already has.
 - The losing value is kept in the item's history, so nothing is silently lost.
+- These rules are one function, `apply` in `crates/toolkit-sync/src/merge.rs`, with a test for each of them.
 
 **Vault notes** are whole Markdown files, so "latest wins" would throw away a whole edit. The first version saves the losing version as `note (conflict from Sam).md` next to the original. Later, notes can merge both people's edits automatically with a text-merging library (Loro or Automerge).
 
@@ -171,7 +175,9 @@ Ticked items are done.
 - [x] Sign-in from the app, with the token in Windows Credential Manager (**Settings → Team Server**, `src-tauri/src/team_server.rs`). The web page never sees the token.
 - [x] A connection status in the title bar: connected, offline, a problem, or signed out by the server. It's checked every minute, when the window comes back into focus and when the network comes back.
 - [ ] "Synced" and "syncing" in that status, once there's syncing.
-- [ ] Personal space sync for Gantt, saved commands and Projects first, then the rest.
+- [x] The change format and the conflict rules, in `toolkit-sync` (`change.rs`, `merge.rs`).
+- [ ] The server's endpoints for sending changes and fetching new ones.
+- [ ] Personal space sync for Projects, saved commands and Gantt first, then the rest.
 - [x] Server backups: a `backup` service in the compose file backs up once a day (or when the computer is next on), keeps 30 days, and restores, saving the current database first (`server/backup.sh`).
 
 **Phase 2: friends.**

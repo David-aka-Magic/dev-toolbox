@@ -1,12 +1,16 @@
 //! Code shared by the Dev Toolkit app and `toolkit-server`.
 //!
 //! Keeping it in one crate means the two can't disagree about what a message
-//! looks like or who is allowed to do what. The change format and the conflict
-//! rules (see `docs/team-server-plan.md`, section 7) will live here too.
+//! looks like, who is allowed to do what, or how a conflict is decided.
+//! See `docs/team-server-plan.md`, section 7.
 
 pub mod api;
+pub mod change;
+pub mod merge;
 pub mod role;
 
+pub use change::{Change, Fields, Item, Op, Stamp};
+pub use merge::{apply, changed_fields, Outcome, Overruled, Refused, Side};
 pub use role::Role;
 
 /// Bumped when the server's API changes in a way older apps can't handle.

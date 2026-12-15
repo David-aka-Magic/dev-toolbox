@@ -165,7 +165,8 @@ src/            Svelte frontend
 src-tauri/      Rust backend and Tauri configuration
 server/         toolkit-server, the team server, with its Dockerfile and docker-compose.yml
 crates/
-  toolkit-sync/ Code shared by the app and the server: API messages and roles
+  toolkit-sync/ Code shared by the app and the server: API messages, roles, and the sync
+                change format and conflict rules
 docs/           Plans for bigger features, like the team server
 ```
 
