@@ -42,5 +42,27 @@ services:
     ports:
       - "${SERVER_PORT:-8787}:8787"
 
+  # Backs the database up into BACKUP_DIR once a day, and keeps 30 days of backups.
+  # The same image as the database, so pg_dump always matches its version.
+  # See backup.sh, and the README's "Backups" part of "Team server".
+  backup:
+    image: postgres:17
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["sh", "/scripts/backup.sh", "schedule"]
+    environment:
+      PGHOST: db
+      PGUSER: toolkit
+      PGPASSWORD: ${POSTGRES_PASSWORD:-dev-toolbox}
+      PGDATABASE: toolkit
+      BACKUP_EVERY_HOURS: ${BACKUP_EVERY_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+    volumes:
+      - ./backup.sh:/scripts/backup.sh:ro
+      # A folder on this computer. Relative paths are from this file's folder.
+      - ${BACKUP_DIR:-./backups}:/backups
+
 volumes:
   pgdata:

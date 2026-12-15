@@ -1,6 +1,8 @@
 .DS_Store
 node_modules
 /target
+# The team server's database backups, when they're kept in their default folder.
+/server/backups/
 /build
 /.svelte-kit
 /package

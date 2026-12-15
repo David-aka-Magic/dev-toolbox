@@ -138,7 +138,7 @@ Keeping them together means the app and server can't drift apart on the change f
 - Database: Postgres, as you wanted. Locally everything stays SQLite. The sync format is the same for both, so the server's storage could change later without touching the app.
 - Main tables: `users`, `sessions`, `projects`, `members` (with role), `invites`, `items` (project, kind, id, fields as JSON, version), `changes` (the sequence log), `secrets` (scrambled data), `member_keys`.
 - Logins are rate-limited, and there's a log of who did what in each project.
-- **Backups:** `toolkit-server backup` writes a single file, and the compose file includes a nightly backup to a folder you choose. Any project can be exported and imported onto another server.
+- **Backups:** the compose file's `backup` service writes the whole database to one file once a day, into a folder you choose, and can put one back (`server/backup.sh`). It uses `pg_dump` from the same Postgres image as the database, because `pg_dump` has to be at least the database's version; that's why it isn't a `toolkit-server backup` command. Exporting one project and importing it onto another server comes with sharing in Phase 2.
 
 ## 9. Legal and safety notes
 
@@ -172,10 +172,11 @@ Ticked items are done.
 - [x] A connection status in the title bar: connected, offline, a problem, or signed out by the server. It's checked every minute, when the window comes back into focus and when the network comes back.
 - [ ] "Synced" and "syncing" in that status, once there's syncing.
 - [ ] Personal space sync for Gantt, saved commands and Projects first, then the rest.
-- [ ] `toolkit-server backup`, and a nightly backup in the compose file.
+- [x] Server backups: a `backup` service in the compose file backs up once a day (or when the computer is next on), keeps 30 days, and restores, saving the current database first (`server/backup.sh`).
 
 **Phase 2: friends.**
 - [ ] Invite links, roles, and sharing a project.
+- [ ] Exporting a project from one server and importing it onto another.
 - [ ] Saved commands with the "check before running" rule.
 - [ ] Encrypted secrets.
 - [ ] Who's online, as a simple dot on each project.

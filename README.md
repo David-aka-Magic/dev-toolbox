@@ -201,6 +201,34 @@ The database password defaults to `dev-toolbox`, which is fine for trying it out
 
 Signed-in requests send `Authorization: Bearer <token>`. A token stops working after 90 days without use. Passwords are stored as Argon2id hashes, tokens as SHA-256 hashes, and 10 wrong passwords for one username block it for 15 minutes. At most one password check per CPU core runs at a time, so a burst of sign-ins can't use up the server's memory.
 
+### Backups
+
+The compose file's `backup` service backs the database up once a day into `server/backups`, and deletes backups older than 30 days (never the newest). It checks every hour whether a backup is due, so a computer that was off at the usual time still gets one when it's back on. To keep them on another drive, set `BACKUP_DIR` in `server/.env`, such as `BACKUP_DIR=D:/Backups/toolkit-server`; `BACKUP_EVERY_HOURS` and `BACKUP_KEEP_DAYS` change how often and how long.
+
+Back up now, or list the backups:
+
+```powershell
+docker compose -f server/docker-compose.yml exec backup sh /scripts/backup.sh now
+```
+
+```powershell
+docker compose -f server/docker-compose.yml exec backup sh /scripts/backup.sh list
+```
+
+To put one back, stop the server, restore, then start it again. The restore first backs up the database as it is, so it can be undone the same way:
+
+```powershell
+docker compose -f server/docker-compose.yml stop server
+```
+
+```powershell
+docker compose -f server/docker-compose.yml exec backup sh /scripts/backup.sh restore toolkit-2026-12-15-030000.dump
+```
+
+```powershell
+docker compose -f server/docker-compose.yml start server
+```
+
 The server's tests run with:
 
 ```powershell
