@@ -1,11 +1,13 @@
-//! Keeps this computer's Projects in step with the team server, in the background.
+//! Keeps this computer's Projects and saved commands in step with the team server,
+//! in the background.
 //!
 //! Every few seconds it looks for changes made here and sends them; every half
 //! minute, and when the window comes back into focus, it also pulls what changed
 //! elsewhere. What goes into SQLite and out of it is sync_store's business; the
-//! sign-in is team_server's. The web page hears about it through two events:
-//! `team-sync-status` with a [`SyncStatus`], and `projects-changed` when rows
-//! from the server changed what's in projects.db.
+//! sign-in is team_server's. The web page hears about it through these events:
+//! `team-sync-status` with a [`SyncStatus`], `projects-changed` when rows from the
+//! server changed what's in projects.db, and `saved-data-changed` with the lists
+//! of toolkit.db that changed, like `["command"]`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,8 +20,9 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use toolkit_sync::api::{PullQuery, PullResponse, PushRequest, PushResponse, UserInfo, MAX_PUSH};
 
+use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
-use crate::sync_store::{self, PROJECT_TABLES};
+use crate::sync_store::{self, Table, PROJECT_TABLES, TOOLKIT_TABLES};
 use crate::team_server::{self, CallError};
 
 /// How often to look for changes made here.
@@ -176,46 +179,63 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
     }
 }
 
-/// One round for the app: the sign-in from Credential Manager, projects.db, and
+/// The databases that sync: each one's connection, its tables, and the event that
+/// tells the page when rows from the server changed it.
+fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 2] {
+    [
+        (&app.state::<ProjectDb>().inner().0, PROJECT_TABLES, "projects-changed"),
+        (&app.state::<LocalData>().inner().0, TOOLKIT_TABLES, "saved-data-changed"),
+    ]
+}
+
+/// One round for the app: the sign-in from Credential Manager, the databases, and
 /// the status and events for the page.
 async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Result<(), Stop> {
     let saved = team_server::load(url).ok_or(Stop::SignedOut(None))?;
-    let db = app.state::<ProjectDb>();
     let sending = |count: usize| {
         let mut status = shared.status.lock().unwrap().clone();
         status.state = SyncState::Syncing;
         status.pending = count as i64;
         update(app, shared, status);
     };
-    let rewritten = sync_db(&db.0, url, &saved.token, &saved.user, pull, sending).await?;
-    if rewritten > 0 {
-        let _ = app.emit("projects-changed", ());
+    for (db, tables, event) in databases(app) {
+        let rewritten = sync_db(db, tables, url, &saved.token, &saved.user, pull, &sending).await?;
+        if rewritten > 0 {
+            if event == "saved-data-changed" {
+                let lists: Vec<&str> = tables.iter().filter_map(|t| t.scope.map(|(_, list)| list)).collect();
+                let _ = app.emit(event, lists);
+            } else {
+                let _ = app.emit(event, ());
+            }
+        }
     }
     Ok(())
 }
 
-/// Sends what changed in `db`, then, if `pull`, takes in what changed elsewhere.
-/// `sending` hears how many changes are about to go, when there are any. Gives
-/// back how many rows here were changed to match the server.
+/// Sends what changed in `db`'s `tables`, then, if `pull`, takes in what changed
+/// elsewhere. `sending` hears how many changes are about to go, when there are
+/// any. Gives back how many rows here were changed to match the server.
 async fn sync_db(
     db: &Mutex<Connection>,
+    tables: &[Table],
     url: &str,
     token: &str,
     user: &UserInfo,
     pull: bool,
-    sending: impl FnOnce(usize),
+    sending: &(dyn Fn(usize) + Sync),
 ) -> Result<usize, Stop> {
     let account = format!("{url} {}", user.id);
     let project_id = &user.personal_project_id;
 
     let (rebound, changes, sent) = {
         let conn = db.lock().unwrap();
-        let rebound = sync_store::bind(&conn, PROJECT_TABLES, &account)?;
-        let (changes, sent) = sync_store::collect(&conn, PROJECT_TABLES)?;
+        let rebound = sync_store::bind(&conn, tables, &account)?;
+        let (changes, sent) = sync_store::collect(&conn, tables)?;
         (rebound, changes, sent)
     };
     if rebound {
-        log::info!("team sync: projects.db is now synced with {account}");
+        let kinds: Vec<&str> = tables.iter().map(|t| t.kind).collect();
+        log::info!("team sync: {} now synced with {account}", kinds.join(", "));
     }
 
     let mut rewritten = 0;
@@ -234,7 +254,7 @@ async fn sync_db(
             )));
         }
         let conn = db.lock().unwrap();
-        rewritten += sync_store::settle(&conn, PROJECT_TABLES, chunk_sent, &answer.results)?;
+        rewritten += sync_store::settle(&conn, tables, chunk_sent, &answer.results)?;
     }
 
     if pull || rebound {
@@ -253,15 +273,17 @@ async fn sync_db(
             }
         }
         let conn = db.lock().unwrap();
-        rewritten += sync_store::absorb(&conn, PROJECT_TABLES, &items, after)?;
+        rewritten += sync_store::absorb(&conn, tables, &items, after)?;
     }
     Ok(rewritten)
 }
 
 fn count_pending(app: &AppHandle) -> rusqlite::Result<i64> {
-    let db = app.state::<ProjectDb>();
-    let conn = db.0.lock().unwrap();
-    sync_store::pending(&conn, PROJECT_TABLES)
+    let mut count = 0;
+    for (db, tables, _) in databases(app) {
+        count += sync_store::pending(&db.lock().unwrap(), tables)?;
+    }
+    Ok(count)
 }
 
 /// Saves the status, and tells the page when it changed.
@@ -307,7 +329,7 @@ mod tests {
     }
 
     async fn sync(db: &Mutex<Connection>, url: &str, session: &SessionResponse) -> usize {
-        match sync_db(db, url, &session.token, &session.user, true, |_| {}).await {
+        match sync_db(db, PROJECT_TABLES, url, &session.token, &session.user, true, &|_| {}).await {
             Ok(n) => n,
             Err(Stop::Offline(e) | Stop::Problem(e)) => panic!("{e}"),
             Err(Stop::SignedOut(e)) => panic!("signed out: {e:?}"),
@@ -355,6 +377,41 @@ mod tests {
             assert_eq!(sync_store::pending(&db.lock().unwrap(), PROJECT_TABLES).unwrap(), 0);
         }
 
+        let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+
+    #[tokio::test]
+    async fn saved_commands_sync_through_the_server() {
+        let Some((url, session)) = sign_in().await else {
+            eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
+            return;
+        };
+        let toolkit = || {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::local_data::create_tables(&conn).unwrap();
+            Mutex::new(conn)
+        };
+        let sync = |db| sync_db(db, TOOLKIT_TABLES, &url, &session.token, &session.user, true, &|_| {});
+        let (desk, laptop) = (toolkit(), toolkit());
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+
+        let id = format!("team_sync-test-{}", uuid::Uuid::new_v4());
+        let command = serde_json::json!({ "id": id, "name": "Test", "command": "echo synced", "run": false });
+        let placed = crate::local_data::Placed { id: id.clone(), position: 0, data: command.clone() };
+        crate::local_data::write(&mut desk.lock().unwrap(), "command", &[placed], &[]).unwrap();
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+        let on_laptop = crate::local_data::list(&laptop.lock().unwrap(), "command").unwrap();
+        assert!(on_laptop.iter().any(|item| item.data == command));
+
+        crate::local_data::write(&mut laptop.lock().unwrap(), "command", &[], &[id.clone()]).unwrap();
+        assert!(sync(&laptop).await.is_ok());
+        assert!(sync(&desk).await.is_ok());
+        assert!(!crate::local_data::list(&desk.lock().unwrap(), "command").unwrap().iter().any(|item| item.id == id));
+        for db in [&desk, &laptop] {
+            assert_eq!(sync_store::pending(&db.lock().unwrap(), TOOLKIT_TABLES).unwrap(), 0);
+        }
         let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
     }
 }

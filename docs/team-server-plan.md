@@ -179,7 +179,8 @@ Ticked items are done.
 - [x] The server's endpoints for sending changes and fetching new ones: `POST /api/sync/push` and `GET /api/sync/pull` (`server/src/sync.rs`). Pushes to one project take turns, so a pull can never skip a change that was still being saved. Each row keeps when each of its fields last changed (`items.stamps`), and changes that lost a conflict stay in `changes` with what lost.
 - [x] Personal space sync for **Projects** (`src-tauri/src/sync_store.rs` for SQLite, `src-tauri/src/team_sync.rs` for the background loop). Changes go a few seconds after they're made; changes from elsewhere come every 30 seconds and when the window gets focus. Folder links sync as they are, and can point somewhere else on one computer only (`local_paths`).
 - [x] "Not on this computer" for a missing folder in the project's window, page and Folder tile, with **Choose where it is…** for this computer only, and **Use the shared path** to go back.
-- [ ] Personal space sync for saved commands and Gantt, then the rest.
+- [x] Personal space sync for **saved commands** (the `command` list in `toolkit.db`'s `items`, as `saved_commands` on the server). Only that list of `toolkit.db` syncs. A command goes to the server as JSON, and the later edit to it wins as a whole.
+- [ ] Personal space sync for Gantt, then the rest.
 - [x] Server backups: a `backup` service in the compose file backs up once a day (or when the computer is next on), keeps 30 days, and restores, saving the current database first (`server/backup.sh`).
 
 **Phase 2: friends.**

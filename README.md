@@ -176,7 +176,7 @@ docs/           Plans for bigger features, like the team server
 
 `toolkit-server` is a separate program that will let you sync your data between your own computers and share projects with a few friends. The app never needs it in order to work. The plan is in [docs/team-server-plan.md](docs/team-server-plan.md).
 
-So far it has accounts and sign-in, and syncs **Projects** between your own computers; saved commands and Gantt come next. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
+So far it has accounts and sign-in, and syncs **Projects** and the **saved commands** beside the terminal between your own computers; Gantt comes next. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
 
 ```powershell
 docker compose -f server/docker-compose.yml up -d --build
@@ -192,7 +192,7 @@ In the app, open **Settings → Team Server**, type the server's address (`local
 
 The app keeps the sign-in in Windows Credential Manager, never in a file or the web page's storage. A dot in the title bar shows how it's going: green when synced, blue and "Syncing…" while changes are being sent, grey when the server can't be reached (everything keeps working, and changes wait to be sent), and amber for a problem. Its tooltip says when it last synced and how many changes are waiting. Clicking it opens Settings → Team Server, which has **Sync now**.
 
-While signed in, the app syncs in the background (`src-tauri/src/team_sync.rs`): changes made here go to the server a few seconds after you make them, and changes from your other computers come in every 30 seconds and whenever the window comes back into focus. When the same thing was changed on two computers, the later edit wins, field by field. A linked folder's path syncs as it is; on a computer where that folder doesn't exist, the project marks it **Not on this computer**, and **Choose where it is…** points it somewhere else on that computer only (see [Projects](#projects)).
+While signed in, the app syncs in the background (`src-tauri/src/team_sync.rs`): changes made here go to the server a few seconds after you make them, and changes from your other computers come in every 30 seconds and whenever the window comes back into focus. When the same thing was changed on two computers, the later edit wins, field by field; a saved command counts as one field, so the later edit to it wins as a whole. Of `toolkit.db`, only the saved commands sync: snippets, API collections and environments, SQL connections and query history stay on the computer. A linked folder's path syncs as it is; on a computer where that folder doesn't exist, the project marks it **Not on this computer**, and **Choose where it is…** points it somewhere else on that computer only (see [Projects](#projects)).
 
 The database password defaults to `dev-toolbox`, which is fine for trying it out. To change it, copy `server/.env.example` to `server/.env` and edit it before the first start.
 

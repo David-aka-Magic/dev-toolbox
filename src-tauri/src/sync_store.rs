@@ -22,13 +22,21 @@ use serde_json::Value;
 use toolkit_sync::api::{PushResult, SyncedItem};
 use toolkit_sync::{changed_fields, Change, Fields, Op};
 
-/// A table that syncs. Its rows are told apart by an `id` column.
+/// A table that syncs. Its rows are told apart by an `id` column, and, in a
+/// table that holds more than one list, by the `scope` column too.
 pub struct Table {
     /// What the server calls this kind of row.
     pub kind: &'static str,
     pub name: &'static str,
+    /// For a table holding more than one list, like toolkit.db's `items`: the
+    /// column that says which list, and the list that syncs, as `(column, value)`.
+    /// Only that list's rows sync, and the column itself isn't sent.
+    pub scope: Option<(&'static str, &'static str)>,
     /// The columns that sync, apart from `id`.
     pub columns: &'static [&'static str],
+    /// Columns that hold JSON as text. They're sent as JSON, so the server
+    /// keeps them readable and a different key order isn't a change.
+    pub json: &'static [&'static str],
     /// A column that must name an existing row of another table, as
     /// `(column, table)`. A row whose parent isn't here is left out.
     pub parent: Option<(&'static str, &'static str)>,
@@ -39,15 +47,81 @@ pub struct Table {
 
 /// The tables of projects.db, parents first.
 pub const PROJECT_TABLES: &[Table] = &[
-    Table { kind: "projects", name: "projects", columns: &["name", "created"], parent: None, unique: &[] },
+    Table { kind: "projects", name: "projects", scope: None, columns: &["name", "created"], json: &[], parent: None, unique: &[] },
     Table {
         kind: "project_links",
         name: "project_links",
+        scope: None,
         columns: &["project_id", "kind", "target", "label", "main", "position"],
+        json: &[],
         parent: Some(("project_id", "projects")),
         unique: &["project_id", "kind", "target"],
     },
 ];
+
+/// What syncs of toolkit.db: the saved commands beside the terminal.
+pub const TOOLKIT_TABLES: &[Table] = &[Table {
+    kind: "saved_commands",
+    name: "items",
+    scope: Some(("kind", "command")),
+    columns: &["position", "data"],
+    json: &["data"],
+    parent: None,
+    unique: &[],
+}];
+
+/// Separates the parts of a key in `sync_tombstones`, as sync_track joins them.
+const KEY_JOIN: char = '\u{1f}';
+
+impl Table {
+    /// The condition that picks this table's rows: all of them, or one list's.
+    /// The scope is a constant of this file, never something typed in.
+    fn scope_sql(&self) -> String {
+        match self.scope {
+            Some((column, value)) => format!("{column} = '{value}'"),
+            None => "1".into(),
+        }
+    }
+
+    /// The condition that picks one row, by `?1`.
+    fn row_sql(&self) -> String {
+        format!("id = ?1 AND {}", self.scope_sql())
+    }
+
+    /// How sync_track names a row in `sync_tombstones`.
+    fn tombstone_key(&self, id: &str) -> String {
+        match self.scope {
+            Some((_, value)) => format!("{value}{KEY_JOIN}{id}"),
+            None => id.to_string(),
+        }
+    }
+
+    /// The row a tombstone is about, if it's one of this table's.
+    fn id_of<'a>(&self, key: &'a str) -> Option<&'a str> {
+        match self.scope {
+            Some((_, value)) => key.strip_prefix(value)?.strip_prefix(KEY_JOIN),
+            None => Some(key),
+        }
+    }
+
+    fn forget_tombstone(&self, conn: &Connection, id: &str) -> Result<()> {
+        conn.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![self.name, self.tombstone_key(id)])?;
+        Ok(())
+    }
+
+    /// The tombstones of this table's rows, as `(id, deleted_at)`.
+    fn tombstones(&self, conn: &Connection) -> Result<Vec<(String, i64)>> {
+        let all: Vec<(String, i64)> = conn
+            .prepare("SELECT row_key, deleted_at FROM sync_tombstones WHERE tbl = ?1")?
+            .query_map([self.name], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        Ok(all.into_iter().filter_map(|(key, at)| self.id_of(&key).map(|id| (id.to_string(), at))).collect())
+    }
+
+    fn is_json(&self, column: &str) -> bool {
+        self.json.contains(&column)
+    }
+}
 
 pub fn prepare(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -92,8 +166,10 @@ pub fn bind(conn: &Connection, tables: &[Table], account: &str) -> Result<bool> 
     tx.execute("DELETE FROM sync_shadow", [])?;
     for table in tables {
         // Changing sync_dirty itself is left alone by the triggers.
-        tx.execute(&format!("UPDATE {} SET sync_dirty = 1 WHERE sync_dirty = 0", table.name), [])?;
-        tx.execute("DELETE FROM sync_tombstones WHERE tbl = ?1", [table.name])?;
+        tx.execute(&format!("UPDATE {} SET sync_dirty = 1 WHERE sync_dirty = 0 AND {}", table.name, table.scope_sql()), [])?;
+        for (id, _) in table.tombstones(&tx)? {
+            table.forget_tombstone(&tx, &id)?;
+        }
     }
     set_meta(&tx, "cursor", "0")?;
     set_meta(&tx, "account", account)?;
@@ -110,8 +186,12 @@ pub fn cursor(conn: &Connection) -> Result<i64> {
 pub fn pending(conn: &Connection, tables: &[Table]) -> Result<i64> {
     let mut count = 0;
     for table in tables {
-        count += conn.query_row(&format!("SELECT COUNT(*) FROM {} WHERE sync_dirty = 1", table.name), [], |r| r.get::<_, i64>(0))?;
-        count += conn.query_row("SELECT COUNT(*) FROM sync_tombstones WHERE tbl = ?1", [table.name], |r| r.get::<_, i64>(0))?;
+        count += conn.query_row(
+            &format!("SELECT COUNT(*) FROM {} WHERE sync_dirty = 1 AND {}", table.name, table.scope_sql()),
+            [],
+            |r| r.get::<_, i64>(0),
+        )?;
+        count += table.tombstones(conn)?.len() as i64;
     }
     Ok(count)
 }
@@ -127,7 +207,7 @@ struct Shadow {
 fn shadow(conn: &Connection, table: &Table, id: &str) -> Result<Option<Shadow>> {
     conn.query_row(
         "SELECT version, fields, deleted FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2",
-        params![table.name, id],
+        params![table.kind, id],
         |r| {
             let fields: String = r.get(1)?;
             Ok(Shadow { version: r.get(0)?, fields: serde_json::from_str(&fields).unwrap_or_default(), deleted: r.get::<_, i64>(2)? != 0 })
@@ -140,13 +220,14 @@ fn set_shadow(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<()>
     conn.execute(
         "INSERT INTO sync_shadow (tbl, row_key, version, fields, deleted) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(tbl, row_key) DO UPDATE SET version = excluded.version, fields = excluded.fields, deleted = excluded.deleted",
-        params![table.name, item.id, item.version, Value::Object(item.fields.clone()).to_string(), item.deleted as i64],
+        params![table.kind, item.id, item.version, Value::Object(item.fields.clone()).to_string(), item.deleted as i64],
     )?;
     Ok(())
 }
 
-fn to_json(value: SqlValue) -> Value {
+fn to_json(value: SqlValue, json: bool) -> Value {
     match value {
+        SqlValue::Text(s) if json => serde_json::from_str(&s).unwrap_or(Value::String(s)),
         SqlValue::Null => Value::Null,
         SqlValue::Integer(i) => Value::from(i),
         SqlValue::Real(f) => Value::from(f),
@@ -156,9 +237,10 @@ fn to_json(value: SqlValue) -> Value {
     }
 }
 
-fn to_sql(value: &Value) -> SqlValue {
+fn to_sql(value: &Value, json: bool) -> SqlValue {
     match value {
         Value::Null => SqlValue::Null,
+        other if json => SqlValue::Text(other.to_string()),
         Value::Bool(b) => SqlValue::Integer(*b as i64),
         Value::Number(n) => n.as_i64().map(SqlValue::Integer).unwrap_or_else(|| SqlValue::Real(n.as_f64().unwrap_or(0.0))),
         Value::String(s) => SqlValue::Text(s.clone()),
@@ -168,11 +250,11 @@ fn to_sql(value: &Value) -> SqlValue {
 
 /// A row's synced columns, and its local `sync_version`.
 fn row(conn: &Connection, table: &Table, id: &str) -> Result<Option<(Fields, i64)>> {
-    let sql = format!("SELECT {}, sync_version FROM {} WHERE id = ?1", table.columns.join(", "), table.name);
+    let sql = format!("SELECT {}, sync_version FROM {} WHERE {}", table.columns.join(", "), table.name, table.row_sql());
     conn.query_row(&sql, [id], |r| {
         let mut fields = Fields::new();
         for (i, column) in table.columns.iter().enumerate() {
-            fields.insert(column.to_string(), to_json(r.get(i)?));
+            fields.insert(column.to_string(), to_json(r.get(i)?, table.is_json(column)));
         }
         Ok((fields, r.get(table.columns.len())?))
     })
@@ -202,7 +284,7 @@ fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool
     if !table.unique.is_empty() && table.unique.iter().all(|c| item.fields.contains_key(*c)) {
         let matching = table.unique.iter().enumerate().map(|(i, c)| format!("{c} = ?{}", i + 2)).collect::<Vec<_>>().join(" AND ");
         let mut values = vec![SqlValue::Text(item.id.clone())];
-        values.extend(table.unique.iter().map(|c| to_sql(&item.fields[*c])));
+        values.extend(table.unique.iter().map(|c| to_sql(&item.fields[*c], table.is_json(c))));
         let others: Vec<String> = conn
             .prepare(&format!("SELECT id FROM {} WHERE id <> ?1 AND {matching}", table.name))?
             .query_map(params_from_iter(values.iter()), |r| r.get(0))?
@@ -213,14 +295,14 @@ fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool
             set_shadow(conn, table, item)?;
             conn.execute(
                 "INSERT OR REPLACE INTO sync_tombstones (tbl, row_key, deleted_at) VALUES (?1, ?2, ?3)",
-                params![table.name, item.id, now_ms()],
+                params![table.name, table.tombstone_key(&item.id), now_ms()],
             )?;
             return Ok(false);
         }
         conn.execute(&format!("DELETE FROM {} WHERE id <> ?1 AND {matching}", table.name), params_from_iter(values))?;
     }
 
-    let values: Vec<SqlValue> = columns.iter().map(|c| to_sql(&item.fields[*c])).collect();
+    let values: Vec<SqlValue> = columns.iter().map(|c| to_sql(&item.fields[*c], table.is_json(c))).collect();
     let exists = row(conn, table, &item.id)?.is_some();
     if exists {
         let sets: String = columns.iter().enumerate().map(|(i, c)| format!("{c} = ?{}, ", i + 4)).collect();
@@ -228,21 +310,26 @@ fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool
         let sql = format!(
             "UPDATE {} SET {sets}sync_version = ?2, sync_dirty = 0,
                  sync_updated_at = MAX(?3, COALESCE(sync_updated_at, 0) + 1)
-             WHERE id = ?1",
-            table.name
+             WHERE {}",
+            table.name,
+            table.row_sql()
         );
         let mut all = vec![SqlValue::Text(item.id.clone()), SqlValue::Integer(item.version), SqlValue::Integer(now_ms())];
         all.extend(values);
         conn.execute(&sql, params_from_iter(all))?;
     } else {
-        let names = std::iter::once("id").chain(columns.iter().copied()).collect::<Vec<_>>().join(", ");
-        let marks = (1..=columns.len() + 1).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+        let scope_column = table.scope.map(|(column, _)| column);
+        let names = std::iter::once("id").chain(scope_column).chain(columns.iter().copied()).collect::<Vec<_>>().join(", ");
+        let marks = (1..=columns.len() + 1 + scope_column.is_some() as usize).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
         let mut all = vec![SqlValue::Text(item.id.clone())];
+        if let Some((_, value)) = table.scope {
+            all.push(SqlValue::Text(value.into()));
+        }
         all.extend(values);
         conn.execute(&format!("INSERT INTO {} ({names}) VALUES ({marks})", table.name), params_from_iter(all))?;
         // The insert trigger marked it as not sent; changing sync_dirty itself is left alone.
         conn.execute(
-            &format!("UPDATE {} SET sync_dirty = 0, sync_version = ?2 WHERE id = ?1", table.name),
+            &format!("UPDATE {} SET sync_dirty = 0, sync_version = ?2 WHERE {}", table.name, table.row_sql()),
             params![item.id, item.version],
         )?;
     }
@@ -252,8 +339,8 @@ fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool
 
 /// Deletes a row the server says is deleted, without it counting as a deletion made here.
 fn remove_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<()> {
-    conn.execute(&format!("DELETE FROM {} WHERE id = ?1", table.name), [&item.id])?;
-    conn.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![table.name, item.id])?;
+    conn.execute(&format!("DELETE FROM {} WHERE {}", table.name, table.row_sql()), [&item.id])?;
+    table.forget_tombstone(conn, &item.id)?;
     set_shadow(conn, table, item)
 }
 
@@ -277,7 +364,7 @@ pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<
     let mut changes = Vec::new();
     let mut sent = Vec::new();
     for (index, table) in tables.iter().enumerate() {
-        let sql = format!("SELECT id, sync_version, sync_updated_at FROM {} WHERE sync_dirty = 1", table.name);
+        let sql = format!("SELECT id, sync_version, sync_updated_at FROM {} WHERE sync_dirty = 1 AND {}", table.name, table.scope_sql());
         let dirty: Vec<(String, i64, Option<i64>)> =
             conn.prepare(&sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_>>()?;
         for (id, version, updated_at) in dirty {
@@ -293,7 +380,7 @@ pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<
             if changed.is_empty() {
                 // Changed and changed back: nothing to tell.
                 conn.execute(
-                    &format!("UPDATE {} SET sync_dirty = 0 WHERE id = ?1 AND sync_version = ?2", table.name),
+                    &format!("UPDATE {} SET sync_dirty = 0 WHERE {} AND sync_version = ?2", table.name, table.row_sql()),
                     params![id, version],
                 )?;
                 continue;
@@ -308,11 +395,7 @@ pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<
             sent.push(Sent { table: index, id, version: Some(version) });
         }
 
-        let gone: Vec<(String, i64)> = conn
-            .prepare("SELECT row_key, deleted_at FROM sync_tombstones WHERE tbl = ?1")?
-            .query_map([table.name], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_>>()?;
-        for (id, deleted_at) in gone {
+        for (id, deleted_at) in table.tombstones(conn)? {
             match shadow(conn, table, &id)? {
                 Some(s) if !s.deleted => {
                     changes.push(Change {
@@ -325,9 +408,7 @@ pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<
                     sent.push(Sent { table: index, id, version: None });
                 }
                 // Never on the server, or already deleted there: nobody needs telling.
-                _ => {
-                    conn.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![table.name, id])?;
-                }
+                _ => table.forget_tombstone(conn, &id)?,
             }
         }
     }
@@ -344,13 +425,13 @@ pub fn settle(conn: &Connection, tables: &[Table], sent: &[Sent], results: &[Pus
         let table = &tables[sent.table];
         let Some(item) = &result.item else {
             // A deletion of something the server never had.
-            tx.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![table.name, sent.id])?;
-            tx.execute("DELETE FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2", params![table.name, sent.id])?;
+            table.forget_tombstone(&tx, &sent.id)?;
+            tx.execute("DELETE FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2", params![table.kind, sent.id])?;
             continue;
         };
         match sent.version {
             None => {
-                tx.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![table.name, sent.id])?;
+                table.forget_tombstone(&tx, &sent.id)?;
                 if item.deleted {
                     set_shadow(&tx, table, item)?;
                 } else if row(&tx, table, &sent.id)?.is_none() {
@@ -373,7 +454,7 @@ pub fn settle(conn: &Connection, tables: &[Table], sent: &[Sent], results: &[Pus
                         rewritten += write_row(&tx, table, item)? as usize;
                     } else {
                         tx.execute(
-                            &format!("UPDATE {} SET sync_dirty = 0, sync_version = ?2 WHERE id = ?1", table.name),
+                            &format!("UPDATE {} SET sync_dirty = 0, sync_version = ?2 WHERE {}", table.name, table.row_sql()),
                             params![sent.id, item.version],
                         )?;
                         set_shadow(&tx, table, item)?;
@@ -410,12 +491,12 @@ pub fn absorb(conn: &Connection, tables: &[Table], items: &[SyncedItem], cursor:
     let mut changed = 0;
     for (table, item) in known {
         let dirty: bool = tx
-            .query_row(&format!("SELECT sync_dirty FROM {} WHERE id = ?1", table.name), [&item.id], |r| r.get::<_, i64>(0))
+            .query_row(&format!("SELECT sync_dirty FROM {} WHERE {}", table.name, table.row_sql()), [&item.id], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some_and(|d| d != 0);
         let deleted_here: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2)",
-            params![table.name, item.id],
+            params![table.name, table.tombstone_key(&item.id)],
             |r| r.get(0),
         )?;
         if dirty || deleted_here {
@@ -736,6 +817,47 @@ mod tests {
         assert_eq!(desk.pending(), 0);
     }
 
+    // ---------- toolkit.db ----------
+
+    /// A computer's toolkit.db, where only the saved commands sync.
+    struct Toolkit(Connection);
+
+    impl Toolkit {
+        fn new() -> Self {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::local_data::create_tables(&conn).unwrap();
+            bind(&conn, TOOLKIT_TABLES, "http://server:8787 me").unwrap();
+            Toolkit(conn)
+        }
+
+        fn sync(&self, server: &mut Server) {
+            let (changes, sent) = collect(&self.0, TOOLKIT_TABLES).unwrap();
+            let results = server.push(&changes);
+            settle(&self.0, TOOLKIT_TABLES, &sent, &results).unwrap();
+            let (items, next) = server.pull(cursor(&self.0).unwrap());
+            absorb(&self.0, TOOLKIT_TABLES, &items, next).unwrap();
+        }
+
+        /// Saves a list as the page does: each thing at its place, and the ones in `remove` gone.
+        fn save(&mut self, kind: &str, items: &[Value], remove: &[&str]) {
+            let put: Vec<crate::local_data::Placed> = items
+                .iter()
+                .enumerate()
+                .map(|(i, data)| crate::local_data::Placed { id: data["id"].as_str().unwrap().into(), position: i as i64, data: data.clone() })
+                .collect();
+            let remove: Vec<String> = remove.iter().map(|s| s.to_string()).collect();
+            crate::local_data::write(&mut self.0, kind, &put, &remove).unwrap();
+        }
+
+        fn list(&self, kind: &str) -> Vec<Value> {
+            crate::local_data::list(&self.0, kind).unwrap().into_iter().map(|i| i.data).collect()
+        }
+
+        fn pending(&self) -> i64 {
+            pending(&self.0, TOOLKIT_TABLES).unwrap()
+        }
+    }
+
     #[test]
     fn changed_and_changed_back_sends_nothing() {
         let mut server = Server::default();
@@ -745,6 +867,84 @@ mod tests {
         project_db::rename(&desk.0, &p, "Other").unwrap();
         project_db::rename(&desk.0, &p, "Toolkit").unwrap();
         let (changes, _) = collect(&desk.0, PROJECT_TABLES).unwrap();
+        assert!(changes.is_empty());
+        assert_eq!(desk.pending(), 0);
+    }
+
+    fn command(id: &str, name: &str, command: &str) -> Value {
+        serde_json::json!({ "id": id, "name": name, "command": command, "run": true })
+    }
+
+    #[test]
+    fn saved_commands_sync_and_other_lists_dont() {
+        let mut server = Server::default();
+        let (mut desk, laptop) = (Toolkit::new(), Toolkit::new());
+        desk.save("command", &[command("c1", "Build", "cargo build"), command("c2", "Test", "cargo test")], &[]);
+        desk.save("snippet", &[serde_json::json!({ "id": "s1", "code": "fn main() {}" })], &[]);
+        assert_eq!(desk.pending(), 2);
+
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        assert_eq!(laptop.list("command"), desk.list("command"));
+        assert!(laptop.list("snippet").is_empty());
+        assert_eq!(server.items.len(), 2);
+        // The command goes to the server as JSON, not as text.
+        assert_eq!(server.items[&("saved_commands".into(), "c1".into())].0.fields["data"]["command"], "cargo build");
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn a_deleted_saved_command_goes_everywhere_and_a_deleted_snippet_stays_here() {
+        let mut server = Server::default();
+        let (mut desk, laptop) = (Toolkit::new(), Toolkit::new());
+        desk.save("command", &[command("c1", "Build", "cargo build"), command("c2", "Test", "cargo test")], &[]);
+        desk.save("snippet", &[serde_json::json!({ "id": "s1", "code": "x" })], &[]);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        desk.save("command", &[command("c2", "Test", "cargo test")], &["c1"]);
+        desk.save("snippet", &[], &["s1"]);
+        assert_eq!(desk.pending(), 2, "one command changed place and one is gone; the snippet doesn't count");
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        assert_eq!(laptop.list("command"), [command("c2", "Test", "cargo test")]);
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn edits_to_two_saved_commands_on_two_computers_both_stick() {
+        let mut server = Server::default();
+        let (mut desk, mut laptop) = (Toolkit::new(), Toolkit::new());
+        desk.save("command", &[command("c1", "Build", "cargo build"), command("c2", "Test", "cargo test")], &[]);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        desk.save("command", &[command("c1", "Build", "cargo build --release"), command("c2", "Test", "cargo test")], &[]);
+        laptop.save("command", &[command("c1", "Build", "cargo build"), command("c2", "Test all", "cargo test --workspace")], &[]);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+
+        let expected = [command("c1", "Build", "cargo build --release"), command("c2", "Test all", "cargo test --workspace")];
+        assert_eq!(desk.list("command"), expected);
+        assert_eq!(laptop.list("command"), expected);
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn the_same_command_saved_with_its_keys_in_another_order_isnt_a_change() {
+        let mut server = Server::default();
+        let mut desk = Toolkit::new();
+        desk.save("command", &[command("c1", "Build", "cargo build")], &[]);
+        desk.sync(&mut server);
+        // Written back as text in another order, the way JavaScript might.
+        desk.0
+            .execute(
+                "UPDATE items SET data = ?1 WHERE kind = 'command' AND id = 'c1'",
+                [r#"{"run":true,"command":"cargo build","name":"Build","id":"c1"}"#],
+            )
+            .unwrap();
+        let (changes, _) = collect(&desk.0, TOOLKIT_TABLES).unwrap();
         assert!(changes.is_empty());
         assert_eq!(desk.pending(), 0);
     }

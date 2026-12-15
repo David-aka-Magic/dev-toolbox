@@ -3,8 +3,10 @@
 //
 // It's a Svelte store like any other. It starts with `initial` and fills in once the
 // database answers, which takes a few milliseconds; changes made before then aren't lost.
-// Only what changed is written, in the order it changed.
+// Only what changed is written, in the order it changed. When syncing with a team
+// server brings in changes to the list, it reads it again (see team_sync.rs).
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { writable, type Writable } from 'svelte/store';
 
 type HasId = { id: string };
@@ -109,6 +111,27 @@ export function savedList<T extends HasId>(kind: string, options: SavedListOptio
   }
 
   const ready = load();
+
+  /** Reads the list again after a sync changed it, once what's being saved here is saved. */
+  async function reload() {
+    if (fallback || !saved) return;
+    await writing;
+    try {
+      const items = await invoke<{ id: string; data: T }[]>('data_list', { kind });
+      const list = items.map((i) => i.data).filter((d): d is T => !!d && typeof d === 'object');
+      if (options.sort) list.sort(options.sort);
+      saved = new Map(list.map((item, index) => [item.id, fingerprint(item, options.sort ? 0 : index)]));
+      store.set(list);
+    } catch (e) {
+      console.error(`Could not read ${kind} again after a sync:`, e);
+    }
+  }
+
+  ready
+    .then(() => (fallback ? undefined : listen<string[]>('saved-data-changed', ({ payload }) => payload.includes(kind) && void reload())))
+    .catch(() => {
+      // Not in the app, as in a plain browser: nothing syncs there.
+    });
 
   return {
     subscribe: store.subscribe,

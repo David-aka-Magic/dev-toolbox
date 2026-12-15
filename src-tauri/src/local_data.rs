@@ -32,7 +32,7 @@ pub fn initialize(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn create_tables(conn: &Connection) -> Result<()> {
+pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;

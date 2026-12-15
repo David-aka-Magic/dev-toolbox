@@ -121,9 +121,9 @@
     </div>
     {#if syncText}<p class="hint" class:error={$syncStatus.state === 'problem'}>{syncText}</p>{/if}
     <p class="hint">
-      Projects sync between your computers: changes go to the server a few seconds after you make them, and changes
+      Projects and saved commands sync between your computers: changes go to the server a few seconds after you make them, and changes
       from your other computers come in every half minute and when this window comes back into focus.
-      Saved commands and Gantt come next.
+      Gantt comes next. Snippets, API collections and SQL connections stay on this computer.
     </p>
   {:else}
     {#if $teamStatus?.message}
