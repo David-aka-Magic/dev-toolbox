@@ -5,7 +5,7 @@
   import './tiles.css';
   import type { Component } from 'svelte';
   import { activeProject, linksOf, mainFolder, mainFolderMissing, projects, type LinkKind, type Project } from '$lib/stores/projectStore';
-  import { projectEditor, switchProject } from '$lib/projects/switchProject';
+  import { locateFolder, projectEditor, switchProject } from '$lib/projects/switchProject';
   import { linkSections, readLinkables } from '$lib/projects/projectItems';
   import {
     COLUMNS,
@@ -56,6 +56,7 @@
   });
 
   const project = $derived($activeProject);
+  const mainLink = $derived(project?.links.find((l) => l.kind === 'folder' && l.main) ?? null);
   const saved = $derived(project ? layoutOf($pageLayouts, project.id) : null);
 
   /** The layout while a tile is being dragged or resized, saved when it's let go. */
@@ -332,8 +333,11 @@
       <span class="avatar" aria-hidden="true">{initials(project.name)}</span>
       <div class="title">
         <h1>{project.name}</h1>
-        <span class="sub" class:missing={$mainFolderMissing}>
-          {mainFolder(project) ?? 'No folder linked'}{$mainFolderMissing ? " — can't be found" : ''}
+        <span class="sub" class:missing={$mainFolderMissing || mainLink?.missing}>
+          {mainFolder(project) ?? 'No folder linked'}{mainLink?.missing ? ' — not on this computer' : $mainFolderMissing ? " — can't be found" : ''}
+          {#if mainLink?.missing}
+            <button class="inline" onclick={() => locateFolder(mainLink)}>Choose where it is…</button>
+          {/if}
         </span>
       </div>
       <span class="grow"></span>
@@ -519,6 +523,11 @@
   }
   .sub.missing {
     color: #f87171;
+  }
+  .sub .inline {
+    margin-left: 6px;
+    padding: 1px 8px;
+    font-size: 11.5px;
   }
   .grow {
     flex: 1;

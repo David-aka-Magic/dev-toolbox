@@ -11,7 +11,16 @@
     setMainLink,
     unlinkFromProject,
   } from '$lib/stores/projectStore';
-  import { mainFolderChanged, pickFolder, projectEditor, startNewProject, switchProject } from '$lib/projects/switchProject';
+  import {
+    locateFolder,
+    mainFolderChanged,
+    pickFolder,
+    projectEditor,
+    startNewProject,
+    switchProject,
+    useSharedPath,
+  } from '$lib/projects/switchProject';
+  import type { ProjectLink } from '$lib/stores/projectStore';
   import { confirmAction } from '$lib/utils/confirmDialog';
   import { isSamePath } from '../filesystem/hooks/fileUtils';
   import { linkSections, readLinkables, type LinkSection as Section } from '$lib/projects/projectItems';
@@ -37,8 +46,8 @@
 
   const folders = $derived(
     editing
-      ? linksOf(editing, 'folder').map((l) => ({ path: l.target, main: l.main, id: l.id }))
-      : newFolders.map((path, i) => ({ path, main: i === 0, id: path })),
+      ? linksOf(editing, 'folder').map((l) => ({ path: l.target, main: l.main, id: l.id, link: l as ProjectLink | null }))
+      : newFolders.map((path, i) => ({ path, main: i === 0, id: path, link: null as ProjectLink | null })),
   );
 
   const close = () => projectEditor.set(null);
@@ -173,7 +182,8 @@
         <h3>Folders</h3>
         <p class="hint">
           The folders stay where they are; the project only links to them. The main one is where the terminal, File Manager,
-          Editor and Git start.
+          Editor and Git start. When a folder is somewhere else on this computer than on your others, choose where it is here;
+          that stays on this computer.
         </p>
         <ul class="folders">
           {#each folders as folder (folder.id)}
@@ -182,7 +192,28 @@
                 <input type="radio" name="main-folder" checked={folder.main} onchange={() => makeMain(folder)} />
                 <span class="sr-only">Make it the main folder</span>
               </label>
-              <span class="path" title={folder.path}>{folder.path}</span>
+              <div class="where">
+                <span class="path" class:gone={folder.link?.missing} title={folder.path}>{folder.path}</span>
+                {#if folder.link?.missing}
+                  <span class="note missing">
+                    Not on this computer.
+                    <button class="link" onclick={() => run(() => locateFolder(folder.link!))}>Choose where it is…</button>
+                  </span>
+                {:else if folder.link?.shared_target}
+                  <span class="note" title={folder.link.shared_target}>
+                    Here only. Elsewhere: {folder.link.shared_target}
+                  </span>
+                {/if}
+                {#if folder.link?.shared_target}
+                  <span class="note">
+                    {#if !folder.link.missing}
+                      <button class="link" onclick={() => run(() => locateFolder(folder.link!))}>Choose another…</button>
+                      ·
+                    {/if}
+                    <button class="link" onclick={() => run(() => useSharedPath(folder.link!))}>Use the shared path</button>
+                  </span>
+                {/if}
+              </div>
               {#if folder.main}<span class="badge">Main</span>{/if}
               <button class="remove" onclick={() => removeFolder(folder)} aria-label="Unlink {folder.path}" title="Unlink">×</button>
             </li>
@@ -323,6 +354,34 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .where {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .where .path {
+    flex: none;
+  }
+  .note {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .note.missing {
+    color: #f87171;
+  }
+  button.link {
+    border: none;
+    background: none;
+    padding: 0;
+    font-size: inherit;
+    color: var(--border-focus);
+    text-decoration: underline;
   }
   .badge {
     font-size: 11px;

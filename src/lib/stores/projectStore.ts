@@ -23,6 +23,13 @@ export interface ProjectLink {
   label: string;
   /** The main one of its kind, like the folder the tools start in. */
   main: boolean;
+  /**
+   * For a folder this computer has its own path for: the path the project has on
+   * other computers. `target` is then this computer's path. null otherwise.
+   */
+  shared_target: string | null;
+  /** For a folder: it isn't on this computer, at `target`. */
+  missing: boolean;
 }
 
 export interface Project {
@@ -144,6 +151,10 @@ export async function refreshProjects(): Promise<void> {
   // A project removed elsewhere, or a database that's been replaced.
   const id = get(activeProjectId);
   if (id && !list.some((p) => p.id === id)) activeProjectId.set(null);
+  // projects.db says whether each folder is here, so a change from another
+  // computer, or a folder chosen for this one, is noticed without checking again.
+  const main = list.find((p) => p.id === get(activeProjectId))?.links.find((l) => l.kind === 'folder' && l.main);
+  mainFolderMissing.set(!!main?.missing);
 }
 
 export async function createProject(name: string): Promise<string> {
@@ -171,6 +182,16 @@ export async function linkToProject(projectId: string, kind: LinkKind, target: s
 
 export async function unlinkFromProject(linkId: string): Promise<void> {
   await invoke('project_unlink', { linkId });
+  await refreshProjects();
+}
+
+/**
+ * Points a folder link at another path on this computer only, such as where the
+ * folder is here when other computers keep it somewhere else. null goes back to
+ * the path the project has everywhere. The path here never syncs.
+ */
+export async function setLocalPath(linkId: string, path: string | null): Promise<void> {
+  await invoke('project_set_local_path', { linkId, path });
   await refreshProjects();
 }
 

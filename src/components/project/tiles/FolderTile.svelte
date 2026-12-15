@@ -4,7 +4,7 @@
   import Tile from '../Tile.svelte';
   import type { TileChrome } from '$lib/projects/projectLayout';
   import { activeProject, linkToProject, linksOf } from '$lib/stores/projectStore';
-  import { pickFolder } from '$lib/projects/switchProject';
+  import { locateFolder, pickFolder } from '$lib/projects/switchProject';
   import { openLinked } from '$lib/projects/projectItems';
   import { openTerminalIn } from '$lib/stores/terminalStore';
   import { openFileInEditor } from '$lib/stores/editorStore';
@@ -20,6 +20,9 @@
   const folders = $derived(linksOf($activeProject, 'folder'));
   let picked = $state<string | null>(null);
   const root = $derived(folders.find((f) => picked && isSamePath(f.target, picked))?.target ?? (folders.find((f) => f.main) ?? folders[0])?.target ?? null);
+
+  /** The link shown, for when its folder isn't on this computer. */
+  const rootLink = $derived(folders.find((f) => root && isSamePath(f.target, root)) ?? null);
 
   let path = $state<string | null>(null);
   let entries = $state<Entry[]>([]);
@@ -47,7 +50,7 @@
   }
 
   $effect(() => {
-    if (!path || !active) return;
+    if (!path || !active || rootLink?.missing) return;
     read(path);
     const stop = watchFolder(path);
     refreshGitDecorations();
@@ -95,7 +98,7 @@
 
 <Tile title="Folder" icon="files" count={folders.length || null} {...tile}>
   {#snippet actions()}
-    {#if path}
+    {#if path && !rootLink?.missing}
       <button class="pt-btn" onclick={() => openLinked('folder', path!)} title="Open it in the File Manager">Files</button>
       <button class="pt-btn" onclick={() => openTerminalIn(path!)} title="Open a terminal here">Terminal</button>
     {/if}
@@ -113,6 +116,12 @@
 
   {#if !root}
     <p class="pt-empty">No folder linked. The main folder is where the terminal, File Manager, Editor and Git start.</p>
+  {:else if rootLink?.missing}
+    <p class="pt-empty">
+      {nameOf(root)} isn't on this computer at {root}.
+      <button class="pt-btn" onclick={() => locateFolder(rootLink).catch((e) => (error = String(e)))}>Choose where it is…</button>
+    </p>
+    {#if error}<p class="pt-error">{error}</p>{/if}
   {:else}
     <div class="crumbs">
       <button class="crumb" onclick={() => (path = root)} title={root}>{nameOf(root)}</button>

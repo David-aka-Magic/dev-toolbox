@@ -63,6 +63,8 @@ The **Project** page, at the top of the side bar (or **Everything in** the proje
 
 The ✎ beside a project in the menu opens its window again: rename it, link and unlink things, pick the main folder, or delete the project. Deleting one only removes the project and its links. A Vault node that's renamed or moved stays linked, and anything that's deleted is unlinked. A folder opened with **Open project** in the palette can also be linked to the project you're in, or start a new one.
 
+A linked folder that isn't on this computer is marked **Not on this computer** in the project's window, on its page and in its Folder tile, and nothing starts in it. **Choose where it is…** points the link at a folder on this computer only. That matters once projects sync with a [team server](#team-server-in-progress), when a folder is in `D:\code` on one computer and in your user folder on another. The window then shows the link as **Here only**, with the path the other computers use, and **Use the shared path** goes back to that.
+
 ## Requirements
 
 ### FFmpeg
@@ -190,7 +192,7 @@ In the app, open **Settings → Team Server**, type the server's address (`local
 
 The app keeps the sign-in in Windows Credential Manager, never in a file or the web page's storage. A dot in the title bar shows how it's going: green when synced, blue and "Syncing…" while changes are being sent, grey when the server can't be reached (everything keeps working, and changes wait to be sent), and amber for a problem. Its tooltip says when it last synced and how many changes are waiting. Clicking it opens Settings → Team Server, which has **Sync now**.
 
-While signed in, the app syncs in the background (`src-tauri/src/team_sync.rs`): changes made here go to the server a few seconds after you make them, and changes from your other computers come in every 30 seconds and whenever the window comes back into focus. When the same thing was changed on two computers, the later edit wins, field by field. A linked folder's path syncs as it is; on a computer where that folder doesn't exist, the link can point somewhere else on that computer only (`project_set_local_path`).
+While signed in, the app syncs in the background (`src-tauri/src/team_sync.rs`): changes made here go to the server a few seconds after you make them, and changes from your other computers come in every 30 seconds and whenever the window comes back into focus. When the same thing was changed on two computers, the later edit wins, field by field. A linked folder's path syncs as it is; on a computer where that folder doesn't exist, the project marks it **Not on this computer**, and **Choose where it is…** points it somewhere else on that computer only (see [Projects](#projects)).
 
 The database password defaults to `dev-toolbox`, which is fine for trying it out. To change it, copy `server/.env.example` to `server/.env` and edit it before the first start.
 

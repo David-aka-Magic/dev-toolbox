@@ -9,13 +9,16 @@ import {
   activeProject,
   activeProjectId,
   createProject,
+  folderName,
   linkToProject,
   linksOf,
   mainFolder,
   mainFolderMissing,
   projects,
   projectsLoaded,
+  setLocalPath,
   type Project,
+  type ProjectLink,
 } from '$lib/stores/projectStore';
 import { activeTab, fileTabs } from '$lib/stores/fileTabStore';
 import { gitTarget, type GitPanelTarget } from '$lib/stores/gitStore';
@@ -114,9 +117,31 @@ export async function startNewProject(name: string, folders: string[] = []): Pro
 }
 
 /** Asks for a folder, for linking to a project. */
-export async function pickFolder(): Promise<string | null> {
-  const folder = await openDialog({ title: 'Choose a folder to link to the project', directory: true });
+export async function pickFolder(title = 'Choose a folder to link to the project'): Promise<string | null> {
+  const folder = await openDialog({ title, directory: true });
   return typeof folder === 'string' ? folder : null;
+}
+
+/** Whether the tools have to move because this link of the active project changed. */
+const isActiveMain = (link: ProjectLink) => link.main && !!get(activeProject)?.links.some((l) => l.id === link.id);
+
+/**
+ * Asks where a linked folder is on this computer, for one that's somewhere else
+ * here than on the project's other computers. Gives back whether one was chosen.
+ */
+export async function locateFolder(link: ProjectLink): Promise<boolean> {
+  const shared = link.shared_target ?? link.target;
+  const folder = await pickFolder(`Where is ${folderName(shared)} on this computer?`);
+  if (!folder) return false;
+  await setLocalPath(link.id, folder);
+  if (isActiveMain(link)) await mainFolderChanged();
+  return true;
+}
+
+/** Goes back to the path the project has on every computer. */
+export async function useSharedPath(link: ProjectLink): Promise<void> {
+  await setLocalPath(link.id, null);
+  if (isActiveMain(link)) await mainFolderChanged();
 }
 
 // When the app opens in a project, check its main folder is still there before anything starts in it.
