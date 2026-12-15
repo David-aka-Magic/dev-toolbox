@@ -199,6 +199,8 @@ The database password defaults to `dev-toolbox`, which is fine for trying it out
 | `POST /api/auth/login` | Signs in and returns a token |
 | `POST /api/auth/logout` | Signs out the device the token belongs to |
 | `GET /api/me` | The signed-in account |
+| `POST /api/sync/push` | Sends changes to a project's rows; answers with the server's copy of each row and anything that lost a conflict |
+| `GET /api/sync/pull` | The rows of a project changed since the last pull (`?project_id=...&after=N`) |
 
 Signed-in requests send `Authorization: Bearer <token>`. A token stops working after 90 days without use. Passwords are stored as Argon2id hashes, tokens as SHA-256 hashes, and 10 wrong passwords for one username block it for 15 minutes. At most one password check per CPU core runs at a time, so a burst of sign-ins can't use up the server's memory.
 
@@ -234,6 +236,20 @@ The server's tests run with:
 
 ```powershell
 cargo test -p toolkit-server -p toolkit-sync
+```
+
+The sync tests need a Postgres to write to, and are skipped without one. To run them too, start a throwaway database (it's removed when stopped), point `TEST_DATABASE_URL` at it, and run the tests again:
+
+```powershell
+docker run -d --rm --name toolkit-test-db -p 127.0.0.1:55433:5432 -e POSTGRES_USER=toolkit -e POSTGRES_PASSWORD=dev-toolbox -e POSTGRES_DB=toolkit_test postgres:17
+```
+
+```powershell
+$env:TEST_DATABASE_URL = "postgres://toolkit:dev-toolbox@127.0.0.1:55433/toolkit_test"; cargo test -p toolkit-server
+```
+
+```powershell
+docker stop toolkit-test-db
 ```
 
 ## Data storage

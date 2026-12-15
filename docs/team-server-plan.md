@@ -176,7 +176,7 @@ Ticked items are done.
 - [x] A connection status in the title bar: connected, offline, a problem, or signed out by the server. It's checked every minute, when the window comes back into focus and when the network comes back.
 - [ ] "Synced" and "syncing" in that status, once there's syncing.
 - [x] The change format and the conflict rules, in `toolkit-sync` (`change.rs`, `merge.rs`).
-- [ ] The server's endpoints for sending changes and fetching new ones.
+- [x] The server's endpoints for sending changes and fetching new ones: `POST /api/sync/push` and `GET /api/sync/pull` (`server/src/sync.rs`). Pushes to one project take turns, so a pull can never skip a change that was still being saved. Each row keeps when each of its fields last changed (`items.stamps`), and changes that lost a conflict stay in `changes` with what lost.
 - [ ] Personal space sync for Projects, saved commands and Gantt first, then the rest.
 - [x] Server backups: a `backup` service in the compose file backs up once a day (or when the computer is next on), keeps 30 days, and restores, saving the current database first (`server/backup.sh`).
 

@@ -1,0 +1,419 @@
+//! Sending changes to the server (push) and fetching the ones made elsewhere (pull).
+//! The conflict rules themselves are `toolkit_sync::apply`.
+
+use std::collections::BTreeMap;
+
+use chrono::Utc;
+use sqlx::types::Json;
+use sqlx::{PgPool, Postgres, Transaction};
+use toolkit_sync::api::{PullQuery, PullResponse, PushRequest, PushResponse, PushResult, SyncedItem, MAX_PUSH};
+use toolkit_sync::{apply, Change, Fields, Item, Op, Role, Stamp};
+use uuid::Uuid;
+
+use crate::error::AppError;
+
+const DEFAULT_PULL: u32 = 500;
+const MAX_PULL: u32 = 1000;
+
+/// The role `user` has in `project_id`, or an error when they aren't in it.
+/// Not being in a project and the project not existing look the same, so
+/// nobody can find out which projects exist.
+pub async fn member_role(db: &PgPool, project_id: &str, user: Uuid) -> Result<Role, AppError> {
+    let role: Option<String> = sqlx::query_scalar("SELECT role FROM members WHERE project_id = $1 AND user_id = $2")
+        .bind(project_id)
+        .bind(user)
+        .fetch_optional(db)
+        .await?;
+    let role = role.ok_or_else(|| AppError::Forbidden("You aren't in that project, or it doesn't exist.".into()))?;
+    role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))
+}
+
+/// A row kind names a table or a list, such as `gantt_tasks`.
+fn check_change(change: &Change) -> Result<(), AppError> {
+    let kind_ok = !change.kind.is_empty()
+        && change.kind.len() <= 64
+        && change.kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if !kind_ok {
+        return Err(AppError::bad_request(format!(
+            "\"{}\" isn't a row kind: use 1 to 64 lowercase letters, numbers, dashes and underscores.",
+            change.kind
+        )));
+    }
+    if change.id.is_empty() || change.id.len() > 200 {
+        return Err(AppError::bad_request("A row's ID needs 1 to 200 characters."));
+    }
+    if change.base_version < 0 {
+        return Err(AppError::bad_request("A change can't be based on a version below 0."));
+    }
+    Ok(())
+}
+
+/// Applies a batch of changes, in order, in one transaction: all of them are
+/// saved or none are.
+pub async fn push(db: &PgPool, user: Uuid, request: PushRequest) -> Result<PushResponse, AppError> {
+    if request.changes.len() > MAX_PUSH {
+        return Err(AppError::bad_request(format!("Send at most {MAX_PUSH} changes at once.")));
+    }
+    for change in &request.changes {
+        check_change(change)?;
+    }
+    let role = member_role(db, &request.project_id, user).await?;
+    if !role.can_edit() {
+        return Err(AppError::Forbidden(format!("A {role} can only look at this project, not change it.")));
+    }
+
+    let mut tx = db.begin().await?;
+    // Pushes to one project take turns. Each change's seq comes from one
+    // counter as it's saved; if two pushes overlapped, a pull could see seq
+    // 105 saved while 104 was still being saved, move past 104 and never get it.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('toolkit sync ' || $1))")
+        .bind(&request.project_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let now = Utc::now();
+    let project = request.project_id.as_str();
+    let mut results = Vec::with_capacity(request.changes.len());
+    for change in &request.changes {
+        let current = load(&mut tx, project, &change.kind, &change.id).await?;
+        let outcome = apply(current.as_ref().map(|(item, _)| item), change, role, now)
+            .map_err(|refused| AppError::Forbidden(refused.0))?;
+
+        // Logged when something happened: the row changed, or the change lost a
+        // conflict and its values belong in the history.
+        let mut seq = current.as_ref().map_or(0, |(_, seq)| *seq);
+        if outcome.changed || !outcome.overruled.is_empty() {
+            let (fields, deleted) = match &change.op {
+                Op::Upsert { fields } => (fields.clone(), false),
+                Op::Delete => (Fields::new(), true),
+            };
+            let logged: i64 = sqlx::query_scalar(
+                "INSERT INTO changes (project_id, kind, item_id, fields, base_version, new_version, deleted,
+                                      made_by, made_at, applied, overruled)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                 RETURNING seq",
+            )
+            .bind(project)
+            .bind(&change.kind)
+            .bind(&change.id)
+            .bind(Json(&fields))
+            .bind(change.base_version)
+            .bind(outcome.item.as_ref().map_or(0, |i| i.version))
+            .bind(deleted)
+            .bind(user)
+            .bind(change.made_at.min(now))
+            .bind(outcome.changed)
+            .bind(Json(&outcome.overruled))
+            .fetch_one(&mut *tx)
+            .await?;
+            if outcome.changed {
+                seq = logged;
+            }
+        }
+
+        if let (true, Some(item)) = (outcome.changed, &outcome.item) {
+            save(&mut tx, project, &change.kind, &change.id, item, user, seq).await?;
+        }
+
+        results.push(PushResult {
+            kind: change.kind.clone(),
+            id: change.id.clone(),
+            item: outcome.item.map(|item| synced(&change.kind, &change.id, item, seq)),
+            overruled: outcome.overruled,
+        });
+    }
+    tx.commit().await?;
+    Ok(PushResponse { results })
+}
+
+/// The rows of a project changed after `query.after`, oldest change first.
+pub async fn pull(db: &PgPool, user: Uuid, query: PullQuery) -> Result<PullResponse, AppError> {
+    member_role(db, &query.project_id, user).await?;
+    let limit = query.limit.unwrap_or(DEFAULT_PULL).clamp(1, MAX_PULL) as usize;
+
+    let rows: Vec<(String, String, Json<Fields>, i64, bool, i64)> = sqlx::query_as(
+        "SELECT kind, id, fields, version, deleted, seq FROM items
+          WHERE project_id = $1 AND seq > $2
+          ORDER BY seq
+          LIMIT $3",
+    )
+    .bind(&query.project_id)
+    .bind(query.after)
+    // One more than asked for, to know whether there are more.
+    .bind(limit as i64 + 1)
+    .fetch_all(db)
+    .await?;
+
+    let more = rows.len() > limit;
+    let items: Vec<SyncedItem> = rows
+        .into_iter()
+        .take(limit)
+        .map(|(kind, id, fields, version, deleted, seq)| SyncedItem { kind, id, version, fields: fields.0, deleted, seq })
+        .collect();
+    let next_after = items.last().map_or(query.after, |i| i.seq);
+    Ok(PullResponse { items, next_after, more })
+}
+
+fn synced(kind: &str, id: &str, item: Item, seq: i64) -> SyncedItem {
+    SyncedItem { kind: kind.into(), id: id.into(), version: item.version, deleted: item.deleted.is_some(), fields: item.fields, seq }
+}
+
+type StoredRow = (Json<Fields>, i64, Json<BTreeMap<String, Stamp>>, Option<Json<Stamp>>, i64);
+
+/// The server's copy of a row and its seq, if it has one.
+async fn load(tx: &mut Transaction<'_, Postgres>, project: &str, kind: &str, id: &str) -> Result<Option<(Item, i64)>, AppError> {
+    let row: Option<StoredRow> = sqlx::query_as(
+        "SELECT fields, version, stamps, deleted_stamp, seq FROM items WHERE project_id = $1 AND kind = $2 AND id = $3",
+    )
+    .bind(project)
+    .bind(kind)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(|(fields, version, stamps, deleted, seq)| {
+        (Item { version, fields: fields.0, stamps: stamps.0, deleted: deleted.map(|d| d.0) }, seq)
+    }))
+}
+
+async fn save(
+    tx: &mut Transaction<'_, Postgres>,
+    project: &str,
+    kind: &str,
+    id: &str,
+    item: &Item,
+    user: Uuid,
+    seq: i64,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO items (project_id, kind, id, fields, version, deleted, stamps, deleted_stamp, updated_at, updated_by, seq)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, $10)
+         ON CONFLICT (project_id, kind, id) DO UPDATE SET
+             fields = EXCLUDED.fields, version = EXCLUDED.version, deleted = EXCLUDED.deleted,
+             stamps = EXCLUDED.stamps, deleted_stamp = EXCLUDED.deleted_stamp,
+             updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by, seq = EXCLUDED.seq",
+    )
+    .bind(project)
+    .bind(kind)
+    .bind(id)
+    .bind(Json(&item.fields))
+    .bind(item.version)
+    .bind(item.deleted.is_some())
+    .bind(Json(&item.stamps))
+    .bind(item.deleted.as_ref().map(Json))
+    .bind(user)
+    .bind(seq)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// These need a Postgres to work in. Set TEST_DATABASE_URL to one that can be
+/// written to (each test makes its own users, so they don't get in each other's
+/// way), or they're skipped. See the README's "Team server" section.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::create_user;
+    use chrono::{DateTime, TimeZone};
+    use serde_json::json;
+    use toolkit_sync::api::UserInfo;
+    use toolkit_sync::{Overruled, Side};
+
+    async fn database() -> Option<PgPool> {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("TEST_DATABASE_URL isn't set, so this database test is skipped.");
+            return None;
+        };
+        let db = PgPool::connect(&url).await.expect("connecting to TEST_DATABASE_URL");
+        sqlx::migrate!("./migrations").run(&db).await.expect("migrating the test database");
+        Some(db)
+    }
+
+    async fn new_user(db: &PgPool) -> UserInfo {
+        let name = format!("t{}", &Uuid::new_v4().simple().to_string()[..16]);
+        let mut tx = db.begin().await.unwrap();
+        let user = create_user(&mut tx, &name, "not a real hash", false).await.unwrap();
+        tx.commit().await.unwrap();
+        user
+    }
+
+    fn at(minutes: i64) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 15, 10, 0, 0).unwrap() + chrono::Duration::minutes(minutes)
+    }
+
+    fn upsert(id: &str, base_version: i64, minute: i64, fields: serde_json::Value) -> Change {
+        Change {
+            kind: "gantt_tasks".into(),
+            id: id.into(),
+            base_version,
+            made_at: at(minute),
+            op: Op::Upsert { fields: fields.as_object().unwrap().clone() },
+        }
+    }
+
+    async fn send(db: &PgPool, user: &UserInfo, changes: Vec<Change>) -> Result<PushResponse, AppError> {
+        push(db, user.id, PushRequest { project_id: user.personal_project_id.clone(), changes }).await
+    }
+
+    async fn fetch(db: &PgPool, user: &UserInfo, after: i64, limit: Option<u32>) -> Result<PullResponse, AppError> {
+        pull(db, user.id, PullQuery { project_id: user.personal_project_id.clone(), after, limit }).await
+    }
+
+    #[tokio::test]
+    async fn pushed_rows_come_back_from_pull_once() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let pushed = send(&db, &me, vec![
+            upsert("t1", 0, 0, json!({ "name": "Design" })),
+            upsert("t2", 0, 0, json!({ "name": "Build" })),
+        ])
+        .await
+        .unwrap();
+        assert!(pushed.results.iter().all(|r| r.item.as_ref().unwrap().version == 1 && r.overruled.is_empty()));
+
+        let first = fetch(&db, &me, 0, None).await.unwrap();
+        let names: Vec<_> = first.items.iter().map(|i| i.fields["name"].clone()).collect();
+        assert_eq!(names, [json!("Design"), json!("Build")]);
+        assert!(!first.more);
+        assert_eq!(first.next_after, first.items[1].seq);
+
+        let again = fetch(&db, &me, first.next_after, None).await.unwrap();
+        assert!(again.items.is_empty());
+        assert_eq!(again.next_after, first.next_after);
+    }
+
+    #[tokio::test]
+    async fn two_computers_changing_different_fields_both_stick() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design", "end": "12-05" }))]).await.unwrap();
+
+        // Both computers had version 1. The laptop moves the end date, the desktop renames it.
+        send(&db, &me, vec![upsert("t1", 1, 10, json!({ "end": "12-09" }))]).await.unwrap();
+        let renamed = send(&db, &me, vec![upsert("t1", 1, 5, json!({ "name": "Design review" }))]).await.unwrap();
+
+        let item = renamed.results[0].item.clone().unwrap();
+        assert_eq!(item.version, 3);
+        assert_eq!(item.fields, *json!({ "name": "Design review", "end": "12-09" }).as_object().unwrap());
+        assert_eq!(fetch(&db, &me, 0, None).await.unwrap().items, [item]);
+    }
+
+    #[tokio::test]
+    async fn a_lost_conflict_is_answered_and_kept_in_the_history() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design" }))]).await.unwrap();
+        send(&db, &me, vec![upsert("t1", 1, 30, json!({ "name": "Later" }))]).await.unwrap();
+        let after_second = fetch(&db, &me, 0, None).await.unwrap().next_after;
+
+        let lost = send(&db, &me, vec![upsert("t1", 1, 20, json!({ "name": "Earlier" }))]).await.unwrap();
+        let result = &lost.results[0];
+        assert_eq!(result.item.as_ref().unwrap().fields["name"], "Later");
+        assert_eq!(result.overruled, [Overruled { field: Some("name".into()), value: Some(json!("Earlier")), side: Side::Incoming }]);
+
+        // Nothing changed, so there's nothing new to pull...
+        assert!(fetch(&db, &me, after_second, None).await.unwrap().items.is_empty());
+        // ...but the losing change is in the history.
+        let (applied, overruled): (bool, Json<serde_json::Value>) = sqlx::query_as(
+            "SELECT applied, overruled FROM changes WHERE project_id = $1 ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(&me.personal_project_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(!applied);
+        assert_eq!(overruled.0[0]["value"], "Earlier");
+    }
+
+    #[tokio::test]
+    async fn the_same_value_again_isnt_a_new_change() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design" }))]).await.unwrap();
+        let mark = fetch(&db, &me, 0, None).await.unwrap().next_after;
+        let same = send(&db, &me, vec![upsert("t1", 1, 5, json!({ "name": "Design" }))]).await.unwrap();
+        assert_eq!(same.results[0].item.as_ref().unwrap().seq, mark);
+        assert!(fetch(&db, &me, mark, None).await.unwrap().items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn deletions_reach_other_computers() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design" }))]).await.unwrap();
+        let mark = fetch(&db, &me, 0, None).await.unwrap().next_after;
+        let delete = Change { kind: "gantt_tasks".into(), id: "t1".into(), base_version: 1, made_at: at(5), op: Op::Delete };
+        send(&db, &me, vec![delete]).await.unwrap();
+
+        let pulled = fetch(&db, &me, mark, None).await.unwrap();
+        assert_eq!(pulled.items.len(), 1);
+        assert!(pulled.items[0].deleted);
+        assert_eq!(pulled.items[0].version, 2);
+    }
+
+    #[tokio::test]
+    async fn pulls_come_a_page_at_a_time() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let changes = (0..5).map(|i| upsert(&format!("t{i}"), 0, 0, json!({ "n": i }))).collect();
+        send(&db, &me, changes).await.unwrap();
+
+        let mut after = 0;
+        let mut pages = Vec::new();
+        loop {
+            let page = fetch(&db, &me, after, Some(2)).await.unwrap();
+            pages.push(page.items.len());
+            after = page.next_after;
+            if !page.more {
+                break;
+            }
+        }
+        assert_eq!(pages, [2, 2, 1]);
+    }
+
+    #[tokio::test]
+    async fn only_members_can_push_or_pull() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let stranger = new_user(&db).await;
+        let mine = me.personal_project_id.clone();
+
+        let pushed = push(&db, stranger.id, PushRequest { project_id: mine.clone(), changes: vec![] }).await;
+        assert!(matches!(pushed, Err(AppError::Forbidden(_))));
+        let pulled = pull(&db, stranger.id, PullQuery { project_id: mine, after: 0, limit: None }).await;
+        assert!(matches!(pulled, Err(AppError::Forbidden(_))));
+    }
+
+    #[tokio::test]
+    async fn viewers_can_pull_but_not_push() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let viewer = new_user(&db).await;
+        sqlx::query("INSERT INTO members (project_id, user_id, role) VALUES ($1, $2, 'viewer')")
+            .bind(&me.personal_project_id)
+            .bind(viewer.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design" }))]).await.unwrap();
+
+        let request = PushRequest { project_id: me.personal_project_id.clone(), changes: vec![upsert("t1", 1, 5, json!({ "name": "x" }))] };
+        assert!(matches!(push(&db, viewer.id, request).await, Err(AppError::Forbidden(_))));
+        let query = PullQuery { project_id: me.personal_project_id.clone(), after: 0, limit: None };
+        assert_eq!(pull(&db, viewer.id, query).await.unwrap().items[0].fields["name"], "Design");
+    }
+
+    #[tokio::test]
+    async fn a_batch_with_a_bad_change_saves_nothing() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let mut bad = upsert("t2", 0, 0, json!({}));
+        bad.kind = "Not A Kind!".into();
+        let result = send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design" })), bad]).await;
+        assert!(matches!(result, Err(AppError::BadRequest(_))));
+        assert!(fetch(&db, &me, 0, None).await.unwrap().items.is_empty());
+
+        let too_many = (0..=MAX_PUSH).map(|i| upsert(&format!("t{i}"), 0, 0, json!({}))).collect();
+        assert!(matches!(send(&db, &me, too_many).await, Err(AppError::BadRequest(_))));
+    }
+}

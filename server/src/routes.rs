@@ -4,15 +4,18 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use toolkit_sync::api::{HealthResponse, LoginRequest, SessionResponse, SetupRequest, UserInfo};
+use toolkit_sync::api::{
+    HealthResponse, LoginRequest, PullQuery, PullResponse, PushRequest, PushResponse, SessionResponse, SetupRequest, UserInfo,
+};
 use toolkit_sync::API_VERSION;
 
 use crate::accounts::{create_user, get_user};
 use crate::auth::{
     check_new_password, create_session, hash_password, normalize_username, same_code, verify_password, AuthUser,
 };
-use crate::error::AppError;
+use crate::error::{AppError, Body, Query};
 use crate::state::AppState;
+use crate::sync;
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -21,6 +24,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .route("/api/me", get(me))
+        .route("/api/sync/push", post(push))
+        .route("/api/sync/pull", get(pull))
         .with_state(state)
 }
 
@@ -39,7 +44,7 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, A
 }
 
 /// Makes the first account, the admin, using the setup code from the server's log.
-async fn setup(State(state): State<AppState>, Json(req): Json<SetupRequest>) -> Result<Json<SessionResponse>, AppError> {
+async fn setup(State(state): State<AppState>, Body(req): Body<SetupRequest>) -> Result<Json<SessionResponse>, AppError> {
     let username = normalize_username(&req.username)?;
     check_new_password(&req.password)?;
     {
@@ -71,7 +76,7 @@ async fn setup(State(state): State<AppState>, Json(req): Json<SetupRequest>) -> 
     Ok(Json(SessionResponse { token, expires_at, user }))
 }
 
-async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> Result<Json<SessionResponse>, AppError> {
+async fn login(State(state): State<AppState>, Body(req): Body<LoginRequest>) -> Result<Json<SessionResponse>, AppError> {
     let username = req.username.trim().to_lowercase();
     let limiter = &state.login_limiter;
     if limiter.is_blocked(&username) {
@@ -110,4 +115,14 @@ async fn logout(State(state): State<AppState>, auth: AuthUser) -> Result<StatusC
 
 async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Json<UserInfo>, AppError> {
     Ok(Json(get_user(&state.db, auth.user_id).await?))
+}
+
+/// Sends changes to rows of a project. See `sync::push`.
+async fn push(State(state): State<AppState>, auth: AuthUser, Body(req): Body<PushRequest>) -> Result<Json<PushResponse>, AppError> {
+    Ok(Json(sync::push(&state.db, auth.user_id, req).await?))
+}
+
+/// Fetches the rows of a project changed since the last pull. See `sync::pull`.
+async fn pull(State(state): State<AppState>, auth: AuthUser, Query(query): Query<PullQuery>) -> Result<Json<PullResponse>, AppError> {
+    Ok(Json(sync::pull(&state.db, auth.user_id, query).await?))
 }
