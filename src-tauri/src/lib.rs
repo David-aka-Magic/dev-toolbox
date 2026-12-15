@@ -11,6 +11,7 @@ mod sticky_db;
 mod project_db;
 mod local_data;
 mod sync_track;
+mod sync_store;
 mod data_backup;
 mod sticky_commands;
 mod sql_client;
@@ -411,6 +412,7 @@ pub fn run() {
             project_db::project_set_main,
             project_db::project_retarget,
             project_db::project_forget,
+            project_db::project_set_local_path,
             sticky_commands::get_sticky_notes,
             sticky_commands::create_sticky_note,
             sticky_commands::update_sticky_note,

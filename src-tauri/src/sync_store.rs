@@ -1,0 +1,751 @@
+//! The local side of syncing: what's in SQLite. Turns the rows that changed here
+//! into changes for the server, and writes in what the server answers or sends.
+//! The network side is team_sync.rs; the conflict rules are toolkit-sync's.
+//!
+//! Each synced database gets two tables of its own:
+//! - `sync_shadow`: each row as the server last confirmed it, with the server's
+//!   version of it. Comparing a row with it gives the fields to send, and its
+//!   version is what the change is based on.
+//! - `sync_meta`: which server and account the shadows belong to, and how far
+//!   this computer has pulled (the highest `seq` seen).
+//!
+//! Rows are written from the server so that sync_track's triggers don't count it
+//! as a change made here: an UPDATE that changes one of the sync columns itself is
+//! left alone, and an INSERT is followed by one that marks the row as sent.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Result};
+use serde_json::Value;
+use toolkit_sync::api::{PushResult, SyncedItem};
+use toolkit_sync::{changed_fields, Change, Fields, Op};
+
+/// A table that syncs. Its rows are told apart by an `id` column.
+pub struct Table {
+    /// What the server calls this kind of row.
+    pub kind: &'static str,
+    pub name: &'static str,
+    /// The columns that sync, apart from `id`.
+    pub columns: &'static [&'static str],
+    /// A column that must name an existing row of another table, as
+    /// `(column, table)`. A row whose parent isn't here is left out.
+    pub parent: Option<(&'static str, &'static str)>,
+    /// Columns that are unique together. A row from the server replaces a row
+    /// made here with the same values in them, as both mean the same thing.
+    pub unique: &'static [&'static str],
+}
+
+/// The tables of projects.db, parents first.
+pub const PROJECT_TABLES: &[Table] = &[
+    Table { kind: "projects", name: "projects", columns: &["name", "created"], parent: None, unique: &[] },
+    Table {
+        kind: "project_links",
+        name: "project_links",
+        columns: &["project_id", "kind", "target", "label", "main", "position"],
+        parent: Some(("project_id", "projects")),
+        unique: &["project_id", "kind", "target"],
+    },
+];
+
+pub fn prepare(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_shadow (
+            tbl     TEXT NOT NULL,
+            row_key TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            fields  TEXT NOT NULL,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (tbl, row_key)
+        );
+        CREATE TABLE IF NOT EXISTS sync_meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );",
+    )
+}
+
+// ---------- Which server ----------
+
+fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT value FROM sync_meta WHERE key = ?1", [key], |r| r.get(0)).optional()
+}
+
+fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sync_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+/// Ties this database's sync state to one server and account. When it was tied
+/// to another, or to none, everything is sent again as new, and everything is
+/// pulled from the start. Gives back whether that happened.
+pub fn bind(conn: &Connection, tables: &[Table], account: &str) -> Result<bool> {
+    prepare(conn)?;
+    if meta(conn, "account")?.as_deref() == Some(account) {
+        return Ok(false);
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM sync_shadow", [])?;
+    for table in tables {
+        // Changing sync_dirty itself is left alone by the triggers.
+        tx.execute(&format!("UPDATE {} SET sync_dirty = 1 WHERE sync_dirty = 0", table.name), [])?;
+        tx.execute("DELETE FROM sync_tombstones WHERE tbl = ?1", [table.name])?;
+    }
+    set_meta(&tx, "cursor", "0")?;
+    set_meta(&tx, "account", account)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// The highest `seq` pulled so far.
+pub fn cursor(conn: &Connection) -> Result<i64> {
+    Ok(meta(conn, "cursor")?.and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// How many rows and deletions haven't been sent yet.
+pub fn pending(conn: &Connection, tables: &[Table]) -> Result<i64> {
+    let mut count = 0;
+    for table in tables {
+        count += conn.query_row(&format!("SELECT COUNT(*) FROM {} WHERE sync_dirty = 1", table.name), [], |r| r.get::<_, i64>(0))?;
+        count += conn.query_row("SELECT COUNT(*) FROM sync_tombstones WHERE tbl = ?1", [table.name], |r| r.get::<_, i64>(0))?;
+    }
+    Ok(count)
+}
+
+// ---------- Shadows and rows ----------
+
+struct Shadow {
+    version: i64,
+    fields: Fields,
+    deleted: bool,
+}
+
+fn shadow(conn: &Connection, table: &Table, id: &str) -> Result<Option<Shadow>> {
+    conn.query_row(
+        "SELECT version, fields, deleted FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2",
+        params![table.name, id],
+        |r| {
+            let fields: String = r.get(1)?;
+            Ok(Shadow { version: r.get(0)?, fields: serde_json::from_str(&fields).unwrap_or_default(), deleted: r.get::<_, i64>(2)? != 0 })
+        },
+    )
+    .optional()
+}
+
+fn set_shadow(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sync_shadow (tbl, row_key, version, fields, deleted) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(tbl, row_key) DO UPDATE SET version = excluded.version, fields = excluded.fields, deleted = excluded.deleted",
+        params![table.name, item.id, item.version, Value::Object(item.fields.clone()).to_string(), item.deleted as i64],
+    )?;
+    Ok(())
+}
+
+fn to_json(value: SqlValue) -> Value {
+    match value {
+        SqlValue::Null => Value::Null,
+        SqlValue::Integer(i) => Value::from(i),
+        SqlValue::Real(f) => Value::from(f),
+        SqlValue::Text(s) => Value::String(s),
+        // No synced column holds bytes; if one ever does, it needs an encoding.
+        SqlValue::Blob(_) => Value::Null,
+    }
+}
+
+fn to_sql(value: &Value) -> SqlValue {
+    match value {
+        Value::Null => SqlValue::Null,
+        Value::Bool(b) => SqlValue::Integer(*b as i64),
+        Value::Number(n) => n.as_i64().map(SqlValue::Integer).unwrap_or_else(|| SqlValue::Real(n.as_f64().unwrap_or(0.0))),
+        Value::String(s) => SqlValue::Text(s.clone()),
+        other => SqlValue::Text(other.to_string()),
+    }
+}
+
+/// A row's synced columns, and its local `sync_version`.
+fn row(conn: &Connection, table: &Table, id: &str) -> Result<Option<(Fields, i64)>> {
+    let sql = format!("SELECT {}, sync_version FROM {} WHERE id = ?1", table.columns.join(", "), table.name);
+    conn.query_row(&sql, [id], |r| {
+        let mut fields = Fields::new();
+        for (i, column) in table.columns.iter().enumerate() {
+            fields.insert(column.to_string(), to_json(r.get(i)?));
+        }
+        Ok((fields, r.get(table.columns.len())?))
+    })
+    .optional()
+}
+
+fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+/// Writes a row as the server has it, without it counting as a change made here.
+/// Gives back false when it was left out because its parent isn't here.
+fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool> {
+    let columns: Vec<&str> = table.columns.iter().copied().filter(|c| item.fields.contains_key(*c)).collect();
+    if let Some((column, parent)) = table.parent {
+        if let Some(Value::String(parent_id)) = item.fields.get(column) {
+            let exists: bool =
+                conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {parent} WHERE id = ?1)"), [parent_id], |r| r.get(0))?;
+            if !exists {
+                return Ok(false);
+            }
+        }
+    }
+    // The same thing made on two computers under two ids, like one folder linked to
+    // a project on both while offline. Every computer keeps the one with the smaller
+    // id and deletes the other, so they all agree without asking each other.
+    if !table.unique.is_empty() && table.unique.iter().all(|c| item.fields.contains_key(*c)) {
+        let matching = table.unique.iter().enumerate().map(|(i, c)| format!("{c} = ?{}", i + 2)).collect::<Vec<_>>().join(" AND ");
+        let mut values = vec![SqlValue::Text(item.id.clone())];
+        values.extend(table.unique.iter().map(|c| to_sql(&item.fields[*c])));
+        let others: Vec<String> = conn
+            .prepare(&format!("SELECT id FROM {} WHERE id <> ?1 AND {matching}", table.name))?
+            .query_map(params_from_iter(values.iter()), |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        if others.iter().any(|other| *other < item.id) {
+            // The server's copy is the one to go: remember it as deleted here, so
+            // the next push deletes it on the server too.
+            set_shadow(conn, table, item)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO sync_tombstones (tbl, row_key, deleted_at) VALUES (?1, ?2, ?3)",
+                params![table.name, item.id, now_ms()],
+            )?;
+            return Ok(false);
+        }
+        conn.execute(&format!("DELETE FROM {} WHERE id <> ?1 AND {matching}", table.name), params_from_iter(values))?;
+    }
+
+    let values: Vec<SqlValue> = columns.iter().map(|c| to_sql(&item.fields[*c])).collect();
+    let exists = row(conn, table, &item.id)?.is_some();
+    if exists {
+        let sets: String = columns.iter().enumerate().map(|(i, c)| format!("{c} = ?{}, ", i + 4)).collect();
+        // sync_updated_at always changes, so the update trigger leaves the row alone.
+        let sql = format!(
+            "UPDATE {} SET {sets}sync_version = ?2, sync_dirty = 0,
+                 sync_updated_at = MAX(?3, COALESCE(sync_updated_at, 0) + 1)
+             WHERE id = ?1",
+            table.name
+        );
+        let mut all = vec![SqlValue::Text(item.id.clone()), SqlValue::Integer(item.version), SqlValue::Integer(now_ms())];
+        all.extend(values);
+        conn.execute(&sql, params_from_iter(all))?;
+    } else {
+        let names = std::iter::once("id").chain(columns.iter().copied()).collect::<Vec<_>>().join(", ");
+        let marks = (1..=columns.len() + 1).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+        let mut all = vec![SqlValue::Text(item.id.clone())];
+        all.extend(values);
+        conn.execute(&format!("INSERT INTO {} ({names}) VALUES ({marks})", table.name), params_from_iter(all))?;
+        // The insert trigger marked it as not sent; changing sync_dirty itself is left alone.
+        conn.execute(
+            &format!("UPDATE {} SET sync_dirty = 0, sync_version = ?2 WHERE id = ?1", table.name),
+            params![item.id, item.version],
+        )?;
+    }
+    set_shadow(conn, table, item)?;
+    Ok(true)
+}
+
+/// Deletes a row the server says is deleted, without it counting as a deletion made here.
+fn remove_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<()> {
+    conn.execute(&format!("DELETE FROM {} WHERE id = ?1", table.name), [&item.id])?;
+    conn.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![table.name, item.id])?;
+    set_shadow(conn, table, item)
+}
+
+// ---------- Push ----------
+
+/// What a change in a push was about, to settle it when the answer comes.
+#[derive(Debug, Clone)]
+pub struct Sent {
+    table: usize,
+    id: String,
+    /// The row's local `sync_version` when it was read, or `None` for a deletion.
+    version: Option<i64>,
+}
+
+fn made_at(ms: Option<i64>) -> DateTime<Utc> {
+    ms.and_then(DateTime::from_timestamp_millis).unwrap_or_else(Utc::now)
+}
+
+/// The changes to send: rows changed here and rows deleted here, parents first.
+pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<Sent>)> {
+    let mut changes = Vec::new();
+    let mut sent = Vec::new();
+    for (index, table) in tables.iter().enumerate() {
+        let sql = format!("SELECT id, sync_version, sync_updated_at FROM {} WHERE sync_dirty = 1", table.name);
+        let dirty: Vec<(String, i64, Option<i64>)> =
+            conn.prepare(&sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_>>()?;
+        for (id, version, updated_at) in dirty {
+            let Some((fields, _)) = row(conn, table, &id)? else { continue };
+            let last = shadow(conn, table, &id)?;
+            // A row whose deletion this computer saw and that was made again is new.
+            let (base, last_fields) = match &last {
+                Some(s) if !s.deleted => (s.version, Some(&s.fields)),
+                Some(s) => (s.version, None),
+                None => (0, None),
+            };
+            let changed = changed_fields(last_fields, &fields);
+            if changed.is_empty() {
+                // Changed and changed back: nothing to tell.
+                conn.execute(
+                    &format!("UPDATE {} SET sync_dirty = 0 WHERE id = ?1 AND sync_version = ?2", table.name),
+                    params![id, version],
+                )?;
+                continue;
+            }
+            changes.push(Change {
+                kind: table.kind.into(),
+                id: id.clone(),
+                base_version: base,
+                made_at: made_at(updated_at),
+                op: Op::Upsert { fields: changed },
+            });
+            sent.push(Sent { table: index, id, version: Some(version) });
+        }
+
+        let gone: Vec<(String, i64)> = conn
+            .prepare("SELECT row_key, deleted_at FROM sync_tombstones WHERE tbl = ?1")?
+            .query_map([table.name], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        for (id, deleted_at) in gone {
+            match shadow(conn, table, &id)? {
+                Some(s) if !s.deleted => {
+                    changes.push(Change {
+                        kind: table.kind.into(),
+                        id: id.clone(),
+                        base_version: s.version,
+                        made_at: made_at(Some(deleted_at)),
+                        op: Op::Delete,
+                    });
+                    sent.push(Sent { table: index, id, version: None });
+                }
+                // Never on the server, or already deleted there: nobody needs telling.
+                _ => {
+                    conn.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![table.name, id])?;
+                }
+            }
+        }
+    }
+    Ok((changes, sent))
+}
+
+/// Takes in the server's answer to a push. Each row becomes what the server has,
+/// unless it was changed here again while the push was on its way, in which case
+/// that newer change goes in the next push. Gives back how many rows changed here.
+pub fn settle(conn: &Connection, tables: &[Table], sent: &[Sent], results: &[PushResult]) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut rewritten = 0;
+    for (sent, result) in sent.iter().zip(results) {
+        let table = &tables[sent.table];
+        let Some(item) = &result.item else {
+            // A deletion of something the server never had.
+            tx.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![table.name, sent.id])?;
+            tx.execute("DELETE FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2", params![table.name, sent.id])?;
+            continue;
+        };
+        match sent.version {
+            None => {
+                tx.execute("DELETE FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2", params![table.name, sent.id])?;
+                if item.deleted {
+                    set_shadow(&tx, table, item)?;
+                } else if row(&tx, table, &sent.id)?.is_none() {
+                    // The deletion lost to an edit made elsewhere: the row comes back.
+                    rewritten += write_row(&tx, table, item)? as usize;
+                }
+            }
+            Some(version) => match row(&tx, table, &sent.id)? {
+                Some((_, now)) if now != version => {
+                    // Changed again here meanwhile: keep that, and base it on the server's answer.
+                    set_shadow(&tx, table, item)?;
+                }
+                Some((fields, _)) => {
+                    if item.deleted {
+                        // The edit lost to a deletion made elsewhere.
+                        remove_row(&tx, table, item)?;
+                        rewritten += 1;
+                    } else if fields != item.fields {
+                        // Part of it lost a conflict, or the server has more: take the server's.
+                        rewritten += write_row(&tx, table, item)? as usize;
+                    } else {
+                        tx.execute(
+                            &format!("UPDATE {} SET sync_dirty = 0, sync_version = ?2 WHERE id = ?1", table.name),
+                            params![sent.id, item.version],
+                        )?;
+                        set_shadow(&tx, table, item)?;
+                    }
+                }
+                // Deleted here meanwhile: its tombstone goes in the next push.
+                None => set_shadow(&tx, table, item)?,
+            },
+        }
+    }
+    tx.commit()?;
+    Ok(rewritten)
+}
+
+// ---------- Pull ----------
+
+/// Writes in rows changed elsewhere, parents first. A row with a change made
+/// here that hasn't been sent yet is left as it is: that change is sent next,
+/// and the server settles the two. Gives back how many rows changed here.
+pub fn absorb(conn: &Connection, tables: &[Table], items: &[SyncedItem], cursor: i64) -> Result<usize> {
+    let order: HashMap<&str, usize> = tables.iter().enumerate().map(|(i, t)| (t.kind, i)).collect();
+    let mut known: Vec<(&Table, &SyncedItem)> =
+        items.iter().filter_map(|item| order.get(item.kind.as_str()).map(|&i| (&tables[i], item))).collect();
+    // New and changed rows go parents first, so a link's project is there
+    // before it. Deletions go after them, children first, so that deleting a
+    // project doesn't take links with it that then count as deleted here.
+    let last = tables.len();
+    known.sort_by_key(|(table, item)| {
+        let place = order[table.kind];
+        (item.deleted, if item.deleted { last - place } else { place }, item.seq)
+    });
+
+    let tx = conn.unchecked_transaction()?;
+    let mut changed = 0;
+    for (table, item) in known {
+        let dirty: bool = tx
+            .query_row(&format!("SELECT sync_dirty FROM {} WHERE id = ?1", table.name), [&item.id], |r| r.get::<_, i64>(0))
+            .optional()?
+            .is_some_and(|d| d != 0);
+        let deleted_here: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sync_tombstones WHERE tbl = ?1 AND row_key = ?2)",
+            params![table.name, item.id],
+            |r| r.get(0),
+        )?;
+        if dirty || deleted_here {
+            continue;
+        }
+        if item.deleted {
+            if row(&tx, table, &item.id)?.is_some() {
+                changed += 1;
+            }
+            remove_row(&tx, table, item)?;
+        } else if row(&tx, table, &item.id)?.map(|(fields, _)| fields) != Some(item.fields.clone()) {
+            changed += write_row(&tx, table, item)? as usize;
+        } else {
+            set_shadow(&tx, table, item)?;
+        }
+    }
+    set_meta(&tx, "cursor", &cursor.to_string())?;
+    tx.commit()?;
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Two computers' projects.db, syncing through a pretend server that keeps
+    //! rows the way toolkit-server does and uses the same conflict rules.
+
+    use super::*;
+    use crate::project_db;
+    use std::collections::BTreeMap;
+    use toolkit_sync::{apply, Item, Role};
+
+    #[derive(Default)]
+    struct Server {
+        items: BTreeMap<(String, String), (Item, i64)>,
+        seq: i64,
+    }
+
+    impl Server {
+        fn push(&mut self, changes: &[Change]) -> Vec<PushResult> {
+            changes
+                .iter()
+                .map(|change| {
+                    let key = (change.kind.clone(), change.id.clone());
+                    let current = self.items.get(&key).cloned();
+                    let outcome = apply(current.as_ref().map(|(i, _)| i), change, Role::Owner, Utc::now()).unwrap();
+                    let mut seq = current.map_or(0, |(_, s)| s);
+                    if outcome.changed {
+                        self.seq += 1;
+                        seq = self.seq;
+                        self.items.insert(key, (outcome.item.clone().unwrap(), seq));
+                    }
+                    PushResult {
+                        kind: change.kind.clone(),
+                        id: change.id.clone(),
+                        item: outcome.item.map(|item| synced(&change.kind, &change.id, &item, seq)),
+                        overruled: outcome.overruled,
+                    }
+                })
+                .collect()
+        }
+
+        fn pull(&self, after: i64) -> (Vec<SyncedItem>, i64) {
+            let mut items: Vec<SyncedItem> = self
+                .items
+                .iter()
+                .filter(|(_, (_, seq))| *seq > after)
+                .map(|((kind, id), (item, seq))| synced(kind, id, item, *seq))
+                .collect();
+            items.sort_by_key(|i| i.seq);
+            let next = items.last().map_or(after, |i| i.seq);
+            (items, next)
+        }
+    }
+
+    fn synced(kind: &str, id: &str, item: &Item, seq: i64) -> SyncedItem {
+        SyncedItem { kind: kind.into(), id: id.into(), version: item.version, fields: item.fields.clone(), deleted: item.deleted.is_some(), seq }
+    }
+
+    struct Computer(Connection);
+
+    impl Computer {
+        fn new() -> Self {
+            let conn = Connection::open_in_memory().unwrap();
+            project_db::create_tables(&conn).unwrap();
+            bind(&conn, PROJECT_TABLES, "http://server:8787 me").unwrap();
+            Computer(conn)
+        }
+
+        /// One round, as team_sync does it: push, then pull.
+        fn sync(&self, server: &mut Server) {
+            let (changes, sent) = collect(&self.0, PROJECT_TABLES).unwrap();
+            let results = server.push(&changes);
+            settle(&self.0, PROJECT_TABLES, &sent, &results).unwrap();
+            let (items, next) = server.pull(cursor(&self.0).unwrap());
+            absorb(&self.0, PROJECT_TABLES, &items, next).unwrap();
+        }
+
+        fn projects(&self) -> Vec<(String, Vec<String>)> {
+            project_db::list(&self.0)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.name, p.links.into_iter().map(|l| format!("{}{}", l.target, if l.main { " (main)" } else { "" })).collect()))
+                .collect()
+        }
+
+        fn pending(&self) -> i64 {
+            pending(&self.0, PROJECT_TABLES).unwrap()
+        }
+    }
+
+    /// The edits in these tests happen within the same millisecond; this makes sure
+    /// the one meant to be later has a later time.
+    fn later() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    #[test]
+    fn a_project_made_on_one_computer_reaches_the_other() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        project_db::link(&desk.0, &p, "folder", "C:\\code\\toolkit", "").unwrap();
+        assert_eq!(desk.pending(), 2);
+
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        assert_eq!(laptop.projects(), desk.projects());
+        assert_eq!(laptop.projects(), [("Toolkit".to_string(), vec!["C:\\code\\toolkit (main)".to_string()])]);
+        // Nothing left to send on either, and the rows written in don't count as changes.
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        assert_eq!(server.seq, 2);
+    }
+
+    #[test]
+    fn edits_to_different_fields_on_two_computers_both_stick() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        project_db::link(&desk.0, &p, "folder", "C:\\a", "").unwrap();
+        let b = project_db::link(&desk.0, &p, "folder", "C:\\b", "").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        // Offline, the desk renames the project and the laptop makes the other folder the main one.
+        project_db::rename(&desk.0, &p, "Dev Toolkit").unwrap();
+        project_db::set_main(&laptop.0, &b).unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+
+        let expected = [("Dev Toolkit".to_string(), vec!["C:\\a".to_string(), "C:\\b (main)".to_string()])];
+        assert_eq!(desk.projects(), expected);
+        assert_eq!(laptop.projects(), expected);
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn the_same_field_goes_to_the_later_edit_on_both() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        // The desk renames it first, but the laptop's later rename reaches the server first.
+        project_db::rename(&desk.0, &p, "Desk name").unwrap();
+        later();
+        project_db::rename(&laptop.0, &p, "Laptop name").unwrap();
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        assert_eq!(desk.projects()[0].0, "Laptop name");
+        assert_eq!(laptop.projects()[0].0, "Laptop name");
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn a_change_waiting_to_be_sent_isnt_overwritten_by_a_pull() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        project_db::rename(&desk.0, &p, "Older").unwrap();
+        desk.sync(&mut server);
+        later();
+        project_db::rename(&laptop.0, &p, "Newer").unwrap();
+        // The laptop pulls "Older" before sending "Newer": its own stays until the server settles it.
+        let (items, next) = server.pull(cursor(&laptop.0).unwrap());
+        absorb(&laptop.0, PROJECT_TABLES, &items, next).unwrap();
+        assert_eq!(laptop.projects()[0].0, "Newer");
+
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        assert_eq!((desk.projects()[0].0.as_str(), laptop.projects()[0].0.as_str()), ("Newer", "Newer"));
+    }
+
+    #[test]
+    fn an_edit_that_loses_is_replaced_by_the_servers() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        project_db::rename(&laptop.0, &p, "Earlier").unwrap();
+        later();
+        project_db::rename(&desk.0, &p, "Later").unwrap();
+        desk.sync(&mut server);
+        // The laptop sends its earlier rename, loses, and takes the server's.
+        let (changes, sent) = collect(&laptop.0, PROJECT_TABLES).unwrap();
+        let results = server.push(&changes);
+        assert_eq!(settle(&laptop.0, PROJECT_TABLES, &sent, &results).unwrap(), 1);
+        assert_eq!(laptop.projects()[0].0, "Later");
+        assert_eq!(laptop.pending(), 0);
+    }
+
+    #[test]
+    fn deleting_a_project_deletes_it_and_its_links_everywhere() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        project_db::link(&desk.0, &p, "folder", "C:\\a", "").unwrap();
+        project_db::create(&desk.0, "Other").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        project_db::delete(&desk.0, &p).unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        assert_eq!(laptop.projects(), [("Other".to_string(), vec![])]);
+        assert_eq!(desk.projects(), laptop.projects());
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn a_link_pulled_before_its_project_still_lands() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        project_db::link(&desk.0, &p, "folder", "C:\\a", "").unwrap();
+        desk.sync(&mut server);
+        // Renaming the project gives it a later seq than its link.
+        project_db::rename(&desk.0, &p, "Renamed").unwrap();
+        desk.sync(&mut server);
+
+        laptop.sync(&mut server);
+        assert_eq!(laptop.projects(), [("Renamed".to_string(), vec!["C:\\a (main)".to_string()])]);
+    }
+
+    #[test]
+    fn the_same_folder_linked_on_both_computers_ends_up_linked_once() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        // Both link the same folder while offline, as two links with their own ids.
+        project_db::link(&desk.0, &p, "folder", "C:\\a", "").unwrap();
+        project_db::link(&laptop.0, &p, "folder", "C:\\a", "").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        // Each deleted the link with the larger id as soon as it saw the other's;
+        // the last of those deletions goes out with the next round.
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        let live = server.items.iter().filter(|((kind, _), (item, _))| kind == "project_links" && item.deleted.is_none());
+        assert_eq!(live.count(), 1);
+        assert_eq!(desk.projects(), [("Toolkit".to_string(), vec!["C:\\a (main)".to_string()])]);
+        assert_eq!(laptop.projects(), desk.projects());
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    #[test]
+    fn this_computers_own_folder_path_doesnt_sync() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        let link = project_db::link(&desk.0, &p, "folder", "D:\\code\\toolkit", "").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        project_db::set_local_path(&laptop.0, &link, Some("C:\\Users\\me\\toolkit")).unwrap();
+        assert_eq!(laptop.pending(), 0);
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        assert_eq!(desk.projects()[0].1, ["D:\\code\\toolkit (main)"]);
+        assert_eq!(laptop.projects()[0].1, ["C:\\Users\\me\\toolkit (main)"]);
+    }
+
+    #[test]
+    fn another_account_sends_everything_again() {
+        let mut first = Server::default();
+        let desk = Computer::new();
+        project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.sync(&mut first);
+        assert_eq!(desk.pending(), 0);
+
+        assert!(bind(&desk.0, PROJECT_TABLES, "http://other:8787 me").unwrap());
+        assert!(!bind(&desk.0, PROJECT_TABLES, "http://other:8787 me").unwrap());
+        assert_eq!(desk.pending(), 1);
+        assert_eq!(cursor(&desk.0).unwrap(), 0);
+
+        let mut second = Server::default();
+        desk.sync(&mut second);
+        assert_eq!(second.items.len(), 1);
+        assert_eq!(desk.pending(), 0);
+    }
+
+    #[test]
+    fn changed_and_changed_back_sends_nothing() {
+        let mut server = Server::default();
+        let desk = Computer::new();
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.sync(&mut server);
+        project_db::rename(&desk.0, &p, "Other").unwrap();
+        project_db::rename(&desk.0, &p, "Toolkit").unwrap();
+        let (changes, _) = collect(&desk.0, PROJECT_TABLES).unwrap();
+        assert!(changes.is_empty());
+        assert_eq!(desk.pending(), 0);
+    }
+}

@@ -4,6 +4,11 @@
 //!
 //! A link is a kind and a target: for a folder, its path. One folder can be the main
 //! one, which the terminal, File Manager, Editor and Git start in.
+//!
+//! Projects and their links sync between computers (see team_sync.rs), but a folder
+//! may be somewhere else on each computer. So a computer can keep its own path for a
+//! folder link in `local_paths`, which isn't synced: the link shows that path here,
+//! and keeps the shared one everywhere else.
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::Serialize;
@@ -18,10 +23,16 @@ pub struct ProjectDb(pub Mutex<Connection>);
 pub struct ProjectLink {
     pub id: String,
     pub kind: String,
+    /// A folder's path on this computer, or the id of what's linked.
     pub target: String,
     /// What to call it, when its target isn't enough, like a Gantt project's name.
     pub label: String,
     pub main: bool,
+    /// For a folder: the path the project has on other computers, when this
+    /// computer uses its own path for it. `None` when it uses the shared one.
+    pub shared_target: Option<String>,
+    /// For a folder: it isn't on this computer (at `target`).
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,7 +50,7 @@ pub fn initialize(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn create_tables(conn: &Connection) -> Result<()> {
+pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -64,6 +75,13 @@ fn create_tables(conn: &Connection) -> Result<()> {
 
         CREATE INDEX IF NOT EXISTS idx_pl_project ON project_links(project_id);
         CREATE INDEX IF NOT EXISTS idx_pl_target  ON project_links(kind, target);
+
+        -- This computer's own path for a folder link, where it differs from the
+        -- shared one. Not synced: it belongs to this computer.
+        CREATE TABLE IF NOT EXISTS local_paths (
+            link_id TEXT PRIMARY KEY REFERENCES project_links(id) ON DELETE CASCADE,
+            path    TEXT NOT NULL
+        );
         ",
     )?;
     crate::sync_track::track(conn, "projects", &["id"])?;
@@ -83,16 +101,26 @@ pub fn list(conn: &Connection) -> Result<Vec<Project>> {
         .query_map([], |row| Ok(Project { id: row.get(0)?, name: row.get(1)?, created: row.get(2)?, links: Vec::new() }))?
         .collect::<Result<Vec<_>>>()?;
 
-    let mut stmt =
-        conn.prepare("SELECT id, project_id, kind, target, label, main FROM project_links ORDER BY position, rowid")?;
+    let mut stmt = conn.prepare(
+        "SELECT l.id, l.project_id, l.kind, l.target, l.label, l.main, p.path
+           FROM project_links l LEFT JOIN local_paths p ON p.link_id = l.id
+          ORDER BY l.position, l.rowid",
+    )?;
     let links = stmt.query_map([], |row| {
         let project: String = row.get(1)?;
+        let kind: String = row.get(2)?;
+        let shared: String = row.get(3)?;
+        let local: Option<String> = row.get(6)?;
+        let target = local.clone().unwrap_or_else(|| shared.clone());
+        let missing = kind == "folder" && !Path::new(&target).is_dir();
         let link = ProjectLink {
             id: row.get(0)?,
-            kind: row.get(2)?,
-            target: row.get(3)?,
+            shared_target: local.map(|_| shared),
+            kind,
+            target,
             label: row.get(4)?,
             main: row.get::<_, i64>(5)? != 0,
+            missing,
         };
         Ok((project, link))
     })?;
@@ -124,9 +152,11 @@ pub fn delete(conn: &Connection, id: &str) -> Result<()> {
 /// Links something to a project, or gives back the link there already is. The first
 /// folder linked is the main one.
 pub fn link(conn: &Connection, project: &str, kind: &str, target: &str, label: &str) -> Result<String> {
+    // Already linked here, by its shared path or by this computer's own path for it.
     let existing: Option<String> = conn
         .query_row(
-            "SELECT id FROM project_links WHERE project_id = ?1 AND kind = ?2 AND target = ?3",
+            "SELECT id FROM project_links WHERE project_id = ?1 AND kind = ?2
+                AND (target = ?3 OR id IN (SELECT link_id FROM local_paths WHERE path = ?3))",
             params![project, kind, target],
             |row| row.get(0),
         )
@@ -181,22 +211,64 @@ pub fn set_main(conn: &Connection, link_id: &str) -> Result<()> {
 
 /// Something linked was renamed or moved: its links follow. For a Vault node, so do the
 /// links to nodes inside it, as their paths start with its path and a `/`.
+///
+/// A folder that has this computer's own path follows on this computer only: its
+/// shared path is another computer's folder, which hasn't moved.
 pub fn retarget(conn: &Connection, kind: &str, old: &str, new: &str) -> Result<()> {
     conn.execute(
         "UPDATE OR IGNORE project_links SET target = ?3 || substr(target, length(?2) + 1)
-         WHERE kind = ?1 AND (target = ?2 OR substr(target, 1, length(?2) + 1) = ?2 || '/')",
+         WHERE kind = ?1 AND (target = ?2 OR substr(target, 1, length(?2) + 1) = ?2 || '/')
+           AND id NOT IN (SELECT link_id FROM local_paths)",
         params![kind, old, new],
     )?;
+    if kind == "folder" {
+        conn.execute(
+            "UPDATE local_paths SET path = ?2 || substr(path, length(?1) + 1)
+             WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
+            params![old, new],
+        )?;
+    }
     // A project that already linked to the new place keeps that one.
     forget(conn, kind, old)
 }
 
 /// Something linked is gone: it's taken out of every project, with what was inside it.
+///
+/// A folder that has this computer's own path only loses that path: the link stays,
+/// as the folder is still on the computers that use the shared path.
 pub fn forget(conn: &Connection, kind: &str, target: &str) -> Result<()> {
     conn.execute(
-        "DELETE FROM project_links WHERE kind = ?1 AND (target = ?2 OR substr(target, 1, length(?2) + 1) = ?2 || '/')",
+        "DELETE FROM project_links WHERE kind = ?1 AND (target = ?2 OR substr(target, 1, length(?2) + 1) = ?2 || '/')
+           AND id NOT IN (SELECT link_id FROM local_paths)",
         params![kind, target],
     )?;
+    if kind == "folder" {
+        conn.execute(
+            "DELETE FROM local_paths WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
+            params![target],
+        )?;
+    }
+    Ok(())
+}
+
+/// Gives a folder link this computer's own path, or with `None` goes back to the
+/// shared one. The same path as the shared one needs no path of its own.
+pub fn set_local_path(conn: &Connection, link_id: &str, path: Option<&str>) -> Result<()> {
+    let shared: Option<String> = conn
+        .query_row("SELECT target FROM project_links WHERE id = ?1", params![link_id], |row| row.get(0))
+        .optional()?;
+    match (shared, path) {
+        (Some(shared), Some(path)) if shared != path => {
+            conn.execute(
+                "INSERT INTO local_paths (link_id, path) VALUES (?1, ?2)
+                 ON CONFLICT(link_id) DO UPDATE SET path = excluded.path",
+                params![link_id, path],
+            )?;
+        }
+        _ => {
+            conn.execute("DELETE FROM local_paths WHERE link_id = ?1", params![link_id])?;
+        }
+    }
     Ok(())
 }
 
@@ -258,6 +330,11 @@ pub fn project_retarget(db: State<ProjectDb>, kind: String, old: String, new: St
 #[tauri::command]
 pub fn project_forget(db: State<ProjectDb>, kind: String, target: String) -> Result<(), String> {
     with_db(&db, |c| forget(c, &kind, &target))
+}
+
+#[tauri::command]
+pub fn project_set_local_path(db: State<ProjectDb>, link_id: String, path: Option<String>) -> Result<(), String> {
+    with_db(&db, |c| set_local_path(c, &link_id, path.as_deref()))
 }
 
 #[cfg(test)]
@@ -364,6 +441,62 @@ mod tests {
         forget(&conn, "vault-node", "Work").unwrap();
         assert_eq!(targets(&conn, "vault-node"), vec!["Workshop"]);
         assert_eq!(targets(&conn, "snippet"), vec!["Work"]);
+    }
+
+    fn folder_link(conn: &Connection, project: &str) -> ProjectLink {
+        list(conn).unwrap().into_iter().find(|p| p.id == project).unwrap().links.into_iter().find(|l| l.kind == "folder").unwrap()
+    }
+
+    #[test]
+    fn a_folder_can_have_its_own_path_on_this_computer() {
+        let conn = db();
+        let here = std::env::temp_dir().to_string_lossy().to_string();
+        let p = create(&conn, "Toolkit").unwrap();
+        let id = link(&conn, &p, "folder", "Z:\\only\\on\\the\\desktop", "").unwrap();
+
+        let shared = folder_link(&conn, &p);
+        assert_eq!((shared.target.as_str(), shared.shared_target.clone(), shared.missing), ("Z:\\only\\on\\the\\desktop", None, true));
+
+        set_local_path(&conn, &id, Some(&here)).unwrap();
+        let local = folder_link(&conn, &p);
+        assert_eq!(local.target, here);
+        assert_eq!(local.shared_target.as_deref(), Some("Z:\\only\\on\\the\\desktop"));
+        assert!(!local.missing);
+        // The shared row, which syncs, is as it was.
+        let stored: String = conn.query_row("SELECT target FROM project_links WHERE id = ?1", [&id], |r| r.get(0)).unwrap();
+        assert_eq!(stored, "Z:\\only\\on\\the\\desktop");
+        // Linking the local path again finds the same link.
+        assert_eq!(link(&conn, &p, "folder", &here, "").unwrap(), id);
+
+        set_local_path(&conn, &id, None).unwrap();
+        assert_eq!(folder_link(&conn, &p).shared_target, None);
+    }
+
+    #[test]
+    fn a_local_path_moves_and_goes_on_this_computer_only() {
+        let conn = db();
+        let p = create(&conn, "Toolkit").unwrap();
+        let id = link(&conn, &p, "folder", "D:\\work", "").unwrap();
+        set_local_path(&conn, &id, Some("C:\\work")).unwrap();
+
+        // The folder on this computer is renamed: the local path follows, the shared one stays.
+        retarget(&conn, "folder", "C:\\work", "C:\\jobs").unwrap();
+        let moved = folder_link(&conn, &p);
+        assert_eq!((moved.target.as_str(), moved.shared_target.as_deref()), ("C:\\jobs", Some("D:\\work")));
+        // A folder at the shared path on this computer isn't this link's folder.
+        retarget(&conn, "folder", "D:\\work", "D:\\other").unwrap();
+        assert_eq!(folder_link(&conn, &p).shared_target.as_deref(), Some("D:\\work"));
+
+        // It's deleted here: only this computer's path goes, and the link stays for the others.
+        forget(&conn, "folder", "C:\\jobs").unwrap();
+        let left = folder_link(&conn, &p);
+        assert_eq!((left.target.as_str(), left.shared_target), ("D:\\work", None));
+
+        // Unlinking takes the local path with it.
+        set_local_path(&conn, &id, Some("C:\\work")).unwrap();
+        unlink(&conn, &id).unwrap();
+        let paths: i64 = conn.query_row("SELECT COUNT(*) FROM local_paths", [], |r| r.get(0)).unwrap();
+        assert_eq!(paths, 0);
     }
 
     #[test]
