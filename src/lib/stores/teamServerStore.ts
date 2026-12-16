@@ -92,6 +92,83 @@ export async function shareProject(projectId: string): Promise<SharedProject> {
   return shared;
 }
 
+/** Stops sharing a project, for its owner: it goes from everyone else's computers, and stays here in the personal space. */
+export async function stopSharing(projectId: string): Promise<void> {
+  await invoke('team_stop_sharing', { projectId });
+  sharedProjects.update((list) => list.filter((p) => p.id !== projectId));
+}
+
+/** Leaves a shared project: it and its Gantt charts go from this computer. */
+export async function leaveSharedProject(projectId: string): Promise<void> {
+  await invoke('team_leave_project', { projectId });
+  sharedProjects.update((list) => list.filter((p) => p.id !== projectId));
+}
+
+/** An invite code that hasn't been used and hasn't run out (toolkit-sync's `InviteInfo`). */
+export interface Invite {
+  id: string;
+  role: Role;
+  created_by: string | null;
+  created_at: string;
+  expires_at: string;
+}
+
+/** A new invite code. The code is shown only now: the server keeps a hash of it. */
+export function createInvite(projectId: string, role: Role): Promise<{ code: string; invite: Invite }> {
+  return invoke('team_create_invite', { projectId, role });
+}
+
+export function listInvites(projectId: string): Promise<Invite[]> {
+  return invoke('team_invites', { projectId });
+}
+
+export function cancelInvite(projectId: string, inviteId: string): Promise<void> {
+  return invoke('team_cancel_invite', { projectId, inviteId });
+}
+
+/** Someone in a shared project (toolkit-sync's `MemberInfo`). */
+export interface Member {
+  user_id: string;
+  username: string;
+  role: Role;
+  joined_at: string;
+}
+
+export function listMembers(projectId: string): Promise<Member[]> {
+  return invoke('team_members', { projectId });
+}
+
+export async function setMemberRole(projectId: string, userId: string, role: Role): Promise<void> {
+  await invoke('team_set_role', { projectId, userId, role });
+  await refreshSharedProjects();
+}
+
+export async function removeMember(projectId: string, userId: string): Promise<void> {
+  await invoke('team_remove_member', { projectId, userId });
+  await refreshSharedProjects();
+}
+
+/** What an invite code is for (toolkit-sync's `InvitePreview`). */
+export interface InvitePreview {
+  project_id: string;
+  project_name: string;
+  role: Role;
+  invited_by: string | null;
+  expires_at: string;
+}
+
+/** What an invite code is for, without using it. Works before signing in. */
+export function checkInvite(url: string, code: string): Promise<InvitePreview> {
+  return invoke('team_server_check_invite', { url, code });
+}
+
+/** Joins a shared project with an invite code. It comes down with the sync that starts. */
+export async function joinWithCode(code: string): Promise<SharedProject> {
+  const joined = await invoke<SharedProject>('team_join_project', { code });
+  sharedProjects.update((list) => [...list.filter((p) => p.id !== joined.id), joined]);
+  return joined;
+}
+
 /** Tells the sync loop which server to sync with, and to start now. */
 function syncWith(url: string | null) {
   invoke('team_sync_set_server', { url }).catch((e) => console.error('Could not set the sync server:', e));
@@ -138,6 +215,11 @@ export async function setUpAdmin(url: string, setupCode: string, username: strin
 
 export async function signIn(url: string, username: string, password: string): Promise<void> {
   remember(await invoke<TeamStatus>('team_server_sign_in', { url, username, password }));
+}
+
+/** Makes an account with an invite code, joins its project and signs in. */
+export async function joinAsNewAccount(url: string, code: string, username: string, password: string): Promise<void> {
+  remember(await invoke<TeamStatus>('team_server_join_new', { url, code, username, password }));
 }
 
 /** Signs this computer out. The address is kept, so signing in again needs only the password. */

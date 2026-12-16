@@ -9,7 +9,10 @@ use std::time::Duration;
 use reqwest::{RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use toolkit_sync::api::{ErrorResponse, HealthResponse, LoginRequest, SessionResponse, SetupRequest, UserInfo};
+use toolkit_sync::api::{
+    ErrorResponse, HealthResponse, InviteCodeRequest, InvitePreview, InviteSignupRequest, InviteSignupResponse, LoginRequest,
+    SessionResponse, SetupRequest, UserInfo,
+};
 use toolkit_sync::API_VERSION;
 
 const KEYRING_SERVICE: &str = "dev-toolkit-team-server";
@@ -93,6 +96,31 @@ pub async fn team_server_sign_in(url: String, username: String, password: String
         let _ = send_empty(client().post(format!("{url}/api/auth/logout")).bearer_auth(old.token)).await;
     }
     save_session(&url, session)
+}
+
+/// What an invite code is for, such as "Launch, as an editor", without using it.
+/// Works before signing in, so someone new can see what they're joining.
+#[tauri::command]
+pub async fn team_server_check_invite(url: String, code: String) -> Result<InvitePreview, String> {
+    let url = normalize_url(&url)?;
+    let body = InviteCodeRequest { code };
+    send(client().post(format!("{url}/api/invites/check")).json(&body)).await.map_err(|e| e.explain(&url))
+}
+
+/// Makes an account with an invite code, joins its project and signs in. The
+/// project comes down with the next sync.
+#[tauri::command]
+pub async fn team_server_join_new(url: String, code: String, username: String, password: String) -> Result<Status, String> {
+    let url = normalize_url(&url)?;
+    fetch_health(&url).await?;
+    let body = InviteSignupRequest { code, username, password, device_name: device_name() };
+    let joined: InviteSignupResponse = send(client().post(format!("{url}/api/invites/signup")).json(&body))
+        .await
+        .map_err(|e| e.explain(&url))?;
+    if let Some(old) = load(&url) {
+        let _ = send_empty(client().post(format!("{url}/api/auth/logout")).bearer_auth(old.token)).await;
+    }
+    save_session(&url, joined.session)
 }
 
 /// Forgets the sign-in on this computer, and ends it on the server if the server can be reached.
@@ -211,7 +239,7 @@ pub(crate) async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result
     serde_json::from_slice(&bytes).map_err(|e| CallError::Unexpected(e.to_string()))
 }
 
-async fn send_empty(request: RequestBuilder) -> Result<(), CallError> {
+pub(crate) async fn send_empty(request: RequestBuilder) -> Result<(), CallError> {
     answer(request).await.map(|_| ())
 }
 

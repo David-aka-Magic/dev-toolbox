@@ -1,6 +1,6 @@
 # Team Server: Design Plan
 
-Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app; inviting people from the app is next.
+Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing.
 
 ## 1. Goal
 
@@ -186,7 +186,7 @@ Ticked items are done.
 **Phase 2: friends.**
 - [x] The server's side of sharing (`server/src/sharing.rs`): putting a project on the server, invite codes, members and roles. An invite code works once, within 7 days, and makes someone an editor or a viewer; only its hash is kept. Codes can be checked before they're used, and used by someone signed in or to make a new account. Owners change roles and remove people, members can leave, and a project always keeps an owner.
 - [x] Sharing a project from the app: **Share on the team server…** in its window, and **Shared** on its page. Each row syncs with one *space*, the personal space or a shared project, through its root (a link's project, a task's chart), with its own shadows and pull position for each (`sync_space`, `sync_moved`). Only the computer where you share a project, or link a chart to a shared project, moves rows: they're sent to the shared project as new and deleted from the personal space. Other computers learn where rows belong from the list of shared projects and from what they pull. Decided: a project goes with its links and linked Gantt charts; a chart unlinked from a shared project stays shared; a shared project that's left, removed or deleted is removed from the computer.
-- [ ] Inviting from the app: making and cancelling invite codes, joining with a code in **Settings → Team Server**, the members list with roles, leaving, and stopping sharing (the owner keeps a copy in their personal space).
+- [x] Inviting from the app: making and cancelling invite codes, joining with a code in **Settings → Team Server**, the members list with roles, leaving, and stopping sharing (the owner keeps a copy in their personal space).
 - [ ] Exporting a project from one server and importing it onto another.
 - [ ] Saved commands with the "check before running" rule.
 - [ ] Encrypted secrets.

@@ -641,6 +641,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn renaming_the_project_row_renames_the_shared_project() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let project = shared(&db, &me).await;
+        let mut rename = change(&project, "Launch v2");
+        rename.kind = "projects".into();
+        push(&db, me.id, PushRequest { project_id: project.clone(), changes: vec![rename] }).await.unwrap();
+        assert_eq!(list_projects(&db, me.id).await.unwrap()[0].name, "Launch v2");
+        // Another row's name doesn't.
+        push(&db, me.id, PushRequest { project_id: project.clone(), changes: vec![change("t1", "Design")] }).await.unwrap();
+        assert_eq!(list_projects(&db, me.id).await.unwrap()[0].name, "Launch v2");
+    }
+
+    #[tokio::test]
     async fn deleting_a_project_takes_everything_in_it() {
         let Some(db) = database().await else { return };
         let (me, friend) = (new_user(&db).await, new_user(&db).await);

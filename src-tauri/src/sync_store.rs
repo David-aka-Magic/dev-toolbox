@@ -438,6 +438,26 @@ pub fn share_chart(gantt: &Connection, chart: &str, space: &str) -> Result<()> {
     Ok(())
 }
 
+/// Moves everything in a shared project back to the personal space, after its
+/// owner deleted it from the server to stop sharing it: the project, its links
+/// and its Gantt charts, with what others added, stay here and sync with the
+/// personal space again.
+pub fn unshare(projects: &Connection, gantt: &Connection, space: &str) -> Result<()> {
+    for (conn, tables) in [(projects, PROJECT_TABLES), (gantt, GANTT_TABLES)] {
+        prepare(conn)?;
+        let roots: Vec<String> =
+            conn.prepare("SELECT root FROM sync_space WHERE space = ?1")?.query_map([space], |r| r.get(0))?.collect::<Result<_>>()?;
+        for root in roots {
+            move_root(conn, tables, &root, PERSONAL)?;
+        }
+        // The shared project is gone from the server: nothing there is left to delete.
+        conn.execute("DELETE FROM sync_moved WHERE space = ?1", [space])?;
+        conn.execute("DELETE FROM sync_shadow WHERE space = ?1", [space])?;
+        conn.execute("DELETE FROM sync_meta WHERE key = ?1", [cursor_key(space)])?;
+    }
+    Ok(())
+}
+
 /// Forgets a shared project this computer no longer syncs with, as after
 /// leaving it: its rows are deleted here without counting as deletions to
 /// send, and what was known about it on the server goes. Gives back how many
@@ -1563,6 +1583,11 @@ mod tests {
             self.members.get_mut(project).unwrap().retain(|m| *m != who);
         }
 
+        fn delete(&mut self, project: &str) {
+            self.members.remove(project);
+            self.spaces.remove(project);
+        }
+
         fn shared_with(&self, who: &str) -> Vec<String> {
             let mut list: Vec<String> = self.members.iter().filter(|(_, m)| m.contains(&who)).map(|(p, _)| p.clone()).collect();
             list.sort();
@@ -1802,6 +1827,44 @@ mod tests {
         desk.sync(&mut cloud);
         assert_eq!(cloud.rows(&p).len(), 6);
         assert_eq!(desk.contents().1.len(), 2);
+    }
+
+    #[test]
+    fn the_owner_who_stops_sharing_keeps_it_all_and_the_others_dont() {
+        let mut cloud = Cloud::default();
+        let (desk, p) = launch(&mut cloud);
+        let laptop = Desk::new("me");
+        laptop.sync(&mut cloud);
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        laptop.sync(&mut cloud);
+        cloud.join(&p, "sam");
+        let friend = Desk::new("sam");
+        friend.sync(&mut cloud);
+        friend
+            .gantt
+            .execute("INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date) VALUES ('f1', 'g1', 'From Sam', '2026-12-06', '2026-12-07')", [])
+            .unwrap();
+        friend.sync(&mut cloud);
+        desk.sync(&mut cloud);
+        let everything = desk.contents();
+        assert!(everything.1.contains(&"Launch plan: Design, From Sam, Mockups".to_string()));
+
+        // As team_stop_sharing does it: deleted on the server, then moved back here.
+        cloud.delete(&p);
+        unshare(&desk.projects, &desk.gantt, &p).unwrap();
+        desk.sync(&mut cloud);
+        assert_eq!(desk.contents(), everything);
+        assert_eq!(desk.pending(), 0);
+        assert!(spaces(&desk.projects).unwrap().is_empty() && spaces(&desk.gantt).unwrap().is_empty());
+        assert_eq!(cloud.rows("personal-me").len(), 11, "Mine, My plan, and all of Launch with Sam's task");
+
+        friend.sync(&mut cloud);
+        assert_eq!(friend.contents(), (vec![], vec![]));
+        // My laptop loses the shared copy, then gets it back from the personal space, in the same round.
+        laptop.sync(&mut cloud);
+        assert_eq!(laptop.contents(), everything);
+        assert_eq!(laptop.pending(), 0);
     }
 
     #[test]

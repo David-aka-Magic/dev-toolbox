@@ -113,6 +113,16 @@ pub async fn push(db: &PgPool, user: Uuid, request: PushRequest) -> Result<PushR
 
         if let (true, Some(item)) = (outcome.changed, &outcome.item) {
             save(&mut tx, project, &change.kind, &change.id, item, user, seq).await?;
+            // A shared project's own row, renamed: the name in lists and invites follows.
+            if change.kind == "projects" && change.id == project && item.deleted.is_none() {
+                if let Some(name) = item.fields.get("name").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty()) {
+                    sqlx::query("UPDATE projects SET name = $2 WHERE id = $1 AND personal_of IS NULL AND name <> $2")
+                        .bind(project)
+                        .bind(name.chars().take(100).collect::<String>())
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
         }
 
         results.push(PushResult {

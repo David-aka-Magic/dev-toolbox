@@ -11,6 +11,7 @@ mod sticky_db;
 mod project_db;
 mod local_data;
 mod sync_track;
+mod team_share;
 mod sync_store;
 mod data_backup;
 mod sticky_commands;
@@ -237,13 +238,24 @@ pub fn run() {
             team_server::team_server_check,
             team_server::team_server_setup,
             team_server::team_server_sign_in,
+            team_server::team_server_check_invite,
+            team_server::team_server_join_new,
             team_server::team_server_sign_out,
             team_server::team_server_status,
             team_sync::team_sync_set_server,
             team_sync::team_sync_now,
             team_sync::team_sync_status,
-            team_sync::team_shared_projects,
-            team_sync::team_share_project,
+            team_share::team_shared_projects,
+            team_share::team_share_project,
+            team_share::team_stop_sharing,
+            team_share::team_leave_project,
+            team_share::team_create_invite,
+            team_share::team_invites,
+            team_share::team_cancel_invite,
+            team_share::team_join_project,
+            team_share::team_members,
+            team_share::team_set_role,
+            team_share::team_remove_member,
             sql_client::sql_test_connection,
             sql_client::sql_connect,
             sql_client::sql_disconnect,
