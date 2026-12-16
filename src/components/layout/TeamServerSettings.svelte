@@ -23,6 +23,7 @@
     type ServerInfo,
   } from '$lib/stores/teamServerStore';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
+  import Checkbox from '../ui/forms/Checkbox.svelte';
 
   let address = $state($settings.teamServerUrl);
   /** The server the form is talking to, once it answered. */
@@ -183,6 +184,10 @@
       from your other computers come in every half minute and when this window comes back into focus.
       Snippets, API collections, SQL connections, the Planner and sticky notes stay on this computer for now.
       A project can be shared from its window, with its Gantt charts.
+    </p>
+    <Checkbox label="Windows notification when someone assigns me a task" bind:checked={$settings.teamAssignedNotifications} />
+    <p class="hint">
+      A task in a shared Gantt chart is yours when its "Assigned to" is your username. A notice shows in the app either way.
     </p>
 
     <form class="form" onsubmit={checkCode}>

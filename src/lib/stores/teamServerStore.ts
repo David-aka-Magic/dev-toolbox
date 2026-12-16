@@ -9,8 +9,9 @@ import { derived, get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { settings } from './settingsStore';
-import { refreshProjects } from './projectStore';
-import { reloadAfterSync as reloadGantt } from './ganttStore';
+import { projects as allProjects, refreshProjects } from './projectStore';
+import { loadProjectData, reloadAfterSync as reloadGantt, selectedTaskId } from './ganttStore';
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { showNotice } from './noticeStore';
 import { goTo } from '$lib/commands/goTo';
 import { loadVault, openNote, tabPath, vaultFolder, vaultLayout, vaultRoot } from './vaultStore';
@@ -191,6 +192,23 @@ export function listMembers(projectId: string): Promise<Member[]> {
   return invoke('team_members', { projectId });
 }
 
+/**
+ * The usernames of the members of the shared project a Gantt chart is linked
+ * to, for "Assigned to". Empty when it's in none, or they can't be had.
+ */
+export async function chartMemberNames(chartId: string): Promise<string[]> {
+  const shared = get(sharedProjects);
+  const project = get(allProjects).find(
+    (p) => shared.some((s) => s.id === p.id) && p.links.some((l) => l.kind === 'gantt' && l.target === chartId),
+  );
+  if (!project) return [];
+  try {
+    return (await listMembers(project.id)).map((m) => m.username).sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
 export async function setMemberRole(projectId: string, userId: string, role: Role): Promise<void> {
   await invoke('team_set_role', { projectId, userId, role });
   await refreshSharedProjects();
@@ -296,6 +314,50 @@ export async function forgetServer(): Promise<void> {
 /** Sync states in which the sign-in may have changed, so `teamStatus` is checked again. */
 const RECHECK: SyncState[] = ['signedOut', 'offline', 'problem'];
 
+/** A Gantt task someone else assigned to this account, as team_notify.rs finds them in a sync. */
+export interface AssignedTask {
+  project: string;
+  chartId: string;
+  chart: string;
+  taskId: string;
+  title: string;
+  by: string;
+}
+
+/** Opens a task's chart in the Gantt view, with the task selected. */
+export async function openAssigned(task: AssignedTask): Promise<void> {
+  goTo('gantt');
+  await loadProjectData(task.chartId);
+  selectedTaskId.set(task.taskId);
+}
+
+/** Says, in the app and (if Settings allow) in Windows, that tasks were assigned to this account. */
+function tellAssigned(tasks: AssignedTask[]): void {
+  if (!tasks.length) return;
+  const first = tasks[0];
+  const task = first.title || 'A task';
+  const where = first.chart || first.project;
+  const text =
+    tasks.length === 1
+      ? `${first.by} assigned you ${where ? `a task in ${where}:` : 'a task:'}`
+      : `${tasks.length} tasks were assigned to you. The first, from ${first.by}, is`;
+  showNotice(
+    { text, about: task, action: { label: 'Open', run: () => openAssigned(first) } },
+    { stays: true },
+  );
+  if (!get(settings).teamAssignedNotifications) return;
+  void (async () => {
+    let allowed = await isPermissionGranted();
+    if (!allowed) allowed = (await requestPermission()) === 'granted';
+    if (!allowed) return;
+    if (tasks.length === 1) {
+      sendNotification({ title: `${first.by} assigned you a task`, body: where ? `${task} (${where})` : task });
+    } else {
+      sendNotification({ title: `${tasks.length} tasks assigned to you`, body: tasks.map((t) => t.title || 'A task').join(', ') });
+    }
+  })().catch((e) => console.error('Could not show a notification for an assigned task:', e));
+}
+
 /**
  * Keeps `teamStatus` and `syncStatus` current in the main window, and Projects
  * in step with what syncing brings in. Checks the server now, every minute, when
@@ -365,6 +427,8 @@ export function watchTeamServer(): () => void {
         { stays: true },
       );
     }),
+    // Someone assigned a task in a shared Gantt chart to this account.
+    listen<AssignedTask[]>('team-task-assigned', ({ payload }) => tellAssigned(payload)),
     // Notes of linked Vault nodes that came from the server were written to their files.
     listen('vault-synced', () => {
       if (get(vaultRoot)) loadVault().catch((e) => console.error('Could not reload the vault after a sync:', e));

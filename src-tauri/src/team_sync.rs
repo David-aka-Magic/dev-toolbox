@@ -34,6 +34,7 @@ use crate::gantt_db::GanttDb;
 use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
 use crate::sync_store::{self, Table, GANTT_TABLES, PERSONAL, PROJECT_TABLES, TOOLKIT_TABLES};
+use crate::team_notify::{self, Assigned};
 use crate::team_server::{self, CallError};
 use crate::vault_sync;
 
@@ -304,6 +305,7 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
     let viewing: Vec<String> = projects.iter().filter(|p| p.role == Role::Viewer).map(|p| p.id.clone()).collect();
     *shared.viewing.lock().unwrap() = viewing.clone();
     let mut undone: HashMap<String, usize> = HashMap::new();
+    let mut assigned: Vec<Assigned> = Vec::new();
     let sending = |count: usize| {
         let mut status = shared.status.lock().unwrap().clone();
         status.state = SyncState::Syncing;
@@ -325,7 +327,8 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
                 }
             }
         }
-        let rewritten = put_back + sync_db(db, tables, url, &saved.token, &saved.user, &in_projects, pull, &sending).await?;
+        let rewritten =
+            put_back + sync_db(db, tables, url, &saved.token, &saved.user, &in_projects, pull, &sending, &mut assigned).await?;
         if rewritten > 0 {
             if event == "saved-data-changed" {
                 let lists: Vec<&str> = tables.iter().filter_map(|t| t.scope.map(|(_, list)| list)).collect();
@@ -344,6 +347,12 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
         .collect();
     if !put_back.is_empty() {
         let _ = app.emit("team-sync-put-back", put_back);
+    }
+    if !assigned.is_empty() {
+        for task in &mut assigned {
+            task.project = projects.iter().find(|p| p.id == task.space).map(|p| p.name.clone()).unwrap_or_default();
+        }
+        let _ = app.emit("team-task-assigned", &assigned);
     }
     Ok(())
 }
@@ -395,7 +404,8 @@ struct PutBack {
 /// Syncs `db`'s `tables` with each shared project in `shared`, then with the
 /// personal space: sends what changed here, then, if `pull`, takes in what
 /// changed elsewhere. `sending` hears how many changes are about to go, when
-/// there are any. Gives back how many rows here were changed to match the server.
+/// there are any. Gantt tasks someone else newly assigned to this account go
+/// into `assigned`. Gives back how many rows here were changed to match the server.
 #[allow(clippy::too_many_arguments)]
 async fn sync_db(
     db: &Mutex<Connection>,
@@ -406,6 +416,7 @@ async fn sync_db(
     shared: &[String],
     pull: bool,
     sending: &(dyn Fn(usize) + Sync),
+    assigned: &mut Vec<Assigned>,
 ) -> Result<usize, Stop> {
     let account = format!("{url} {}", user.id);
     let can_share = tables.iter().any(|t| t.root.is_some());
@@ -440,7 +451,8 @@ async fn sync_db(
     let spaces: Vec<&str> = if can_share { shared.iter().map(String::as_str).collect() } else { Vec::new() };
     for space in spaces.into_iter().chain([PERSONAL]) {
         let project_id = if space == PERSONAL { user.personal_project_id.as_str() } else { space };
-        match sync_space(db, tables, url, token, space, project_id, pull || rebound, sending).await {
+        let told = if space == PERSONAL { None } else { Some((user.username.as_str(), &mut *assigned)) };
+        match sync_space(db, tables, url, token, space, project_id, pull || rebound, sending, told).await {
             Ok(n) => rewritten += n,
             // Left or removed since the list was fetched: it goes next round.
             Err(CallError::Rejected { status: StatusCode::FORBIDDEN, .. }) if space != PERSONAL => {}
@@ -451,6 +463,8 @@ async fn sync_db(
 }
 
 /// Syncs `db`'s rows that belong to `space` with the server's project `project_id`.
+/// With `told`, Gantt tasks assigned to that username by someone else go into
+/// its list, except on the first pull, which brings everything.
 #[allow(clippy::too_many_arguments)]
 async fn sync_space(
     db: &Mutex<Connection>,
@@ -461,6 +475,7 @@ async fn sync_space(
     project_id: &str,
     pull: bool,
     sending: &(dyn Fn(usize) + Sync),
+    told: Option<(&str, &mut Vec<Assigned>)>,
 ) -> Result<usize, CallError> {
     let (changes, sent) = sync_store::collect(&db.lock().unwrap(), tables, space)?;
     let mut rewritten = 0;
@@ -487,6 +502,7 @@ async fn sync_space(
         // All the pages first, then into SQLite in one go, so that a link whose
         // project comes on a later page still finds it there.
         let mut after = sync_store::cursor(&db.lock().unwrap(), space)?;
+        let first = after == 0;
         let mut items = Vec::new();
         loop {
             let query = PullQuery { project_id: project_id.to_string(), after, limit: Some(PULL_PAGE) };
@@ -499,6 +515,9 @@ async fn sync_space(
             }
         }
         let conn = db.lock().unwrap();
+        if let Some((me, assigned)) = told.filter(|_| !first && std::ptr::eq(tables, GANTT_TABLES)) {
+            assigned.extend(team_notify::newly_assigned(&conn, space, &items, me)?);
+        }
         rewritten += sync_store::absorb(&conn, tables, space, &items, after)?;
     }
     Ok(rewritten)
@@ -584,7 +603,7 @@ mod tests {
     }
 
     async fn sync(db: &Mutex<Connection>, url: &str, session: &SessionResponse) -> usize {
-        match sync_db(db, PROJECT_TABLES, url, &session.token, &session.user, &[], true, &|_| {}).await {
+        match sync_db(db, PROJECT_TABLES, url, &session.token, &session.user, &[], true, &|_| {}, &mut Vec::new()).await {
             Ok(n) => n,
             Err(Stop::Offline(e) | Stop::Problem(e)) => panic!("{e}"),
             Err(Stop::SignedOut(e)) => panic!("signed out: {e:?}"),
@@ -739,7 +758,8 @@ mod tests {
             crate::local_data::create_tables(&conn).unwrap();
             Mutex::new(conn)
         };
-        let sync = |db| sync_db(db, TOOLKIT_TABLES, &url, &session.token, &session.user, &[], true, &|_| {});
+        let (url_, session_) = (&url, &session);
+        let sync = move |db| async move { sync_db(db, TOOLKIT_TABLES, url_, &session_.token, &session_.user, &[], true, &|_| {}, &mut Vec::new()).await };
         let (desk, laptop) = (toolkit(), toolkit());
         assert!(sync(&desk).await.is_ok());
         assert!(sync(&laptop).await.is_ok());
@@ -770,7 +790,8 @@ mod tests {
             return;
         };
         let gantt = || Mutex::new(crate::gantt_db::initialize(std::path::Path::new(":memory:")).unwrap());
-        let sync = |db| sync_db(db, GANTT_TABLES, &url, &session.token, &session.user, &[], true, &|_| {});
+        let (url_, session_) = (&url, &session);
+        let sync = move |db| async move { sync_db(db, GANTT_TABLES, url_, &session_.token, &session_.user, &[], true, &|_| {}, &mut Vec::new()).await };
         let (desk, laptop) = (gantt(), gantt());
         assert!(sync(&desk).await.is_ok());
         assert!(sync(&laptop).await.is_ok());

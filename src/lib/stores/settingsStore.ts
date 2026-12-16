@@ -101,6 +101,8 @@ interface Settings {
   // Team server
   /** The team server this computer signs in to, as `http://host:port`. Empty for none. The sign-in itself is in Credential Manager. */
   teamServerUrl: string;
+  /** A Windows notification when someone assigns you a task in a shared Gantt chart. The notice in the app shows either way. */
+  teamAssignedNotifications: boolean;
 
   // Sticky Notes
   notesFontFamily: string;
@@ -204,6 +206,7 @@ const defaultSettings: Settings = {
 
   // Team server
   teamServerUrl: '',
+  teamAssignedNotifications: true,
 
   // Sticky Notes
   notesFontFamily: 'Segoe Print',

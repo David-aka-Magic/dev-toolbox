@@ -4,7 +4,7 @@
   import { settings } from '$lib/stores/settingsStore';
   import Modal from '../ui/Modal.svelte';
   import ItemHistory from '../layout/ItemHistory.svelte';
-  import { historyAvailable } from '$lib/stores/teamServerStore';
+  import { chartMemberNames, historyAvailable } from '$lib/stores/teamServerStore';
   import {
     tasks, createTask, updateTask, deleteTask, deleteQuestion,
     type GanttTask, type GanttTaskInput,
@@ -59,6 +59,8 @@
   let notes      = $state('');
   let saving     = $state(false);
   let showHistory = $state(false);
+  /** Who "Assigned to" suggests: the members of the shared project the chart is in. */
+  let members    = $state<string[]>([]);
   let error      = $state('');
 
   // ─── Sync when opened ────────────────────────────────────────────────────────
@@ -79,6 +81,11 @@
       assignedTo = task?.assigned_to    ?? '';
       notes      = task?.notes          ?? '';
       error      = '';
+      members    = [];
+      const chart = projectId;
+      chartMemberNames(chart).then((names) => {
+        if (open && projectId === chart) members = names;
+      });
     }
   });
 
@@ -269,7 +276,18 @@
 
     <label>
       <span>Assigned To</span>
-      <input type="text" bind:value={assignedTo} placeholder="Name or email" />
+      <input
+        type="text"
+        bind:value={assignedTo}
+        placeholder={members.length ? 'A member’s username' : 'Name or email'}
+        list={members.length ? 'task-assignees' : undefined}
+      />
+      {#if members.length}
+        <datalist id="task-assignees">
+          {#each members as name (name)}<option value={name}></option>{/each}
+        </datalist>
+        <small class="hint">Their username lets them know it’s theirs when it syncs.</small>
+      {/if}
     </label>
 
     <label>
@@ -324,6 +342,11 @@
     color: var(--text-muted);
     text-transform: uppercase;
     letter-spacing: 0.04em;
+  }
+
+  .hint {
+    font-size: 0.74rem;
+    color: var(--text-muted);
   }
 
   input[type="text"],

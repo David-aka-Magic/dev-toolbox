@@ -12,6 +12,7 @@ mod project_db;
 mod local_data;
 mod sync_track;
 mod team_history;
+mod team_notify;
 mod team_share;
 mod sync_store;
 mod data_backup;
