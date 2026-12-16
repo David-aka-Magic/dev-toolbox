@@ -7,6 +7,7 @@
     createInvite,
     leaveSharedProject,
     listInvites,
+    lastSeenText,
     listMembers,
     removeMember,
     setMemberRole,
@@ -54,6 +55,15 @@
   // Read when the window opens on a shared project, and when it becomes shared.
   $effect(() => {
     if (shared?.id) void load();
+  });
+
+  // Who's online changes while the window is open: asked again as often as the app syncs.
+  $effect(() => {
+    if (!shared?.id) return;
+    const timer = setInterval(() => {
+      listMembers(projectId).then((list) => (members = list)).catch(() => {});
+    }, 30_000);
+    return () => clearInterval(timer);
   });
 
   async function run(work: () => Promise<unknown>) {
@@ -143,13 +153,19 @@
 <div class="sharing">
 {#if shared}
   <p class="hint">
-    Shared on the team server. You're {owner ? 'its owner' : `an ${shared.role}`}. It and its Gantt charts sync with everyone
-    in it{shared.role === 'viewer' ? '. As a viewer you can look and run its saved commands. Changes you make to it here are put back at the next sync' : ''}.
+    Shared on the team server. You're {owner ? 'its owner' : shared.role === 'editor' ? 'an editor' : 'a viewer'}. It, its Gantt charts and its saved
+    commands sync with everyone in it. A green dot means their app is open now{shared.role === 'viewer' ? '. As a viewer you can look and run its saved commands. Changes you make to it here are put back at the next sync' : ''}.
   </p>
 
   <ul class="people" aria-label="Who's in it">
     {#each members as member (member.user_id)}
       <li>
+        <span
+          class="dot"
+          class:on={member.online}
+          title={member.online ? 'Online now' : lastSeenText(member.last_seen)}
+          aria-label={member.online ? 'Online now' : lastSeenText(member.last_seen)}
+        ></span>
         <span class="name">{member.username}{member.user_id === me ? ' (you)' : ''}</span>
         {#if owner}
           <select
@@ -250,6 +266,18 @@
   }
   .people li + li {
     border-top: 1px solid var(--border);
+  }
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1px solid var(--text-muted);
+    box-sizing: border-box;
+  }
+  .dot.on {
+    border-color: #22c55e;
+    background: #22c55e;
   }
   .name {
     flex: 1;

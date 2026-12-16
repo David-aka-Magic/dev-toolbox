@@ -1,6 +1,6 @@
 # Team Server: Design Plan
 
-Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing. Saved commands can be shared in a project, with the check before running.
+Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing. Saved commands can be shared in a project, with the check before running, and the app shows who's online.
 
 ## 1. Goal
 
@@ -191,7 +191,7 @@ Ticked items are done.
 - [ ] Exporting a project from one server and importing it onto another.
 - [x] Saved commands with the "check before running" rule. A command joins a project as a `command` link and is its own root, like a Gantt chart. The server sends who changed each row last (`changed_by`). `toolkit.db`'s `command_ok` keeps the text approved on this computer: written here, shared from here, or run after asking. A command in a shared project whose text isn't approved asks first; the personal space never does.
 - [ ] Encrypted secrets.
-- [ ] Who's online, as a simple dot on each project.
+- [x] Who's online, as a simple dot on each project: green next to **Shared** on the project page, and next to each person in the project's window. It comes from `sessions.last_used_at`: online means their app used the server in the last two minutes (`ONLINE_WITHIN_SECS`). The project list carries who's online, and the app passes it to the page every sync round.
 
 **Phase 3: nicer teamwork.**
 - [ ] Merging Vault notes automatically, and live updates while two people have the same note open.

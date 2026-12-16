@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use toolkit_sync::api::{
     CreateProjectRequest, InviteCreated, InviteInfo, InvitePreview, InviteSignupResponse, MemberInfo, ProjectInfo,
-    SessionResponse, INVITE_DAYS,
+    SessionResponse, INVITE_DAYS, ONLINE_WITHIN_SECS,
 };
 use toolkit_sync::Role;
 use uuid::Uuid;
@@ -65,19 +65,40 @@ async fn owner_count(db: &mut PgConnection, project_id: &str) -> Result<i64, App
         .await?)
 }
 
+/// SQL for when a user's app last used the server: their latest session that hasn't ended.
+fn last_seen_sql(user: &str) -> String {
+    format!("(SELECT max(s.last_used_at) FROM sessions s WHERE s.user_id = {user} AND s.expires_at > now())")
+}
+
+/// SQL for the usernames of a project's other members who are online, by name.
+fn online_sql(project: &str, me: &str) -> String {
+    format!(
+        "ARRAY(SELECT u.username FROM members o JOIN users u ON u.id = o.user_id
+                WHERE o.project_id = {project} AND o.user_id <> {me}
+                  AND {} > now() - make_interval(secs => {ONLINE_WITHIN_SECS})
+                ORDER BY u.username)",
+        last_seen_sql("o.user_id")
+    )
+}
+
+type MemberRow = (Uuid, String, String, DateTime<Utc>, Option<DateTime<Utc>>, bool);
+
+type ProjectRow = (String, String, String, i64, DateTime<Utc>, Vec<String>);
+
+fn to_info((id, name, role, member_count, created_at, online): ProjectRow) -> Result<ProjectInfo, AppError> {
+    let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
+    Ok(ProjectInfo { id, name, role, member_count, created_at, online })
+}
+
 async fn project_info(db: &mut PgConnection, project_id: &str, user: Uuid) -> Result<ProjectInfo, AppError> {
-    let row: Option<(String, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT p.id, p.name, m.role, (SELECT count(*) FROM members c WHERE c.project_id = p.id), p.created_at
+    let sql = format!(
+        "SELECT p.id, p.name, m.role, (SELECT count(*) FROM members c WHERE c.project_id = p.id), p.created_at, {}
            FROM projects p JOIN members m ON m.project_id = p.id AND m.user_id = $2
           WHERE p.id = $1",
-    )
-    .bind(project_id)
-    .bind(user)
-    .fetch_optional(&mut *db)
-    .await?;
-    let (id, name, role, member_count, created_at) = row.ok_or_else(|| AppError::Forbidden(NOT_IN_PROJECT.into()))?;
-    let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
-    Ok(ProjectInfo { id, name, role, member_count, created_at })
+        online_sql("p.id", "$2")
+    );
+    let row: Option<ProjectRow> = sqlx::query_as(&sql).bind(project_id).bind(user).fetch_optional(&mut *db).await?;
+    to_info(row.ok_or_else(|| AppError::Forbidden(NOT_IN_PROJECT.into()))?)
 }
 
 // ---------- Projects ----------
@@ -125,21 +146,15 @@ pub async fn create_project(db: &PgPool, user: Uuid, request: CreateProjectReque
 
 /// The shared projects `user` is in, by name.
 pub async fn list_projects(db: &PgPool, user: Uuid) -> Result<Vec<ProjectInfo>, AppError> {
-    let rows: Vec<(String, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT p.id, p.name, m.role, (SELECT count(*) FROM members c WHERE c.project_id = p.id), p.created_at
+    let sql = format!(
+        "SELECT p.id, p.name, m.role, (SELECT count(*) FROM members c WHERE c.project_id = p.id), p.created_at, {}
            FROM projects p JOIN members m ON m.project_id = p.id AND m.user_id = $1
           WHERE p.personal_of IS NULL
           ORDER BY lower(p.name), p.id",
-    )
-    .bind(user)
-    .fetch_all(db)
-    .await?;
-    rows.into_iter()
-        .map(|(id, name, role, member_count, created_at)| {
-            let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
-            Ok(ProjectInfo { id, name, role, member_count, created_at })
-        })
-        .collect()
+        online_sql("p.id", "$1")
+    );
+    let rows: Vec<ProjectRow> = sqlx::query_as(&sql).bind(user).fetch_all(db).await?;
+    rows.into_iter().map(to_info).collect()
 }
 
 /// Deletes a shared project from the server, with its rows, history, members
@@ -333,19 +348,19 @@ pub async fn signup_with_invite(
 pub async fn list_members(db: &PgPool, user: Uuid, project_id: &str) -> Result<Vec<MemberInfo>, AppError> {
     let mut conn = db.acquire().await?;
     access(&mut conn, project_id, user).await?;
-    let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT u.id, u.username, m.role, m.joined_at
+    let sql = format!(
+        "SELECT u.id, u.username, m.role, m.joined_at, seen.at, COALESCE(seen.at > now() - make_interval(secs => {ONLINE_WITHIN_SECS}), FALSE)
            FROM members m JOIN users u ON u.id = m.user_id
+           CROSS JOIN LATERAL (SELECT {} AS at) seen
           WHERE m.project_id = $1
           ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, u.username",
-    )
-    .bind(project_id)
-    .fetch_all(&mut *conn)
-    .await?;
+        last_seen_sql("u.id")
+    );
+    let rows: Vec<MemberRow> = sqlx::query_as(&sql).bind(project_id).fetch_all(&mut *conn).await?;
     rows.into_iter()
-        .map(|(user_id, username, role, joined_at)| {
+        .map(|(user_id, username, role, joined_at, last_seen, online)| {
             let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
-            Ok(MemberInfo { user_id, username, role, joined_at })
+            Ok(MemberInfo { user_id, username, role, joined_at, last_seen, online })
         })
         .collect()
 }
@@ -652,6 +667,52 @@ mod tests {
         // Another row's name doesn't.
         push(&db, me.id, PushRequest { project_id: project.clone(), changes: vec![change("t1", "Design")] }).await.unwrap();
         assert_eq!(list_projects(&db, me.id).await.unwrap()[0].name, "Launch v2");
+    }
+
+    /// A signed-in device for `user`, last used `minutes_ago`.
+    async fn seen(db: &PgPool, user: Uuid, minutes_ago: i32) {
+        sqlx::query(
+            "INSERT INTO sessions (id, user_id, token_hash, last_used_at, expires_at)
+             VALUES ($1, $2, $3, now() - make_interval(mins => $4), now() + interval '30 days')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(Uuid::new_v4().as_bytes().to_vec())
+        .bind(minutes_ago)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn members_whose_app_used_the_server_lately_are_online() {
+        let Some(db) = database().await else { return };
+        let (me, friend, away) = (new_user(&db).await, new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        accept_invite(&db, friend.id, &invite(&db, &me, &project, Role::Editor).await).await.unwrap();
+        accept_invite(&db, away.id, &invite(&db, &me, &project, Role::Viewer).await).await.unwrap();
+        seen(&db, me.id, 0).await;
+        seen(&db, friend.id, 0).await;
+        // An old device and a newer one: the newer one counts.
+        seen(&db, friend.id, 60).await;
+        seen(&db, away.id, 10).await;
+
+        // Everyone else who's online, not yourself.
+        assert_eq!(list_projects(&db, me.id).await.unwrap()[0].online, std::slice::from_ref(&friend.username));
+        assert_eq!(list_projects(&db, friend.id).await.unwrap()[0].online, std::slice::from_ref(&me.username));
+
+        let members = list_members(&db, me.id, &project).await.unwrap();
+        let online: Vec<(&str, bool, bool)> =
+            members.iter().map(|m| (m.username.as_str(), m.online, m.last_seen.is_some())).collect();
+        assert!(online.contains(&(me.username.as_str(), true, true)));
+        assert!(online.contains(&(friend.username.as_str(), true, true)));
+        assert!(online.contains(&(away.username.as_str(), false, true)));
+
+        // Signed out everywhere: not online, and never seen as far as the server knows now.
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(friend.id).execute(&db).await.unwrap();
+        assert!(list_projects(&db, me.id).await.unwrap()[0].online.is_empty());
+        let friend_row = list_members(&db, me.id, &project).await.unwrap().into_iter().find(|m| m.user_id == friend.id).unwrap();
+        assert_eq!((friend_row.online, friend_row.last_seen), (false, None));
     }
 
     #[tokio::test]

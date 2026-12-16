@@ -64,6 +64,8 @@ export interface SharedProject {
   role: Role;
   member_count: number;
   created_at: string;
+  /** The other members whose app is open now, by username. */
+  online: string[];
 }
 
 /** The shared projects the signed-in account is in. Empty when signed out or offline. */
@@ -133,6 +135,22 @@ export interface Member {
   username: string;
   role: Role;
   joined_at: string;
+  /** When their app last used the server, on any computer. Null when they're signed out everywhere. */
+  last_seen: string | null;
+  /** Whether their app is open now. */
+  online: boolean;
+}
+
+/** Like "5 minutes ago", for when someone was last online. */
+export function lastSeenText(when: string | null): string {
+  if (!when) return 'Not signed in';
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(when).getTime()) / 60000));
+  if (minutes < 2) return 'Last seen just now';
+  if (minutes < 60) return `Last seen ${minutes} minutes ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `Last seen ${hours} hour${hours === 1 ? '' : 's'} ago`;
+  const days = Math.round(hours / 24);
+  return `Last seen ${days} day${days === 1 ? '' : 's'} ago`;
 }
 
 export function listMembers(projectId: string): Promise<Member[]> {
@@ -278,6 +296,8 @@ export function watchTeamServer(): () => void {
     listen('gantt-changed', () => {
       reloadGantt().catch((e) => console.error('Could not reload Gantt charts after a sync:', e));
     }),
+    // The shared projects, with who's online in each, as of each sync round.
+    listen<SharedProject[]>('team-projects', ({ payload }) => sharedProjects.set(payload)),
     // A viewer's changes to a shared project, which the server would refuse, were put back.
     listen<{ project: string; count: number }[]>('team-sync-put-back', ({ payload }) => {
       for (const { project, count } of payload) {

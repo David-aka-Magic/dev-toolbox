@@ -254,6 +254,8 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
     // Asked every round, so that leaving a project, or its deletion, is noticed.
     let request = team_server::client().get(format!("{url}/api/projects")).bearer_auth(&saved.token);
     let projects: Vec<ProjectInfo> = team_server::send(request).await.map_err(|e| Stop::from_call(e, url))?;
+    // The page shows who's online from it, so it's passed on every round.
+    let _ = app.emit("team-projects", &projects);
     let in_projects: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
     let viewing: Vec<String> = projects.iter().filter(|p| p.role == Role::Viewer).map(|p| p.id.clone()).collect();
     *shared.viewing.lock().unwrap() = viewing.clone();

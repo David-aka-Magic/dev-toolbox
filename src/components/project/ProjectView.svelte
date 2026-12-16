@@ -341,9 +341,14 @@
             <button
               class="shared"
               onclick={() => edit(project.id)}
-              title="Shared on the team server: it and its Gantt charts sync with everyone in it. Click for more."
+              title={[
+                'Shared on the team server: it, its Gantt charts and its saved commands sync with everyone in it.',
+                shared.online.length ? `Online now: ${shared.online.join(', ')}` : '',
+                'Click for more.',
+              ].filter(Boolean).join('\n')}
             >
-              Shared{shared.member_count > 1 ? ` · ${shared.member_count} people` : ''}
+              {#if shared.online.length}<span class="online-dot" aria-label="{shared.online.length} online"></span>{/if}
+              Shared{shared.member_count > 1 ? ` · ${shared.member_count} people` : ''}{shared.online.length ? ` · ${shared.online.length} online` : ''}
             </button>
           {/if}
         </h1>
@@ -531,6 +536,15 @@
     display: flex;
     align-items: center;
     gap: 10px;
+  }
+  .online-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: #22c55e;
+    vertical-align: 1px;
   }
   .shared {
     font-size: 11px;

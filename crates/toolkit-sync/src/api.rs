@@ -154,7 +154,14 @@ pub struct ProjectInfo {
     pub role: crate::Role,
     pub member_count: i64,
     pub created_at: DateTime<Utc>,
+    /// The other members who are online now (see `ONLINE_WITHIN_SECS`), by username.
+    #[serde(default)]
+    pub online: Vec<String>,
 }
+
+/// Someone counts as online while their app has used the server this recently.
+/// The app syncs at least every 30 seconds while it's open.
+pub const ONLINE_WITHIN_SECS: i64 = 120;
 
 /// `POST /api/projects/{id}/invites`: a new invite code, for owners.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +235,12 @@ pub struct MemberInfo {
     pub username: String,
     pub role: crate::Role,
     pub joined_at: DateTime<Utc>,
+    /// When their app last used the server, on any of their computers.
+    #[serde(default)]
+    pub last_seen: Option<DateTime<Utc>>,
+    /// Whether that was within `ONLINE_WITHIN_SECS`, by the server's clock.
+    #[serde(default)]
+    pub online: bool,
 }
 
 /// `PUT /api/projects/{id}/members/{user_id}`: gives a member another role, for owners.
