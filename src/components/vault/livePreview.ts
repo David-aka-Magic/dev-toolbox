@@ -46,6 +46,8 @@ export type LivePreviewOptions = {
   movePicture?: (from: number, source: string) => void;
   /** Shows a picture larger, to zoom in on. */
   viewPicture: (src: string, name: string) => void;
+  /** What to say about a picture that can't be shown, instead of "Picture not found", if anything. */
+  missingPicture?: (written: string) => string | null;
   /** What to show after a checklist item that's a task in the Planner. */
   taskChip: (id: string) => TaskChip;
   openTask: (id: string) => void;
@@ -209,7 +211,7 @@ class ImageWidget extends WidgetType {
     holder.className = 'cm-image';
     const notFound = () => {
       holder.className = 'cm-image-missing';
-      holder.textContent = `Picture not found: ${this.written}`;
+      holder.textContent = this.options.missingPicture?.(this.written) ?? `Picture not found: ${this.written}`;
       view.requestMeasure();
     };
     if (!this.src) {

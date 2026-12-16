@@ -23,7 +23,11 @@
 //! - In a project this account can only look at, nothing goes from the files to
 //!   the rows, and only files left as they were are written.
 //!
-//! Pictures and other files don't sync yet: only `.md` notes up to [`MAX_NOTE_BYTES`].
+//! Pictures don't sync, on purpose: the server never holds images, so nobody
+//! running one has to look after them. Only `.md` notes up to [`MAX_NOTE_BYTES`]
+//! sync, and a note with a picture written into its text (`data:image/...`) is
+//! left out until it's taken out: see [`holds_picture`]. Pictures go in shared
+//! notes as links to wherever they're kept instead.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -37,6 +41,13 @@ use crate::vault;
 
 /// Bigger notes aren't synced: they stay on the computer.
 pub const MAX_NOTE_BYTES: u64 = 1024 * 1024;
+
+/// Whether a note's text has a picture written into it, as `![](data:image/png;base64,...)`.
+/// Such a note doesn't sync, and one from the server isn't written here, so a
+/// picture can't travel inside the text either.
+pub fn holds_picture(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("data:image/")
+}
 
 /// A note's row ID: the same on every computer, from its node's link and its
 /// path in it, so a note made on two computers at once is one note.
@@ -52,6 +63,8 @@ pub struct Reconciled {
     pub rows: usize,
     /// Files written, made or sent to the Recycle Bin: the page should read the vault again.
     pub files: usize,
+    /// Notes left out because they have a picture in their text, by path in the vault.
+    pub with_pictures: Vec<String>,
 }
 
 /// A note's path is relative and stays in its node: no hidden folders, nothing
@@ -82,7 +95,7 @@ fn notes_in(dir: &Path) -> (BTreeMap<String, String>, Vec<String>) {
             } else if safe_path(&path, true) {
                 let small = entry.metadata().map(|m| m.len() <= MAX_NOTE_BYTES).unwrap_or(false);
                 match fs::read_to_string(entry.path()) {
-                    Ok(text) if small => {
+                    Ok(text) if small && !holds_picture(&text) => {
                         notes.insert(path, text);
                     }
                     _ => unreadable.push(path),
@@ -240,6 +253,12 @@ pub fn reconcile(conn: &Connection, root: &Path, viewing: &[String], me: &str) -
             continue;
         }
         let (mut files, unreadable) = notes_in(&dir);
+        for path in &unreadable {
+            let text = fs::read_to_string(dir.join(path)).unwrap_or_default();
+            if holds_picture(&text) {
+                done.with_pictures.push(format!("{folder}/{path}"));
+            }
+        }
 
         // Text that lost a conflict on the server, saved beside its note.
         let lost: Vec<(i64, String, String, bool)> = db(conn
@@ -259,7 +278,7 @@ pub fn reconcile(conn: &Connection, root: &Path, viewing: &[String], me: &str) -
         }
 
         for row in &rows {
-            if !safe_path(&row.path, true) || unreadable.contains(&row.path) {
+            if !safe_path(&row.path, true) || unreadable.contains(&row.path) || holds_picture(&row.content) {
                 continue;
             }
             let on_disk = disk.get(&row.id);
@@ -357,6 +376,34 @@ pub fn reconcile(conn: &Connection, root: &Path, viewing: &[String], me: &str) -
     Ok(done)
 }
 
+/// A folder of the vault whose notes sync, for the page.
+#[derive(Debug, serde::Serialize)]
+pub struct SyncedFolder {
+    /// Where it is in the vault on this computer.
+    pub folder: String,
+    pub project_id: String,
+    /// It syncs with a shared project, not only between this account's computers.
+    pub shared: bool,
+}
+
+/// The folders of the vault whose notes sync, as of the last reconcile.
+pub fn synced_folders(conn: &Connection) -> rusqlite::Result<Vec<SyncedFolder>> {
+    sync_store::prepare(conn)?;
+    let rows: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT f.path, l.project_id FROM vault_folders f JOIN project_links l ON l.id = f.link_id
+              WHERE l.kind = 'vault-node'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    rows.into_iter()
+        .map(|(folder, project_id)| {
+            let shared = sync_store::space_of(conn, &project_id)? != PERSONAL;
+            Ok(SyncedFolder { folder, project_id, shared })
+        })
+        .collect()
+}
+
 /// Whether any of `open`, paths in the vault, is a note of a node linked to a
 /// shared project.
 pub fn open_in_shared(conn: &Connection, open: &[String]) -> rusqlite::Result<bool> {
@@ -417,6 +464,7 @@ mod tests {
             let after = reconcile(&self.db, &self.vault, &self.viewing, self.me).unwrap();
             done.rows += after.rows;
             done.files += after.files;
+            done.with_pictures = after.with_pictures;
             done
         }
 
@@ -632,6 +680,33 @@ mod tests {
         owner.sync(&mut server);
         friend.sync(&mut server);
         assert_eq!(friend.read("Team/ideas/later.md").unwrap(), "decided\n");
+    }
+
+    #[test]
+    fn a_note_with_a_picture_in_its_text_doesnt_sync_until_its_taken_out() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Pc::new("me"), Pc::new("me"));
+        team(&desk);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        let picture = "one\n![](data:image/png;base64,iVBORw0KGgo=)\nthree\n";
+        desk.write("Team/plan.md", picture);
+        desk.write("Team/photo.md", "![](DATA:IMAGE/jpeg;base64,/9j/)\n");
+        let done = desk.sync(&mut server);
+        assert_eq!(done.with_pictures, ["Team/photo.md", "Team/plan.md"]);
+        assert_eq!(desk.pending(), 0);
+        laptop.sync(&mut server);
+        // The old text stays on the other computer, and the new note doesn't come.
+        assert_eq!(laptop.read("Team/plan.md").unwrap(), "one\ntwo\nthree\n");
+        assert_eq!(laptop.read("Team/photo.md"), None);
+        // Nothing was taken for deleted, here or there.
+        assert_eq!(desk.read("Team/plan.md").unwrap(), picture);
+
+        desk.write("Team/plan.md", "one\n![](https://example.com/p.png)\nthree\n");
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        assert_eq!(laptop.read("Team/plan.md").unwrap(), "one\n![](https://example.com/p.png)\nthree\n");
     }
 
     #[test]

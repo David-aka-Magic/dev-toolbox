@@ -12,7 +12,8 @@ import { settings } from './settingsStore';
 import { refreshProjects } from './projectStore';
 import { reloadAfterSync as reloadGantt } from './ganttStore';
 import { showNotice } from './noticeStore';
-import { loadVault, tabPath, vaultFolder, vaultLayout, vaultRoot } from './vaultStore';
+import { goTo } from '$lib/commands/goTo';
+import { loadVault, openNote, tabPath, vaultFolder, vaultLayout, vaultRoot } from './vaultStore';
 
 export type ConnectionState = 'signedOut' | 'connected' | 'offline' | 'problem';
 
@@ -330,7 +331,10 @@ export function watchTeamServer(): () => void {
       reloadGantt().catch((e) => console.error('Could not reload Gantt charts after a sync:', e));
     }),
     // The shared projects, with who's online in each, as of each sync round.
-    listen<SharedProject[]>('team-projects', ({ payload }) => sharedProjects.set(payload)),
+    listen<SharedProject[]>('team-projects', ({ payload }) => {
+      sharedProjects.set(payload);
+      void refreshVaultFolders();
+    }),
     // A viewer's changes to a shared project, which the server would refuse, were put back.
     listen<{ project: string; count: number }[]>('team-sync-put-back', ({ payload }) => {
       for (const { project, count } of payload) {
@@ -338,12 +342,37 @@ export function watchTeamServer(): () => void {
         showNotice({ text: `You're a viewer, so ${changes} made on this computer went back to how the team server has it in`, about: project });
       }
     }),
+    // Notes with a picture written into their text don't sync: the server keeps no pictures.
+    listen<string[]>('vault-sync-pictures', ({ payload }) => {
+      if (!payload.length) return;
+      const name = (path: string) => path.split('/').pop()?.replace(/\.md$/i, '') ?? path;
+      const first = payload[0];
+      showNotice(
+        {
+          text:
+            payload.length === 1
+              ? "Has a picture written into its text, so it won't sync until that's taken out. Pictures don't sync; link to one instead:"
+              : `${payload.length} notes have a picture written into their text, so they won't sync until it's taken out. The first is`,
+          about: name(first),
+          action: {
+            label: 'Open',
+            run: () => {
+              goTo('vault');
+              return openNote(first);
+            },
+          },
+        },
+        { stays: true },
+      );
+    }),
     // Notes of linked Vault nodes that came from the server were written to their files.
     listen('vault-synced', () => {
       if (get(vaultRoot)) loadVault().catch((e) => console.error('Could not reload the vault after a sync:', e));
+      void refreshVaultFolders();
     }),
   ];
   const stopVault = watchVaultForSync();
+  void refreshVaultFolders();
   return () => {
     clearInterval(timer);
     window.removeEventListener('focus', checkAndSync);
@@ -351,6 +380,31 @@ export function watchTeamServer(): () => void {
     for (const stop of unlisten) void stop.then((f) => f());
     stopVault();
   };
+}
+
+/** A folder of the vault whose notes sync (vault_sync.rs's `SyncedFolder`). */
+export interface SyncedVaultFolder {
+  /** Where it is in the vault on this computer. */
+  folder: string;
+  project_id: string;
+  /** It syncs with a shared project, not only between your own computers. */
+  shared: boolean;
+}
+
+/** The folders of the vault whose notes sync. Pictures in them don't. */
+export const syncedVaultFolders = writable<SyncedVaultFolder[]>([]);
+
+export async function refreshVaultFolders(): Promise<void> {
+  try {
+    syncedVaultFolders.set(await invoke<SyncedVaultFolder[]>('team_vault_folders'));
+  } catch (e) {
+    console.error('Could not list the synced Vault folders:', e);
+  }
+}
+
+/** The synced folder a note (by path in the vault) is in, if any. */
+export function syncedFolderOf(path: string, folders: SyncedVaultFolder[] = get(syncedVaultFolders)): SyncedVaultFolder | undefined {
+  return folders.find((f) => path.startsWith(`${f.folder}/`));
 }
 
 /**

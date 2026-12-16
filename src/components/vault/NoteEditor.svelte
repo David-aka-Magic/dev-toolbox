@@ -31,6 +31,9 @@
   import { tasks } from '$lib/stores/plannerStore';
   import { openTask, sendItemToPlanner, taskChip } from '$lib/stores/vaultTaskLinks';
   import { derived, get } from 'svelte/store';
+  import { syncedFolderOf } from '$lib/stores/teamServerStore';
+  import { projects } from '$lib/stores/projectStore';
+  import { confirmAction } from '$lib/utils/confirmDialog';
 
   const SAVE_DELAY_MS = 600;
   /** Marks a change that came from the file, so it doesn't need saving to it. */
@@ -236,8 +239,23 @@
     return file.name.replace(/[\\/:*?"<>|[\]#^]/g, '-').replace(/^[. ]+/, '');
   }
 
+  /**
+   * Pictures don't sync, so one added to a shared note would only show here. Says so,
+   * and suggests a link instead. Gives back whether to add it anyway.
+   */
+  async function pictureStaysHere(): Promise<boolean> {
+    const folder = shown ? syncedFolderOf(shown) : undefined;
+    if (!folder?.shared) return true;
+    const project = get(projects).find((p) => p.id === folder.project_id)?.name ?? 'this project';
+    return confirmAction(
+      `Pictures don't sync, so the others in ${project} won't see this one. To share it, put it somewhere you all can open, like a shared drive or a picture host, and paste its link here: a link to a picture shows as the picture.`,
+      { title: 'This picture stays on your computer', confirm: 'Keep it just for me', cancel: 'Cancel', safe: true },
+    );
+  }
+
   /** Saves pictures into the vault and adds them to the note where the cursor is. */
   async function addImages(files: File[]) {
+    if (!(await pictureStaysHere())) return;
     try {
       const added: string[] = [];
       for (const file of files) {
@@ -255,10 +273,46 @@
     }
   }
 
+  /**
+   * A link to a picture, as pasted: an address ending in a picture's extension, or on
+   * i.imgur.com. Shared notes take pictures as links, since pictures don't sync.
+   */
+  function pictureLink(text: string): string | null {
+    const url = text.trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) return null;
+    let address: URL;
+    try {
+      address = new URL(url);
+    } catch {
+      return null;
+    }
+    const picture = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(address.pathname) || address.hostname === 'i.imgur.com';
+    return picture ? url : null;
+  }
+
+  /** Pastes a picture's link as the picture, unless it's going inside a link being written. */
+  function pastePictureLink(editor: EditorView, text: string): boolean {
+    const url = pictureLink(text);
+    if (!url) return false;
+    const { from, to } = editor.state.selection.main;
+    const before = editor.state.sliceDoc(Math.max(0, from - 1), from);
+    if (before === '(' || before === '<' || before === '[') return false;
+    const insert = `![](${/[()\s]/.test(url) ? `<${url}>` : url})`;
+    editor.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.paste' });
+    return true;
+  }
+
   const pictureEvents = EditorView.domEventHandlers({
-    paste(event) {
+    paste(event, editor) {
       const files = imagesIn(event.clipboardData);
-      if (!files.length) return false;
+      if (!files.length) {
+        const text = event.clipboardData?.getData('text/plain') ?? '';
+        if (pastePictureLink(editor, text)) {
+          event.preventDefault();
+          return true;
+        }
+        return false;
+      }
       event.preventDefault();
       addImages(files);
       return true;
@@ -295,6 +349,12 @@
     runsRightAway: () => get(settings).vaultRunPressEnter,
     movePicture,
     viewPicture: (src, name) => pictureToView.set({ src, name }),
+    // In a synced note, a picture that isn't here was most likely added on another computer.
+    missingPicture: (written) => {
+      if (!shown || !syncedFolderOf(shown) || /^<?(https?:|data:)/i.test(written)) return null;
+      const name = written.replace(/^<(.*)>$/, '$1').split(/[\\/]/).pop();
+      return `${name} isn't on this computer. Pictures don't sync, so only whoever added it sees it. Linking to a picture shows it for everyone.`;
+    },
     taskChip,
     openTask: (id) => {
       openTask(id).catch((e) => onerror(e instanceof Error ? e.message : String(e)));

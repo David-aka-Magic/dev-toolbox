@@ -248,6 +248,7 @@ pub fn run() {
             team_sync::team_sync_now,
             team_sync::team_sync_set_vault,
             team_sync::team_sync_open_notes,
+            team_sync::team_vault_folders,
             team_sync::team_sync_status,
             team_history::team_item_history,
             team_history::team_put_back,

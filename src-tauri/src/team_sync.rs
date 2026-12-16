@@ -14,7 +14,8 @@
 //! `team-sync-status` with a [`SyncStatus`], `projects-changed` when rows from the
 //! server changed what's in projects.db, `saved-data-changed` with the lists of
 //! toolkit.db that changed, like `["command"]`, `gantt-changed` for gantt.db, and
-//! `vault-synced` when note files in the vault were written from the server.
+//! `vault-synced` when note files in the vault were written from the server, and
+//! `vault-sync-pictures` with the notes newly left out for a picture in their text.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -101,6 +102,8 @@ struct Shared {
     open_notes: Mutex<Vec<String>>,
     /// The signed-in username, as of the last round.
     me: Mutex<Option<String>>,
+    /// The notes last said to be left out for having a picture in their text.
+    with_pictures: Mutex<Vec<String>>,
 }
 
 /// The sync loop's state, managed by Tauri.
@@ -158,6 +161,13 @@ pub fn team_sync_set_vault(sync: tauri::State<'_, TeamSync>, root: Option<String
 #[tauri::command]
 pub fn team_sync_open_notes(sync: tauri::State<'_, TeamSync>, paths: Vec<String>) {
     *sync.0.open_notes.lock().unwrap() = paths;
+}
+
+/// The folders of the vault whose notes sync, and whether each is shared.
+#[tauri::command]
+pub fn team_vault_folders(app: AppHandle) -> Result<Vec<vault_sync::SyncedFolder>, String> {
+    let conn = app.state::<ProjectDb>().inner().0.lock().unwrap();
+    vault_sync::synced_folders(&conn).map_err(|e| e.to_string())
 }
 
 /// Sync now, such as when the window comes back into focus or after signing in.
@@ -347,10 +357,20 @@ fn reconcile_vault(app: &AppHandle, shared: &Shared) {
     let viewing = shared.viewing.lock().unwrap().clone();
     let conn = app.state::<ProjectDb>().inner().0.lock().unwrap();
     match vault_sync::reconcile(&conn, &root, &viewing, &me) {
-        Ok(done) if done.files > 0 => {
-            let _ = app.emit("vault-synced", ());
+        Ok(done) => {
+            if done.files > 0 {
+                let _ = app.emit("vault-synced", ());
+            }
+            // Said once each time the list changes, not every few seconds.
+            let mut told = shared.with_pictures.lock().unwrap();
+            if *told != done.with_pictures {
+                let new: Vec<&String> = done.with_pictures.iter().filter(|p| !told.contains(p)).collect();
+                if !new.is_empty() {
+                    let _ = app.emit("vault-sync-pictures", new);
+                }
+                *told = done.with_pictures;
+            }
         }
-        Ok(_) => {}
         Err(e) => log::warn!("team sync: Vault notes: {e}"),
     }
 }

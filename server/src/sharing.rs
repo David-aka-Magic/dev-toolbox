@@ -281,6 +281,7 @@ pub async fn import_project(db: &PgPool, user: Uuid, export: ProjectExport) -> R
         .execute(&mut *tx)
         .await?;
     for row in &export.items {
+        crate::sync::check_no_pictures(&row.kind, &row.item.fields)?;
         let seq: i64 = sqlx::query_scalar(
             "INSERT INTO changes (project_id, kind, item_id, fields, base_version, new_version, deleted, made_by, applied, overruled)
              VALUES ($1, $2, $3, $4, 0, $5, $6, $7, TRUE, '[]')

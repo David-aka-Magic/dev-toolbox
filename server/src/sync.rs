@@ -46,8 +46,25 @@ pub(crate) fn check_row(kind: &str, id: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// The server holds no pictures, so whoever runs it never has to look after
+/// any: a Vault note with one written into its text (`data:image/...`) is
+/// refused. The app leaves such notes out before sending (vault_sync.rs), so
+/// only an app changed to send them anyway meets this.
+pub(crate) fn check_no_pictures(kind: &str, fields: &Fields) -> Result<(), AppError> {
+    let has_picture = |v: &serde_json::Value| v.as_str().is_some_and(|t| t.to_ascii_lowercase().contains("data:image/"));
+    if kind == "vault_notes" && fields.values().any(has_picture) {
+        return Err(AppError::bad_request(
+            "This server doesn't keep pictures, and a note had one written into its text. Link to the picture instead.",
+        ));
+    }
+    Ok(())
+}
+
 fn check_change(change: &Change) -> Result<(), AppError> {
     check_row(&change.kind, &change.id)?;
+    if let Op::Upsert { fields } = &change.op {
+        check_no_pictures(&change.kind, fields)?;
+    }
     if change.base_version < 0 {
         return Err(AppError::bad_request("A change can't be based on a version below 0."));
     }
@@ -478,6 +495,22 @@ mod tests {
         send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design" }))]).await.unwrap();
         let query = HistoryQuery { project_id: me.personal_project_id.clone(), kind: "gantt_tasks".into(), id: "t1".into() };
         assert!(matches!(history(&db, stranger.id, query).await, Err(AppError::Forbidden(_))));
+    }
+
+    #[tokio::test]
+    async fn notes_with_pictures_in_their_text_are_refused() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let note = |text: &str| Change {
+            kind: "vault_notes".into(),
+            id: "n1".into(),
+            base_version: 0,
+            made_at: at(0),
+            op: Op::Upsert { fields: json!({ "path": "a.md", "content": text }).as_object().unwrap().clone() },
+        };
+        let refused = send(&db, &me, vec![note("![](Data:Image/png;base64,AAAA)")]).await;
+        assert!(matches!(refused, Err(AppError::BadRequest(_))));
+        send(&db, &me, vec![note("![](https://example.com/a.png)")]).await.unwrap();
     }
 
     #[tokio::test]
