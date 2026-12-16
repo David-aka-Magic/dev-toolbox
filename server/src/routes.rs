@@ -26,7 +26,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .route("/api/me", get(me))
-        .route("/api/sync/push", post(push))
+        .route("/api/sync/push", post(push).layer(DefaultBodyLimit::max(PUSH_LIMIT)))
         .route("/api/sync/pull", get(pull))
         .route("/api/sync/history", get(history))
         .route("/api/projects", get(list_projects).post(create_project))
@@ -130,6 +130,10 @@ async fn logout(State(state): State<AppState>, auth: AuthUser) -> Result<StatusC
 async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Json<UserInfo>, AppError> {
     Ok(Json(get_user(&state.db, auth.user_id).await?))
 }
+
+/// How big a push can be. Vault notes can be up to 1 MB each; the app sends
+/// at most a few MB at once (`PUSH_BYTES` in team_sync.rs).
+const PUSH_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Sends changes to rows of a project. See `sync::push`.
 async fn push(State(state): State<AppState>, auth: AuthUser, Body(req): Body<PushRequest>) -> Result<Json<PushResponse>, AppError> {

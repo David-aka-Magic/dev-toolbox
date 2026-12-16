@@ -408,13 +408,20 @@ export function noteText(path: string): string | null {
   return get(vaultNotes).find((note) => note.path === path)?.content ?? null;
 }
 
-/** Writes what's in the editor, keeping the file's line endings. */
-export async function saveNote(path: string, editorText: string) {
+/**
+ * Writes what's in the editor, keeping the file's line endings, and gives back what was
+ * saved. `base` is the file's text the editing started from. If the file has changed
+ * since, as when a sync brought a teammate's edit, the two are merged rather than this
+ * replacing it, and the merge is what's saved.
+ */
+export async function saveNote(path: string, editorText: string, base: string | null = noteText(path)): Promise<string> {
   const old = noteText(path);
   const text = editorTextToFileText(editorText, old === null ? '\n' : detectLineEnding(old));
-  if (text === old) return;
-  await invoke('vault_write_note', { root: get(vaultRoot), path, content: text });
-  vaultNotes.update((notes) => notes.map((note) => (note.path === path ? { ...note, content: text } : note)));
+  if (text === old && text === base) return text;
+  const saved = await invoke<string>('vault_write_note', { root: get(vaultRoot), path, content: text, expected: base });
+  vaultNotes.update((notes) => notes.map((note) => (note.path === path ? { ...note, content: saved } : note)));
+  if (saved !== text) openNoteVersion.update((version) => version + 1);
+  return saved;
 }
 
 /**

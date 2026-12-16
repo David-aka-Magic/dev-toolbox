@@ -38,6 +38,7 @@ mod audio_edit;
 mod video_edit;
 mod team_server;
 mod team_sync;
+mod vault_sync;
 
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -245,6 +246,8 @@ pub fn run() {
             team_server::team_server_status,
             team_sync::team_sync_set_server,
             team_sync::team_sync_now,
+            team_sync::team_sync_set_vault,
+            team_sync::team_sync_open_notes,
             team_sync::team_sync_status,
             team_history::team_item_history,
             team_history::team_put_back,

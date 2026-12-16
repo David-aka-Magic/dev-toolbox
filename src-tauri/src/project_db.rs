@@ -82,10 +82,40 @@ pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
             link_id TEXT PRIMARY KEY REFERENCES project_links(id) ON DELETE CASCADE,
             path    TEXT NOT NULL
         );
+
+        -- The notes in Vault nodes linked to a project, so they sync like the rest
+        -- (vault_sync.rs keeps them in step with the files). `path` is relative to
+        -- the node.
+        CREATE TABLE IF NOT EXISTS vault_notes (
+            id         TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            link_id    TEXT NOT NULL REFERENCES project_links(id) ON DELETE CASCADE,
+            path       TEXT NOT NULL,
+            content    TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_vn_link ON vault_notes(link_id);
+
+        -- The text each synced note's file had when it was last read or written
+        -- here: what tells an edit made in the file from one that came from the
+        -- server. Not synced, and kept apart so that writing it isn't an edit.
+        CREATE TABLE IF NOT EXISTS vault_disk (
+            note_id TEXT PRIMARY KEY,
+            link_id TEXT NOT NULL,
+            text    TEXT NOT NULL
+        );
+
+        -- Which folder of the vault a linked node's notes are in on this computer.
+        -- Not synced: a node renamed on another computer doesn't move it here, and a
+        -- node that came from elsewhere goes beside a folder of the same name here.
+        CREATE TABLE IF NOT EXISTS vault_folders (
+            link_id TEXT PRIMARY KEY REFERENCES project_links(id) ON DELETE CASCADE,
+            path    TEXT NOT NULL
+        );
         ",
     )?;
     crate::sync_track::track(conn, "projects", &["id"])?;
-    crate::sync_track::track(conn, "project_links", &["id"])
+    crate::sync_track::track(conn, "project_links", &["id"])?;
+    crate::sync_track::track(conn, "vault_notes", &["id"])
 }
 
 fn now_ms() -> i64 {
@@ -224,6 +254,14 @@ pub fn retarget(conn: &Connection, kind: &str, old: &str, new: &str) -> Result<(
     if kind == "folder" {
         conn.execute(
             "UPDATE local_paths SET path = ?2 || substr(path, length(?1) + 1)
+             WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
+            params![old, new],
+        )?;
+    }
+    if kind == "vault-node" {
+        // The node's notes are where it went on this computer, whatever its link says.
+        conn.execute(
+            "UPDATE vault_folders SET path = ?2 || substr(path, length(?1) + 1)
              WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
             params![old, new],
         )?;

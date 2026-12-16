@@ -609,9 +609,13 @@
     return saving;
   }
 
+  /** The file's text that what's in the editor started from: saves merge with changes made since. */
+  let base: string | null = null;
+
   async function save(path: string, text: string) {
     try {
-      await saveNote(path, text);
+      const written = await saveNote(path, text, path === shown ? base : noteText(path));
+      if (path === shown) base = written;
       if (!waiting) onstatus('saved');
     } catch (e) {
       // Kept, so that the next change or switch to another note tries again.
@@ -653,6 +657,7 @@
       return;
     }
     shown = next;
+    base = text;
     const kept = saved.get(next);
     if (kept && sameText(kept.state, text)) {
       view.setState(kept.state);
@@ -694,12 +699,14 @@
 
   /** The note's text may have been changed from outside, such as by moving another note. */
   function catchUp() {
+    // While typing waits to be saved, the save merges in what changed instead.
     if (!view || !shown || waiting) return;
     const text = noteText(shown);
     if (text !== null && !sameText(view.state, text)) {
       changeText(text.replace(/\r\n?/g, '\n'), false, true);
       onstatus('saved');
     }
+    base = text;
   }
 
   $effect(() => {

@@ -61,6 +61,13 @@ pub struct Table {
     /// `id` for a root itself, like a project, or its parent's id column, like a
     /// link's `project_id`. `None` for rows that only ever sync with the personal space.
     pub root: Option<&'static str>,
+    /// Columns of text that two computers may edit at once, like a note's
+    /// content. When one edit loses a conflict on the server, the two are merged
+    /// line by line instead, and only lines both changed differently make a
+    /// conflict: then the server's text stays and the other is kept in
+    /// `sync_conflicts`, for the table's owner to save somewhere (vault_sync
+    /// saves it as a note of its own).
+    pub text: &'static [&'static str],
 }
 
 /// The account's own hidden space on the server, as sync_store calls it.
@@ -78,6 +85,7 @@ pub const PROJECT_TABLES: &[Table] = &[
         parents: &[],
         unique: &[],
         root: Some("id"),
+        text: &[],
     },
     Table {
         kind: "project_links",
@@ -88,6 +96,20 @@ pub const PROJECT_TABLES: &[Table] = &[
         parents: &[("project_id", "projects")],
         unique: &["project_id", "kind", "target"],
         root: Some("project_id"),
+        text: &[],
+    },
+    // The notes in Vault folders linked to a project, mirrored from the files by
+    // vault_sync. `path` is relative to the linked folder.
+    Table {
+        kind: "vault_notes",
+        name: "vault_notes",
+        scope: None,
+        columns: &["project_id", "link_id", "path", "content"],
+        json: &[],
+        parents: &[("project_id", "projects"), ("link_id", "project_links")],
+        unique: &[],
+        root: Some("project_id"),
+        text: &["content"],
     },
 ];
 
@@ -102,6 +124,7 @@ pub const TOOLKIT_TABLES: &[Table] = &[Table {
     parents: &[],
     unique: &[],
     root: Some("id"),
+    text: &[],
 }];
 
 /// The tables of gantt.db, parents first.
@@ -115,6 +138,7 @@ pub const GANTT_TABLES: &[Table] = &[
         parents: &[],
         unique: &[],
         root: Some("id"),
+        text: &[],
     },
     Table {
         kind: "gantt_tasks",
@@ -140,6 +164,7 @@ pub const GANTT_TABLES: &[Table] = &[
         parents: &[("project_id", "gantt_projects"), ("parent_task_id", "gantt_tasks")],
         unique: &[],
         root: Some("project_id"),
+        text: &[],
     },
     Table {
         kind: "gantt_dependencies",
@@ -150,6 +175,7 @@ pub const GANTT_TABLES: &[Table] = &[
         parents: &[("project_id", "gantt_projects"), ("from_task_id", "gantt_tasks"), ("to_task_id", "gantt_tasks")],
         unique: &["from_task_id", "to_task_id"],
         root: Some("project_id"),
+        text: &[],
     },
     Table {
         kind: "gantt_milestones",
@@ -160,6 +186,7 @@ pub const GANTT_TABLES: &[Table] = &[
         parents: &[("project_id", "gantt_projects")],
         unique: &[],
         root: Some("project_id"),
+        text: &[],
     },
 ];
 
@@ -275,6 +302,15 @@ pub fn prepare(conn: &Connection) -> Result<()> {
             row_key  TEXT NOT NULL,
             moved_at INTEGER NOT NULL,
             PRIMARY KEY (space, tbl, row_key)
+        );
+        CREATE TABLE IF NOT EXISTS sync_conflicts (
+            tbl     TEXT NOT NULL,
+            row_key TEXT NOT NULL,
+            column  TEXT NOT NULL,
+            value   TEXT NOT NULL,
+            -- Who wrote the text that lost: 1 for this computer, 0 for someone else.
+            mine    INTEGER NOT NULL,
+            at      INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS sync_held (
             space   TEXT NOT NULL,
@@ -1092,19 +1128,26 @@ pub fn settle(conn: &Connection, tables: &[Table], space: &str, sent: &[Sent], r
                     set_shadow(&tx, table, space, item)?;
                 }
                 Some((fields, _)) => {
+                    let before = shadow(&tx, table, space, &sent.id)?;
                     if item.deleted {
                         // The edit lost to a deletion made elsewhere.
                         remove_row(&tx, table, space, item)?;
                         rewritten += 1;
                     } else if fields != item.fields {
                         // Part of it lost a conflict, or the server has more: take the server's.
-                        rewritten += write_row(&tx, table, space, item)? as usize;
+                        let written = write_row(&tx, table, space, item)?;
+                        rewritten += written as usize;
+                        if written {
+                            merge_after_push(&tx, table, &sent.id, before.as_ref(), &fields, item, &result.overruled)?;
+                        }
                     } else {
                         tx.execute(
                             &format!("UPDATE {} SET sync_dirty = 0, sync_version = ?2 WHERE {}", table.name, table.row_sql()),
                             params![sent.id, item.version],
                         )?;
                         set_shadow(&tx, table, space, item)?;
+                        // It won, but may have replaced text it hadn't seen.
+                        rewritten += merge_after_push(&tx, table, &sent.id, before.as_ref(), &fields, item, &result.overruled)? as usize;
                     }
                 }
                 // Deleted here meanwhile: its tombstone goes in the next push.
@@ -1114,6 +1157,68 @@ pub fn settle(conn: &Connection, tables: &[Table], space: &str, sent: &[Sent], r
     }
     tx.commit()?;
     Ok(rewritten)
+}
+
+/// Merges two edits of a text made from the same starting text, line by line.
+/// `None` when both changed the same lines differently.
+pub fn merge_text(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    if ours == theirs || base == theirs {
+        return Some(ours.to_string());
+    }
+    if base == ours {
+        return Some(theirs.to_string());
+    }
+    diffy::merge(base, ours, theirs).ok()
+}
+
+fn text_in(fields: &Fields, column: &str) -> String {
+    fields.get(column).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// After a push, for a table with text columns: where this computer's text lost
+/// a conflict, or replaced text it hadn't seen, the two are merged from the
+/// text the shadow had before (`before`), and the merge becomes an edit made
+/// here, sent with the next push. Text that can't be merged stays as the server
+/// has it, and the other goes to `sync_conflicts`. Gives back whether the row changed.
+fn merge_after_push(
+    conn: &Connection,
+    table: &Table,
+    id: &str,
+    before: Option<&Shadow>,
+    ours: &Fields,
+    item: &SyncedItem,
+    overruled: &[toolkit_sync::Overruled],
+) -> Result<bool> {
+    use toolkit_sync::Side;
+    let mut changed = false;
+    for column in table.text {
+        let about = |o: &&toolkit_sync::Overruled| o.field.as_deref() == Some(*column);
+        let (mine, theirs, lost) = if overruled.iter().filter(about).any(|o| o.side == Side::Incoming) {
+            (text_in(ours, column), text_in(&item.fields, column), true)
+        } else if let Some(o) = overruled.iter().filter(about).find(|o| o.side == Side::Existing) {
+            (text_in(ours, column), o.value.as_ref().and_then(Value::as_str).unwrap_or_default().to_string(), false)
+        } else {
+            continue;
+        };
+        let base = before.filter(|b| !b.deleted).map(|b| text_in(&b.fields, column)).unwrap_or_default();
+        match merge_text(&base, &mine, &theirs) {
+            Some(merged) => {
+                if merged != text_in(&item.fields, column) {
+                    // An ordinary UPDATE, so sync_track marks it as not sent.
+                    conn.execute(&format!("UPDATE {} SET {column} = ?2 WHERE {}", table.name, table.row_sql()), params![id, merged])?;
+                    changed = true;
+                }
+            }
+            None => {
+                let (loser, mine) = if lost { (mine, true) } else { (theirs, false) };
+                conn.execute(
+                    "INSERT INTO sync_conflicts (tbl, row_key, column, value, mine, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![table.kind, id, column, loser, mine as i64, now_ms()],
+                )?;
+            }
+        }
+    }
+    Ok(changed)
 }
 
 // ---------- Pull ----------
@@ -1242,7 +1347,7 @@ fn write_waiting(conn: &Connection, space: &str, waiting: &mut Vec<(&Table, &Syn
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Two computers' projects.db, syncing through a pretend server that keeps
     //! rows the way toolkit-server does and uses the same conflict rules.
 
@@ -1252,16 +1357,16 @@ mod tests {
     use toolkit_sync::{apply, Item, Role};
 
     #[derive(Default)]
-    struct Server {
+    pub(crate) struct Server {
         items: BTreeMap<(String, String), (Item, i64)>,
         seq: i64,
         /// Who sends the next push, and who made each row's latest change.
-        pusher: Option<String>,
+        pub(crate) pusher: Option<String>,
         by: BTreeMap<(String, String), String>,
     }
 
     impl Server {
-        fn push(&mut self, changes: &[Change]) -> Vec<PushResult> {
+        pub(crate) fn push(&mut self, changes: &[Change]) -> Vec<PushResult> {
             changes
                 .iter()
                 .map(|change| {
@@ -1288,7 +1393,7 @@ mod tests {
                 .collect()
         }
 
-        fn pull(&self, after: i64) -> (Vec<SyncedItem>, i64) {
+        pub(crate) fn pull(&self, after: i64) -> (Vec<SyncedItem>, i64) {
             let mut items: Vec<SyncedItem> = self
                 .items
                 .iter()

@@ -49,7 +49,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Names become file names and `[[links]]`, so they have to work as both.
-fn check_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("A name can't be empty.".into());
     }
@@ -74,7 +74,7 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 /// The full path of something in the vault. An empty path is the vault's folder.
-fn resolve(root: &str, relative: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve(root: &str, relative: &str) -> Result<PathBuf, String> {
     let path = Path::new(relative);
     let inside = path.components().all(|c| matches!(c, Component::Normal(_)));
     if !inside || relative.contains('\\') {
@@ -152,7 +152,7 @@ fn load(root: &str) -> Result<VaultContents, String> {
 }
 
 /// Writes to a temporary file first, so that a crash can't leave half a note.
-fn write_note(root: &str, path: &str, content: &str) -> Result<(), String> {
+pub(crate) fn write_note(root: &str, path: &str, content: &str) -> Result<(), String> {
     let target = resolve(root, path)?;
     let file_name = target
         .file_name()
@@ -263,9 +263,42 @@ pub async fn vault_load(root: String) -> Result<VaultContents, String> {
     blocking(move || load(&root)).await
 }
 
+/// Saves a note. With `expected`, the text the page last read from the file: if
+/// the file changed since, as when a teammate's edit came in with a sync, the two
+/// are merged line by line instead of one replacing the other. If both changed
+/// the same lines, the page's text is saved and the file's is kept beside it as
+/// "Note (conflict from a sync).md". Gives back the text saved.
 #[tauri::command]
-pub async fn vault_write_note(root: String, path: String, content: String) -> Result<(), String> {
-    blocking(move || write_note(&root, &path, &content)).await
+pub async fn vault_write_note(root: String, path: String, content: String, expected: Option<String>) -> Result<String, String> {
+    blocking(move || save_merging(&root, &path, content, expected)).await
+}
+
+fn save_merging(root: &str, path: &str, content: String, expected: Option<String>) -> Result<String, String> {
+    let on_disk = expected.as_ref().and_then(|_| fs::read_to_string(resolve(root, path).ok()?).ok());
+    let text = match (expected, on_disk) {
+        (Some(expected), Some(on_disk)) if on_disk != expected && on_disk != content => {
+            match crate::sync_store::merge_text(&expected, &content, &on_disk) {
+                Some(merged) => merged,
+                None => {
+                    let stem = path.strip_suffix(&format!(".{NOTE_EXTENSION}")).unwrap_or(path);
+                    let mut n = 1;
+                    let copy = loop {
+                        let label = if n == 1 { "conflict from a sync".to_string() } else { format!("conflict from a sync {n}") };
+                        let candidate = format!("{stem} ({label}).{NOTE_EXTENSION}");
+                        if !resolve(root, &candidate)?.exists() {
+                            break candidate;
+                        }
+                        n += 1;
+                    };
+                    write_note(root, &copy, &on_disk)?;
+                    content
+                }
+            }
+        }
+        _ => content,
+    };
+    write_note(root, path, &text)?;
+    Ok(text)
 }
 
 #[tauri::command]
@@ -311,6 +344,27 @@ mod tests {
         let mut images = contents.images.clone();
         images.sort();
         assert_eq!(images, ["attachments/a 1.png", "attachments/a.png"]);
+    }
+
+    #[test]
+    fn saving_over_a_file_changed_by_a_sync_merges_or_keeps_both() {
+        let vault = TempVault::new();
+        write_note(&vault.0, "n.md", "one\ntwo\nthree\n").unwrap();
+        // A sync changed the last line while the first was being typed.
+        write_note(&vault.0, "n.md", "one\ntwo\nTHREE\n").unwrap();
+        let saved = save_merging(&vault.0, "n.md", "ONE\ntwo\nthree\n".into(), Some("one\ntwo\nthree\n".into())).unwrap();
+        assert_eq!(saved, "ONE\ntwo\nTHREE\n");
+        assert_eq!(fs::read_to_string(resolve(&vault.0, "n.md").unwrap()).unwrap(), saved);
+
+        // The same line: what was typed is saved, and the sync's text kept beside it.
+        write_note(&vault.0, "n.md", "ONE from the sync\ntwo\nTHREE\n").unwrap();
+        let saved = save_merging(&vault.0, "n.md", "ONE typed\ntwo\nTHREE\n".into(), Some("ONE\ntwo\nTHREE\n".into())).unwrap();
+        assert_eq!(saved, "ONE typed\ntwo\nTHREE\n");
+        let copy = fs::read_to_string(resolve(&vault.0, "n (conflict from a sync).md").unwrap()).unwrap();
+        assert_eq!(copy, "ONE from the sync\ntwo\nTHREE\n");
+
+        // Without a base, it's an ordinary save.
+        assert_eq!(save_merging(&vault.0, "n.md", "plain".into(), None).unwrap(), "plain");
     }
 
     #[test]

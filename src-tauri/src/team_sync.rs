@@ -13,7 +13,8 @@
 //! sign-in is team_server's. The web page hears about it through these events:
 //! `team-sync-status` with a [`SyncStatus`], `projects-changed` when rows from the
 //! server changed what's in projects.db, `saved-data-changed` with the lists of
-//! toolkit.db that changed, like `["command"]`, and `gantt-changed` for gantt.db.
+//! toolkit.db that changed, like `["command"]`, `gantt-changed` for gantt.db, and
+//! `vault-synced` when note files in the vault were written from the server.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -33,11 +34,18 @@ use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
 use crate::sync_store::{self, Table, GANTT_TABLES, PERSONAL, PROJECT_TABLES, TOOLKIT_TABLES};
 use crate::team_server::{self, CallError};
+use crate::vault_sync;
 
 /// How often to look for changes made here.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// How often to pull changes made elsewhere.
 const PULL_EVERY: Duration = Duration::from_secs(30);
+/// How often while a note in a shared Vault node is open, so two people
+/// editing it see each other's changes within seconds.
+const PULL_EVERY_LIVE: Duration = Duration::from_secs(5);
+/// About how many bytes of changes to send in one push. Vault notes make
+/// changes big; the server takes up to 16 MB.
+const PUSH_BYTES: usize = 4 * 1024 * 1024;
 /// How many rows to ask for in one pull.
 const PULL_PAGE: u32 = 500;
 
@@ -87,6 +95,12 @@ struct Shared {
     turn: tokio::sync::Mutex<()>,
     /// The shared projects this account is only a viewer in, as of the last round.
     viewing: Mutex<Vec<String>>,
+    /// The vault's folder, for syncing notes (vault_sync), once the page has said.
+    vault: Mutex<Option<std::path::PathBuf>>,
+    /// The notes open in the Vault, by path in the vault.
+    open_notes: Mutex<Vec<String>>,
+    /// The signed-in username, as of the last round.
+    me: Mutex<Option<String>>,
 }
 
 /// The sync loop's state, managed by Tauri.
@@ -129,6 +143,21 @@ pub fn team_sync_set_server(sync: tauri::State<'_, TeamSync>, url: Option<String
         sync.0.wake.notify_one();
     }
     Ok(())
+}
+
+/// Where the vault is, for syncing the notes of Vault nodes linked to projects.
+/// The page calls this when it starts and whenever the vault's folder changes.
+#[tauri::command]
+pub fn team_sync_set_vault(sync: tauri::State<'_, TeamSync>, root: Option<String>) {
+    *sync.0.vault.lock().unwrap() = root.filter(|r| !r.trim().is_empty()).map(Into::into);
+    sync.0.wake.notify_one();
+}
+
+/// The notes open in the Vault. While one of them is in a shared node, changes
+/// from others are fetched every few seconds instead of every half minute.
+#[tauri::command]
+pub fn team_sync_open_notes(sync: tauri::State<'_, TeamSync>, paths: Vec<String>) {
+    *sync.0.open_notes.lock().unwrap() = paths;
 }
 
 /// Sync now, such as when the window comes back into focus or after signing in.
@@ -203,6 +232,11 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
             update(&app, &shared, SyncStatus::default());
             continue;
         };
+        // Note files edited since the last look become rows to send.
+        {
+            let _turn = shared.turn.lock().await;
+            reconcile_vault(&app, &shared);
+        }
         let pull = woken || Instant::now() >= next_pull;
         let pending = count_pending(&app).unwrap_or(0);
         if !pull && (stuck || pending == 0) {
@@ -213,7 +247,7 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
             continue;
         }
         if pull {
-            next_pull = Instant::now() + PULL_EVERY;
+            next_pull = Instant::now() + if live(&app, &shared) { PULL_EVERY_LIVE } else { PULL_EVERY };
         }
 
         let last_synced = shared.status.lock().unwrap().last_synced;
@@ -291,6 +325,9 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
             }
         }
     }
+    // Notes that came from the server go into their files.
+    *shared.me.lock().unwrap() = Some(saved.user.username.clone());
+    reconcile_vault(app, shared);
     let put_back: Vec<PutBack> = projects
         .iter()
         .filter_map(|p| undone.get(&p.id).map(|&count| PutBack { project: p.name.clone(), count }))
@@ -299,6 +336,33 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
         let _ = app.emit("team-sync-put-back", put_back);
     }
     Ok(())
+}
+
+/// Brings the notes of linked Vault nodes and their rows into step (vault_sync),
+/// once the page has said where the vault is and a round has said who's signed
+/// in. Tells the page when files changed. Call it holding the turn.
+fn reconcile_vault(app: &AppHandle, shared: &Shared) {
+    let Some(root) = shared.vault.lock().unwrap().clone() else { return };
+    let Some(me) = shared.me.lock().unwrap().clone() else { return };
+    let viewing = shared.viewing.lock().unwrap().clone();
+    let conn = app.state::<ProjectDb>().inner().0.lock().unwrap();
+    match vault_sync::reconcile(&conn, &root, &viewing, &me) {
+        Ok(done) if done.files > 0 => {
+            let _ = app.emit("vault-synced", ());
+        }
+        Ok(_) => {}
+        Err(e) => log::warn!("team sync: Vault notes: {e}"),
+    }
+}
+
+/// Whether a note open in the Vault is in a shared node.
+fn live(app: &AppHandle, shared: &Shared) -> bool {
+    let open = shared.open_notes.lock().unwrap().clone();
+    if open.is_empty() {
+        return false;
+    }
+    let conn = app.state::<ProjectDb>().inner().0.lock().unwrap();
+    vault_sync::open_in_shared(&conn, &open).unwrap_or(false)
 }
 
 /// Changes made here in a project this account is a viewer in, put back, to tell the page.
@@ -383,7 +447,8 @@ async fn sync_space(
     if !changes.is_empty() {
         sending(changes.len());
     }
-    for (chunk, chunk_sent) in changes.chunks(MAX_PUSH).zip(sent.chunks(MAX_PUSH)) {
+    for (start, end) in batches(&changes) {
+        let (chunk, chunk_sent) = (&changes[start..end], &sent[start..end]);
         let body = PushRequest { project_id: project_id.to_string(), changes: chunk.to_vec() };
         let request = team_server::client().post(format!("{url}/api/sync/push")).bearer_auth(token).json(&body);
         let answer: PushResponse = team_server::send(request).await?;
@@ -417,6 +482,25 @@ async fn sync_space(
         rewritten += sync_store::absorb(&conn, tables, space, &items, after)?;
     }
     Ok(rewritten)
+}
+
+/// Splits changes into pushes of at most `MAX_PUSH` changes and about `PUSH_BYTES`,
+/// as `(start, end)` ranges. A change bigger than that goes on its own.
+fn batches(changes: &[toolkit_sync::Change]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (i, change) in changes.iter().enumerate() {
+        let size = serde_json::to_vec(change).map(|v| v.len()).unwrap_or(0);
+        if i > start && (i - start == MAX_PUSH || bytes + size > PUSH_BYTES) {
+            ranges.push((start, i));
+            (start, bytes) = (i, 0);
+        }
+        bytes += size;
+    }
+    if start < changes.len() {
+        ranges.push((start, changes.len()));
+    }
+    ranges
 }
 
 /// Says so when rows from the server couldn't be saved here and are being held.
@@ -568,6 +652,55 @@ mod tests {
 
         project_db::delete(&desk.lock().unwrap(), &p).unwrap();
         sync(&desk, &url, &session).await;
+        let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+
+    #[tokio::test]
+    async fn vault_notes_sync_and_merge_through_the_server() {
+        let Some((url, session)) = sign_in().await else {
+            eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
+            return;
+        };
+        let me = session.user.username.clone();
+        let vault = || {
+            let dir = std::env::temp_dir().join(format!("vault-e2e-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let (desk, laptop) = (computer(), computer());
+        let (desk_vault, laptop_vault) = (vault(), vault());
+        async fn both(db: &Mutex<Connection>, dir: &std::path::Path, url: &str, session: &SessionResponse, me: &str) {
+            vault_sync::reconcile(&db.lock().unwrap(), dir, &[], me).unwrap();
+            sync(db, url, session).await;
+            vault_sync::reconcile(&db.lock().unwrap(), dir, &[], me).unwrap();
+        }
+        sync(&desk, &url, &session).await;
+        sync(&laptop, &url, &session).await;
+
+        let node = format!("e2e {}", uuid::Uuid::new_v4());
+        std::fs::create_dir_all(desk_vault.join(&node)).unwrap();
+        std::fs::write(desk_vault.join(&node).join("plan.md"), "one\ntwo\nthree\n").unwrap();
+        let p = project_db::create(&desk.lock().unwrap(), "vault e2e").unwrap();
+        project_db::link(&desk.lock().unwrap(), &p, "vault-node", &node, "").unwrap();
+        both(&desk, &desk_vault, &url, &session, &me).await;
+        both(&laptop, &laptop_vault, &url, &session, &me).await;
+        let note = laptop_vault.join(&node).join("plan.md");
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "one\ntwo\nthree\n");
+
+        std::fs::write(desk_vault.join(&node).join("plan.md"), "ONE\ntwo\nthree\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&note, "one\ntwo\nTHREE\n").unwrap();
+        both(&desk, &desk_vault, &url, &session, &me).await;
+        both(&laptop, &laptop_vault, &url, &session, &me).await;
+        both(&laptop, &laptop_vault, &url, &session, &me).await;
+        both(&desk, &desk_vault, &url, &session, &me).await;
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "ONE\ntwo\nTHREE\n");
+        assert_eq!(std::fs::read_to_string(desk_vault.join(&node).join("plan.md")).unwrap(), "ONE\ntwo\nTHREE\n");
+
+        project_db::delete(&desk.lock().unwrap(), &p).unwrap();
+        sync(&desk, &url, &session).await;
+        let _ = std::fs::remove_dir_all(&desk_vault);
+        let _ = std::fs::remove_dir_all(&laptop_vault);
         let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
     }
 

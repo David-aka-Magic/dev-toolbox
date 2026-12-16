@@ -1,6 +1,6 @@
 # Team Server: Design Plan
 
-Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing. Saved commands can be shared in a project, with the check before running, the app shows who's online, and a project can be exported from one server and imported onto another. Phase 3 has started: items have a history with "put back".
+Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing. Saved commands can be shared in a project, with the check before running, the app shows who's online, and a project can be exported from one server and imported onto another. Phase 3 has started: items have a history with "put back", and the notes of a Vault node linked to a project sync, with two people's edits merged.
 
 ## 1. Goal
 
@@ -40,7 +40,7 @@ Sharing is **per project**. A project is the unit you invite people to. Anything
 | Gantt (tasks, links, milestones) | `gantt.db` | yes | yes |
 | Saved commands | localStorage | yes, if they're in a project | yes |
 | Planner (events, tasks, lists, time blocks) | `planner.db` | yes, if they're in a project | yes |
-| Vault notes | Markdown files in a folder | yes, if the notes folder is linked to a project | yes |
+| Vault notes | Markdown files in a folder | yes, if the notes folder is linked to a project (done) | yes, the same way (done) |
 | Snippets | localStorage | yes, if they're in a project | yes |
 | API collections and environments | localStorage | yes, if they're in a project (secrets: see section 6) | yes |
 | SQL connections and saved queries | localStorage | queries yes, passwords see section 6 | yes |
@@ -194,7 +194,9 @@ Ticked items are done.
 - [x] Who's online, as a simple dot on each project: green next to **Shared** on the project page, and next to each person in the project's window. It comes from `sessions.last_used_at`: online means their app used the server in the last two minutes (`ONLINE_WITHIN_SECS`). The project list carries who's online, and the app passes it to the page every sync round.
 
 **Phase 3: nicer teamwork.**
-- [ ] Merging Vault notes automatically, and live updates while two people have the same note open.
+- [x] Merging Vault notes automatically. A whole Vault node (a folder of notes) is linked to a project and syncs with it, decided in section 11. Each note is a row of `vault_notes` in `projects.db`, rooted at the project like a link, so it goes wherever the project goes, shared or personal, and the server needed nothing new. `src-tauri/src/vault_sync.rs` keeps the rows and the files in step before each push and after each pull, telling an edit in the file from one from the server by the text it last saw on disk (`vault_disk`). Edits are merged line by line with a three-way merge (`diffy`): in the files, when a pull brings a change to a note edited here; on the server's answer, when a push loses or wins a conflict on `content` (`Table::text` in sync_store, merged from the shadow's text); and in the editor's save, which merges with whatever the file became since the editor read it. Only the same lines changed twice make a conflict, and then the other text is saved beside the note as `Note (conflict from Sam).md`, a note of its own. Chose a three-way text merge over Loro or Automerge: notes stay plain files and the server stays as it is, and for 2–5 people editing in turns it does the job; a CRDT is still the way if typing in the same paragraph at the same moment ever matters. Safety: a note deleted elsewhere goes to the Recycle Bin unless it changed here, a missing folder deletes nothing, each computer remembers where a node's notes are (`vault_folders`), so a rename elsewhere doesn't move them, and a node from someone else goes beside a same-named folder of other notes as "Name (synced)". Pushes are split at about 4 MB, and the server takes up to 16 MB.
+- [ ] Live updates while two people have the same note open. For now, while a note in a shared node is open the app pulls every 5 seconds instead of 30 (`PULL_EVERY_LIVE`), and the editor merges what comes in. Still to do: the WebSocket from section 7, so changes arrive at once without polling.
+- [ ] Pictures in shared notes (section 11, question 5).
 - [x] History for each item, with "put back". `GET /api/sync/history` replays a row's logged changes into what it was after each (`toolkit_sync::history::replay`): `changes` keeps only what each change sent, and a field that lost a conflict is skipped. Putting back is a plain local edit of the row (`sync_store::put_back`), so it syncs and meets the conflict rules like any other, and nothing new is needed on the server. A deleted row comes back in the space it was in; a row stays under its root, and a parent that's gone stays gone. **History** is in a Gantt task's window, a saved command's menu and a project's window. History starts when a row reached its current space: the changes from before a project was shared stay in the owner's personal space and aren't shown. Not done yet: a list of deleted items to bring back, which the same functions can serve.
 - [ ] Email invites, Google sign-in, and notifications for things assigned to you.
 
@@ -205,7 +207,7 @@ Ticked items are done.
 
 ## 11. Still to decide
 
-1. Does Vault sharing link a whole notes folder to a project, or pick notes one at a time? Suggested: a whole folder.
+1. ~~Does Vault sharing link a whole notes folder to a project, or pick notes one at a time?~~ Decided: a whole folder (a Vault node), subfolders included.
 2. ~~Should a viewer be able to *run* a project's saved commands, or only see them?~~ Decided: run them, with the same check-first rule.
 3. ~~What happens to a project's data on someone's computer when they leave?~~ Decided: it's removed from their computer. When the owner stops sharing, the owner keeps a copy in their personal space.
 4. ~~Is one server per group enough, or should one server host many unrelated groups?~~ Decided: one group per server for now. The admin is a flag on the account (`users.is_admin`), separate from a project's owner role, so many groups stay possible later.

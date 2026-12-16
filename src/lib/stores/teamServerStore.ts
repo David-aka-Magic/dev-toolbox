@@ -12,6 +12,7 @@ import { settings } from './settingsStore';
 import { refreshProjects } from './projectStore';
 import { reloadAfterSync as reloadGantt } from './ganttStore';
 import { showNotice } from './noticeStore';
+import { loadVault, tabPath, vaultFolder, vaultLayout, vaultRoot } from './vaultStore';
 
 export type ConnectionState = 'signedOut' | 'connected' | 'offline' | 'problem';
 
@@ -337,12 +338,48 @@ export function watchTeamServer(): () => void {
         showNotice({ text: `You're a viewer, so ${changes} made on this computer went back to how the team server has it in`, about: project });
       }
     }),
+    // Notes of linked Vault nodes that came from the server were written to their files.
+    listen('vault-synced', () => {
+      if (get(vaultRoot)) loadVault().catch((e) => console.error('Could not reload the vault after a sync:', e));
+    }),
   ];
+  const stopVault = watchVaultForSync();
   return () => {
     clearInterval(timer);
     window.removeEventListener('focus', checkAndSync);
     window.removeEventListener('online', checkAndSync);
     for (const stop of unlisten) void stop.then((f) => f());
+    stopVault();
+  };
+}
+
+/**
+ * Tells the sync loop where the vault is, so the notes of Vault nodes linked to a
+ * project can sync, and which notes are open, so a shared one being edited by
+ * someone else catches up within seconds.
+ */
+function watchVaultForSync(): () => void {
+  let root: string | null = null;
+  const stopRoot = settings.subscribe(() => {
+    vaultFolder()
+      .then((next) => {
+        if (next === root) return;
+        root = next;
+        return invoke('team_sync_set_vault', { root: next });
+      })
+      .catch((e) => console.error('Could not tell syncing where the vault is:', e));
+  });
+  let open = '';
+  const stopOpen = vaultLayout.subscribe((layout) => {
+    const paths = [...new Set(layout.panes.flatMap((pane) => pane.tabs.map(tabPath)))];
+    const key = JSON.stringify(paths);
+    if (key === open) return;
+    open = key;
+    invoke('team_sync_open_notes', { paths }).catch(() => {});
+  });
+  return () => {
+    stopRoot();
+    stopOpen();
   };
 }
 
