@@ -267,7 +267,7 @@ export async function batchUpdateTasks(updates: GanttTaskUpdate[]): Promise<Gant
 // ─── Dependency functions ─────────────────────────────────────────────────────
 
 export async function createDependency(input: GanttDependencyInput): Promise<GanttDependency> {
-  const dep = await invoke<GanttDependency>('create_gantt_dependency', { dependency: input });
+  const dep = await invoke<GanttDependency>('create_gantt_dependency', { dep: input });
   dependencies.update(prev => [...prev, dep]);
   return dep;
 }
