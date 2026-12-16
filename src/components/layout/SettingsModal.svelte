@@ -182,6 +182,7 @@ import { currentView } from '$lib/stores/viewStore';
       else if ($currentView === 'files') startSection = 'files';
       else if ($currentView === 'api')  startSection = 'api';
       else if ($currentView === 'planner') startSection = 'planner';
+      else if ($currentView === 'time') startSection = 'time';
       else if ($currentView === 'gantt') startSection = 'gantt';
       else if ($currentView === 'notes') startSection = 'notes';
       else if ($currentView === 'vault') startSection = 'vault';
@@ -992,6 +993,23 @@ import { currentView } from '$lib/stores/viewStore';
             disabled={!$settings.plannerNotificationsEnabled}
           />
         </div>
+      </section>
+
+      <hr class="divider" />
+
+      <!-- TIME TRACKER -->
+      <section id="section-time">
+        <div class="section-header">
+          <h3>Time Tracker</h3>
+          <p>What the timer does while it runs.</p>
+        </div>
+
+        <div class="form-group">
+          <label for="settings-time-idle">Ask about idle time after (minutes, 0 never asks)</label>
+          <input id="settings-time-idle" type="number" class="number-input" bind:value={$settings.timeIdleMinutes} min="0" max="240" />
+        </div>
+
+        <Checkbox label="Windows notification when a focus time is up" bind:checked={$settings.timeFocusNotifications} />
       </section>
 
       <hr class="divider" />

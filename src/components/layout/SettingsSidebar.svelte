@@ -9,6 +9,7 @@
     { id: 'editor', label: 'Editor' },
     { id: 'api', label: 'API Tester' },
     { id: 'planner', label: 'Planner' },
+    { id: 'time', label: 'Time Tracker' },
     { id: 'vault', label: 'Vault' },
     { id: 'notes', label: 'Sticky Notes' },
     { id: 'gantt', label: 'Gantt Chart' },

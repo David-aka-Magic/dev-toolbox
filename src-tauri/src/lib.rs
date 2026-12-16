@@ -8,6 +8,7 @@ mod planner_commands;
 mod gantt_db;
 mod gantt_commands;
 mod sticky_db;
+mod time_tracker;
 mod project_db;
 mod local_data;
 mod sync_track;
@@ -452,6 +453,17 @@ pub fn run() {
             project_db::project_retarget,
             project_db::project_forget,
             project_db::project_set_local_path,
+            time_tracker::time_entries,
+            time_tracker::time_running,
+            time_tracker::time_project_names,
+            time_tracker::time_start,
+            time_tracker::time_stop,
+            time_tracker::time_update,
+            time_tracker::time_delete,
+            time_tracker::time_restore,
+            time_tracker::time_drop_idle,
+            time_tracker::time_idle_ms,
+            time_tracker::time_export_xlsx,
             sticky_commands::get_sticky_notes,
             sticky_commands::create_sticky_note,
             sticky_commands::update_sticky_note,

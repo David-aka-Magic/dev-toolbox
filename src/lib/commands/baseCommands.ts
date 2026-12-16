@@ -15,6 +15,8 @@ import { savedCommands } from '$lib/stores/savedCommandStore';
 import { isSettingsOpen, settings, settingsSection } from '$lib/stores/settingsStore';
 import { sqlConnections, sqlToOpen } from '$lib/stores/sqlStore';
 import { newStickyNoteWanted, stickyNotes } from '$lib/stores/stickyNoteStore';
+import { runningEntry, startTimer, stopTimer } from '$lib/stores/timeTrackerStore';
+import { activeProjectId } from '$lib/stores/projectStore';
 import {
   SHELLS, activeTabId, createTerminal, runSavedCommand, savedCommandName, setActiveTerminal, splitTerminal, terminals,
 } from '$lib/stores/terminalStore';
@@ -135,6 +137,40 @@ const newStickyStep = (): Step => ({
     },
   ]),
 });
+
+// ── Time Tracker ─────────────────────────────────────────────────────────────
+
+const startTimerStep = (): Step => ({
+  title: 'Start a timer',
+  placeholder: 'What are you working on?',
+  typed: (text) => [
+    {
+      id: 'time-start',
+      title: `Time “${short(text)}”`,
+      group: 'Time Tracker',
+      run: async () => {
+        await startTimer(text, { projectId: get(activeProjectId), projectName: null });
+        showNotice({ text: 'Timing', about: short(text) });
+      },
+    },
+  ],
+});
+
+const stopTimerCommand: Command = {
+  id: 'time:stop',
+  title: 'Stop the timer',
+  group: 'Time Tracker',
+  keywords: 'time tracker clock pause end',
+  run: async () => {
+    const entry = get(runningEntry);
+    if (!entry) {
+      showNotice({ text: 'No timer is running.' });
+      return;
+    }
+    await stopTimer();
+    showNotice({ text: 'Stopped timing', about: entry.description || 'your timer' });
+  },
+};
 
 const findStickyStep = (): Step => ({
   title: 'Find a sticky note',
@@ -337,6 +373,8 @@ const fixedCommands: Command[] = [
       await openDay(dayString());
     },
   },
+  step('time:start', 'Start a timer', 'Time Tracker', 'time tracker clock track begin focus', startTimerStep),
+  stopTimerCommand,
   step('sticky:new', 'New sticky note', 'Sticky Notes', 'add write reminder', newStickyStep),
   step('sticky:find', 'Find a sticky note', 'Sticky Notes', 'search open go to', findStickyStep),
   step('task:new', 'New task', 'Planner', 'add todo to do reminder', newTaskStep),

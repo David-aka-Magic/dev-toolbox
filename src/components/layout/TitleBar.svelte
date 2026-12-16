@@ -9,6 +9,7 @@
   import EditorTabs from '../editor/EditorTabs.svelte';
   import ProjectSwitcher from './ProjectSwitcher.svelte';
   import TeamServerStatus from './TeamServerStatus.svelte';
+  import TimeTrackerStatus from '../time/TimeTrackerStatus.svelte';
 
   const appWindow = getCurrentWindow();
   function minimize() { appWindow.minimize(); }
@@ -68,6 +69,7 @@
   </div>
 
   <div class="project-area">
+    <TimeTrackerStatus />
     <TeamServerStatus />
     <ProjectSwitcher />
   </div>

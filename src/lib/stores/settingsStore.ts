@@ -75,6 +75,12 @@ interface Settings {
   plannerNotificationsEnabled: boolean;
   plannerNotifyMinutesBefore: number;
 
+  // Time Tracker
+  /** Ask about time the computer sat idle this long while a timer ran, in minutes. 0 never asks. */
+  timeIdleMinutes: number;
+  /** Tell you with a Windows notification when a focus time is up. */
+  timeFocusNotifications: boolean;
+
   // Gantt Chart Settings
   ganttDefaultZoom: 'days' | 'weeks' | 'months';
   ganttShowWeekends: boolean;
@@ -179,6 +185,10 @@ const defaultSettings: Settings = {
   plannerNotificationsEnabled: true,
   plannerNotifyMinutesBefore: 5,
 
+  // Time Tracker
+  timeIdleMinutes: 10,
+  timeFocusNotifications: true,
+
   // Gantt Chart
   ganttDefaultZoom: 'weeks',
   ganttShowWeekends: true,
@@ -223,6 +233,7 @@ const defaultSettings: Settings = {
     { id: 'files', label: 'File Manager', icon: 'folder', visible: true },
     { id: 'editor', label: 'Editor', icon: 'code', visible: true },
     { id: 'planner', label: 'Planner', icon: 'calendar', visible: true },
+    { id: 'time', label: 'Time Tracker', icon: 'clock', visible: true },
     { id: 'vault', label: 'Vault', icon: 'vault', visible: true },
     { id: 'notes', label: 'Sticky Notes', icon: 'notes', visible: true },
     { id: 'gantt', label: 'Gantt Chart', icon: 'gantt', visible: true },

@@ -7,6 +7,7 @@
   import { saveBackground } from '$lib/stores/theme';
   import { reportRestore } from '$lib/services/dataBackup';
   import { watchTeamServer } from '$lib/stores/teamServerStore';
+  import { watchTimeTracker } from '$lib/stores/timeTrackerStore';
   // Layout Components
   import TitleBar from '../components/layout/TitleBar.svelte';
   import NavBar from '../components/layout/NavBar.svelte';
@@ -19,6 +20,7 @@
   import FileNavigator from '../components/filesystem/FileNavigator.svelte';
   import NoticeBox from '../components/layout/NoticeBox.svelte';
   import OpenWith from '../components/filesystem/OpenWith.svelte';
+  import IdlePrompt from '../components/time/IdlePrompt.svelte';
 
   // The part of the window the tools fill; Ctrl+Alt+S takes a picture of it.
   let viewport = $state<HTMLElement>();
@@ -34,6 +36,7 @@
     vault: () => import('../components/vault/VaultView.svelte'),
     files: () => import('../components/filesystem/FilesView.svelte'),
     planner: () => import('../components/planner/PlannerView.svelte'),
+    time: () => import('../components/time/TimeTrackerView.svelte'),
     settings: () => import('../components/layout/SettingsModal.svelte'),
     editor: () => import('../components/editor/EditorView.svelte'),
     git: () => import('../components/git/GitView.svelte'),
@@ -76,6 +79,7 @@
     saveBackground();
     reportRestore().catch((e) => console.error('Could not say what the restore did:', e));
     const stopTeamServer = watchTeamServer();
+    const stopTimeTracker = watchTimeTracker();
 
     let gone = false;
     const timer = setTimeout(async () => {
@@ -90,6 +94,7 @@
       gone = true;
       clearTimeout(timer);
       stopTeamServer();
+      stopTimeTracker();
     };
   });
 </script>
@@ -102,6 +107,7 @@
 <ProjectEditor />
 <OpenWith />
 <NoticeBox />
+<IdlePrompt />
 <ScreenshotShortcut area={viewport} />
 
 <div class="app-container">
