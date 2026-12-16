@@ -190,6 +190,68 @@ pub const GANTT_TABLES: &[Table] = &[
     },
 ];
 
+/// The tables of planner.db. They only sync between the account's own
+/// computers. None names another row as a parent: a task's list, or a time
+/// block's event or task, can be gone, and the Planner shows it without.
+pub const PLANNER_TABLES: &[Table] = &[
+    Table {
+        kind: "planner_events",
+        name: "events",
+        scope: None,
+        columns: &["title", "description", "start_time", "end_time", "all_day", "color", "recurrence_rule", "created_at", "updated_at"],
+        json: &[],
+        parents: &[],
+        unique: &[],
+        root: None,
+        text: &[],
+    },
+    Table {
+        kind: "planner_task_lists",
+        name: "task_lists",
+        scope: None,
+        columns: &["name", "color", "sort_order"],
+        json: &[],
+        parents: &[],
+        unique: &[],
+        root: None,
+        text: &[],
+    },
+    Table {
+        kind: "planner_tasks",
+        name: "tasks",
+        scope: None,
+        columns: &[
+            "title",
+            "description",
+            "due_date",
+            "due_time",
+            "priority",
+            "completed",
+            "completed_at",
+            "list_id",
+            "sort_order",
+            "created_at",
+            "updated_at",
+        ],
+        json: &[],
+        parents: &[],
+        unique: &[],
+        root: None,
+        text: &[],
+    },
+    Table {
+        kind: "planner_time_blocks",
+        name: "time_blocks",
+        scope: None,
+        columns: &["title", "start_time", "end_time", "color", "event_id", "task_id", "created_at"],
+        json: &[],
+        parents: &[],
+        unique: &[],
+        root: None,
+        text: &[],
+    },
+];
+
 /// Separates the parts of a key in `sync_tombstones`, as sync_track joins them.
 const KEY_JOIN: char = '\u{1f}';
 

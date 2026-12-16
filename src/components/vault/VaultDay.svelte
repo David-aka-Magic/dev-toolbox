@@ -5,7 +5,7 @@
   import {
     fetchGanttItems, hiddenGanttProjects, openGanttItem, type GanttCalendarItem,
   } from '$lib/stores/ganttCalendarStore';
-  import { fetchEvents, tasks, toggleTask, type Event as PlannerEvent, type Task } from '$lib/stores/plannerStore';
+  import { fetchEvents, plannerChanged, tasks, toggleTask, type Event as PlannerEvent, type Task } from '$lib/stores/plannerStore';
   import { openNote, vaultNotes } from '$lib/stores/vaultStore';
   import { addPlannerTask, addTasksToDay, ensureTasksLoaded, openPlannerDay, openTask } from '$lib/stores/vaultTaskLinks';
   import { dayDate, daysBetween, longDay, monthWeeks, nearDay } from '$lib/utils/days';
@@ -50,8 +50,10 @@
   let newTask = $state('');
   let latest = 0;
 
-  // Asked again each time the Vault comes back on screen, as the plans may have changed.
+  // Asked again each time the Vault comes back on screen, as the plans may have
+  // changed, and when they came from another computer.
   $effect(() => {
+    void $plannerChanged;
     if (!active) return;
     const wanted = day;
     const load = ++latest;

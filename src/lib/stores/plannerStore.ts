@@ -92,6 +92,32 @@ export const currentDate = writable<string>(new Date().toISOString().split('T')[
 export const calendarView = writable<'month' | 'week' | 'day'>('month');
 export const selectedDate = writable<string | null>(null);
 
+/**
+ * Goes up each time syncing with the team server changed planner.db, for views
+ * that fetch from it themselves, like the Vault's day, to fetch again.
+ */
+export const plannerChanged = writable(0);
+
+/** What was last loaded into the stores, so a sync can load it again. */
+let lastEvents: [string, string] | null = null;
+let lastTasks: [string | null, boolean] | null = null;
+let listsLoaded = false;
+let lastBlocks: string | null = null;
+
+/**
+ * Reads again what the Planner has loaded, after syncing with a team server
+ * changed planner.db (team_sync.rs). Called on its `planner-changed` event.
+ */
+export async function reloadAfterSync(): Promise<void> {
+  const loads: Promise<unknown>[] = [];
+  if (lastEvents) loads.push(loadEvents(...lastEvents));
+  if (lastTasks) loads.push(loadTasks(...lastTasks));
+  if (listsLoaded) loads.push(loadTaskLists());
+  if (lastBlocks) loads.push(loadTimeBlocks(lastBlocks));
+  await Promise.all(loads);
+  plannerChanged.update((n) => n + 1);
+}
+
 /** A day and a task the Planner has been asked to show. It takes them from here. */
 export const dayToShow = writable<string | null>(null);
 export const taskToOpen = writable<string | null>(null);
@@ -110,6 +136,7 @@ export async function fetchEvents(startDate: string, endDate: string): Promise<E
 }
 
 export async function loadEvents(startDate: string, endDate: string): Promise<Event[]> {
+  lastEvents = [startDate, endDate];
   const all = await fetchEvents(startDate, endDate);
   events.set(all);
   return all;
@@ -138,6 +165,7 @@ export async function loadTasks(
   listId?: string | null,
   includeCompleted = false
 ): Promise<Task[]> {
+  lastTasks = [listId ?? null, includeCompleted];
   const result = await invoke<Task[]>('get_tasks', {
     listId: listId ?? null,
     includeCompleted,
@@ -186,6 +214,7 @@ export async function reorderTasks(taskIds: string[]): Promise<void> {
 // ─── Task list functions ──────────────────────────────────────────────────────
 
 export async function loadTaskLists(): Promise<TaskList[]> {
+  listsLoaded = true;
   const result = await invoke<TaskList[]>('get_task_lists');
   taskLists.set(result);
   return result;
@@ -215,6 +244,7 @@ export async function deleteTaskList(id: string): Promise<void> {
 // ─── Time block functions ─────────────────────────────────────────────────────
 
 export async function loadTimeBlocks(date: string): Promise<TimeBlock[]> {
+  lastBlocks = date;
   const result = await invoke<TimeBlock[]>('get_time_blocks', { date });
   timeBlocks.set(result);
   return result;

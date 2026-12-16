@@ -203,7 +203,11 @@ Ticked items are done.
 - [x] Email invites, sent by the host's server when it has mail settings (`server/src/mail.rs`, `lettre` over rustls). Settings come from `SMTP_*` environment variables, not the database, so the mail password stays in `server/.env`; a server without them works as before, and `/health` says `can_email`. An invite can carry an email address: the server makes it and sends it in one transaction, so an email that's turned away leaves no invite. **Send again** gives an emailed invite a new code and another 7 days (codes are only kept as hashes, so the old one can't be sent again), and emailed invites that ran out stay listed for 30 days for that. `sent_emails` caps one account at 20 emails an hour (`MAX_EMAILS_PER_HOUR`). The address in the email is `PUBLIC_URL` if set, or else the one the inviter's app uses. The admin has **Send a test email**. Google sign-in is skipped unless hosting for others happens (section 4).
 
 **Phase 4: syncing the rest.**
-- [ ] Personal space sync for the Planner, sticky notes, snippets and the other lists, as they're needed. Projects, saved commands and Gantt charts already sync (Phase 1).
+Order decided December 2026: the Planner, then snippets, then sticky notes. SQL connections and API collections and environments wait for encrypted secrets, since they hold passwords and tokens.
+- [x] The Planner: events, task lists, tasks and time blocks (`PLANNER_TABLES` in sync_store), between the account's own computers only (`root: None`). Its tables were already tracked (Phase 0), so it joined `team_sync::databases` like Gantt, and the server needed nothing new. No table names another as a parent: a task's list, or a time block's event or task, can be gone, and the Planner already shows those without it (deleting a list clears its tasks' `list_id`, which syncs as a change to each task). The page reloads what it has loaded on `planner-changed`, and the Vault's day fetches again. Reminders fire on every computer that has the app open.
+- [ ] Snippets, between your own computers, and later with a shared project like saved commands.
+- [ ] Sticky notes: text, color, size and stacks. Where a note is on screen, popped-out windows and "always on top" stay per computer.
+- [ ] Settings that should follow you, if they're missed.
 
 **Maybe later:** hosting for others, a fee, and a web version.
 

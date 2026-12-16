@@ -11,6 +11,7 @@ import { listen } from '@tauri-apps/api/event';
 import { settings } from './settingsStore';
 import { projects as allProjects, refreshProjects } from './projectStore';
 import { loadProjectData, reloadAfterSync as reloadGantt, selectedTaskId } from './ganttStore';
+import { reloadAfterSync as reloadPlanner } from './plannerStore';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { showNotice } from './noticeStore';
 import { goTo } from '$lib/commands/goTo';
@@ -439,6 +440,9 @@ export function watchTeamServer(): () => void {
     }),
     listen('gantt-changed', () => {
       reloadGantt().catch((e) => console.error('Could not reload Gantt charts after a sync:', e));
+    }),
+    listen('planner-changed', () => {
+      reloadPlanner().catch((e) => console.error('Could not reload the Planner after a sync:', e));
     }),
     // The shared projects, with who's online in each, as of each sync round.
     listen<SharedProject[]>('team-projects', ({ payload }) => {

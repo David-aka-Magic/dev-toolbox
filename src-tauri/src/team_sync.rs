@@ -34,7 +34,8 @@ use toolkit_sync::Role;
 use crate::gantt_db::GanttDb;
 use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
-use crate::sync_store::{self, Table, GANTT_TABLES, PERSONAL, PROJECT_TABLES, TOOLKIT_TABLES};
+use crate::planner_db::PlannerDb;
+use crate::sync_store::{self, Table, GANTT_TABLES, PERSONAL, PLANNER_TABLES, PROJECT_TABLES, TOOLKIT_TABLES};
 use crate::team_notify::{self, Assigned};
 use crate::team_server::{self, CallError};
 use crate::vault_sync;
@@ -339,11 +340,12 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
 /// The databases that sync: each one's connection, its tables, and the event that
 /// tells the page when rows from the server changed it. projects.db comes first:
 /// it says which projects are shared before the others sync.
-pub(crate) fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 3] {
+pub(crate) fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 4] {
     [
         (&app.state::<ProjectDb>().inner().0, PROJECT_TABLES, "projects-changed"),
         (&app.state::<LocalData>().inner().0, TOOLKIT_TABLES, "saved-data-changed"),
         (&app.state::<GanttDb>().inner().0, GANTT_TABLES, "gantt-changed"),
+        (&app.state::<PlannerDb>().inner().0, PLANNER_TABLES, "planner-changed"),
     ]
 }
 
@@ -834,6 +836,63 @@ pub(crate) mod tests {
         assert!(!crate::local_data::list(&desk.lock().unwrap(), "command").unwrap().iter().any(|item| item.id == id));
         for db in [&desk, &laptop] {
             assert_eq!(sync_store::pending(&db.lock().unwrap(), TOOLKIT_TABLES).unwrap(), 0);
+        }
+        let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+
+    #[tokio::test]
+    async fn the_planner_syncs_through_the_server() {
+        let Some((url, session)) = sign_in().await else {
+            eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
+            return;
+        };
+        let planner = || Mutex::new(crate::planner_db::initialize(std::path::Path::new(":memory:")).unwrap());
+        let (url_, session_) = (&url, &session);
+        let sync = move |db| async move { sync_db(db, PLANNER_TABLES, url_, &session_.token, &session_.user, &[], true, &|_| {}, &mut Vec::new()).await };
+        let (desk, laptop) = (planner(), planner());
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+
+        let p = format!("team_sync-test-{}", uuid::Uuid::new_v4());
+        desk.lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO events (id, title, start_time, end_time) VALUES ('{p}-e', 'Standup', '2026-12-17T09:00', '2026-12-17T09:15');
+                 INSERT INTO task_lists (id, name) VALUES ('{p}-l', 'Work');
+                 INSERT INTO tasks (id, title, list_id) VALUES ('{p}-t', 'Write the docs', '{p}-l');
+                 INSERT INTO time_blocks (id, title, start_time, end_time, task_id) VALUES ('{p}-b', 'Docs', '2026-12-17T10:00', '2026-12-17T11:00', '{p}-t');"
+            ))
+            .unwrap();
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+        let count = |db: &Mutex<Connection>| -> i64 {
+            db.lock()
+                .unwrap()
+                .query_row(
+                    &format!(
+                        "SELECT (SELECT COUNT(*) FROM events WHERE id LIKE '{p}%') + (SELECT COUNT(*) FROM task_lists WHERE id LIKE '{p}%')
+                              + (SELECT COUNT(*) FROM tasks WHERE id LIKE '{p}%') + (SELECT COUNT(*) FROM time_blocks WHERE id LIKE '{p}%')"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(count(&laptop), 4);
+
+        laptop
+            .lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "DELETE FROM time_blocks WHERE id = '{p}-b'; DELETE FROM tasks WHERE id = '{p}-t';
+                 DELETE FROM task_lists WHERE id = '{p}-l'; DELETE FROM events WHERE id = '{p}-e';"
+            ))
+            .unwrap();
+        assert!(sync(&laptop).await.is_ok());
+        assert!(sync(&desk).await.is_ok());
+        for db in [&desk, &laptop] {
+            assert_eq!(count(db), 0);
+            assert_eq!(sync_store::pending(&db.lock().unwrap(), PLANNER_TABLES).unwrap(), 0);
         }
         let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
     }
