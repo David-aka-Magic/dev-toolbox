@@ -1,6 +1,6 @@
 # Team Server: Design Plan
 
-Status: Phase 1 started. The server runs, and the app can make its admin account and sign in to it; nothing syncs yet.
+Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) is next.
 
 ## 1. Goal
 
@@ -163,10 +163,10 @@ Ticked items are done.
 - [x] Saved commands, snippets, API collections and environments, SQL connections and query history moved out of localStorage into `toolkit.db` (`src-tauri/src/local_data.rs`, `src/lib/data/savedList.ts`). They're moved automatically, once, the first time the new version runs. The old copy is left in place, unused.
 - [x] Change tracking (version, time, not-sent flag, deletions) on every table in `toolkit.db`, `planner.db`, `gantt.db`, `sticky_notes.db` and `projects.db`.
 - [x] **Settings → Backups** backs up each part (Vault notes, databases, settings) on its own schedule when it has changed, saves backups by hand, and puts back the parts you choose, saving a copy of how they were first (`src-tauri/src/data_backup.rs`).
-- Kept in localStorage for now, as they belong to one computer: settings, the theme, playlists, colour palettes, pinned folders, layouts and other UI state. Settings that should follow you between computers move when Phase 1 needs them.
+- Kept in localStorage for now, as they belong to one computer: settings, the theme, playlists, colour palettes, pinned folders, layouts and other UI state. Settings that should follow you between computers move when they're needed (Phase 4).
 - Moved to Phase 2: letting saved commands, Planner items and API collections belong to a project.
 
-**Phase 1: the server and your own computers.**
+**Phase 1: the server and your own computers. Done.**
 - [x] One Cargo workspace at the repository root for the app, `server/` and `crates/toolkit-sync`. The app moved from `rusqlite` 0.31 to 0.32 so that it and `sqlx` can share one copy of SQLite in the workspace's lock file.
 - [x] `toolkit-server` in Docker with Postgres, and its first tables (`server/migrations`).
 - [x] The admin account, made with a one-time setup code that the server prints in its log.
@@ -181,7 +181,6 @@ Ticked items are done.
 - [x] "Not on this computer" for a missing folder in the project's window, page and Folder tile, with **Choose where it is…** for this computer only, and **Use the shared path** to go back.
 - [x] Personal space sync for **saved commands** (the `command` list in `toolkit.db`'s `items`, as `saved_commands` on the server). Only that list of `toolkit.db` syncs. A command goes to the server as JSON, and the later edit to it wins as a whole.
 - [x] Personal space sync for **Gantt charts**: their tasks, dependencies and milestones (`gantt.db`). A row can name several parents (a dependency names two tasks), and a subtask that comes in before its parent task waits for it within the same pull; links between rows are checked once a whole pull is written, so deletions can come in any order.
-- [ ] Personal space sync for the rest (the Planner, sticky notes, snippets and the other lists), as they're needed.
 - [x] Server backups: a `backup` service in the compose file backs up once a day (or when the computer is next on), keeps 30 days, and restores, saving the current database first (`server/backup.sh`).
 
 **Phase 2: friends.**
@@ -195,6 +194,9 @@ Ticked items are done.
 - [ ] Merging Vault notes automatically, and live updates while two people have the same note open.
 - [ ] History for each item, with "put back".
 - [ ] Email invites, Google sign-in, and notifications for things assigned to you.
+
+**Phase 4: syncing the rest.**
+- [ ] Personal space sync for the Planner, sticky notes, snippets and the other lists, as they're needed. Projects, saved commands and Gantt charts already sync (Phase 1).
 
 **Maybe later:** hosting for others, a fee, and a web version.
 
