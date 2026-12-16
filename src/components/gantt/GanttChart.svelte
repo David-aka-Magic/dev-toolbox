@@ -42,34 +42,42 @@
   function buildRows(allTasks: GanttTask[], allMilestones: GanttMilestone[]): Row[] {
     const result: Row[] = [];
 
+    // A task whose parent isn't in the chart shows at the top instead of not at all.
+    const ids = new Set(allTasks.map(t => t.id));
+    const isRoot = (t: GanttTask) => !t.parent_task_id || t.parent_task_id === t.id || !ids.has(t.parent_task_id);
+
     // Build children map
     const childMap = new Map<string, GanttTask[]>();
     for (const t of allTasks) {
-      if (t.parent_task_id) {
-        const arr = childMap.get(t.parent_task_id) ?? [];
+      if (!isRoot(t)) {
+        const arr = childMap.get(t.parent_task_id!) ?? [];
         arr.push(t);
-        childMap.set(t.parent_task_id, arr);
+        childMap.set(t.parent_task_id!, arr);
       }
     }
     for (const [, arr] of childMap) arr.sort((a, b) => a.sort_order - b.sort_order);
 
-    // Root tasks sorted
-    const roots = allTasks
-      .filter(t => !t.parent_task_id)
-      .sort((a, b) => a.sort_order - b.sort_order);
-
+    const bySortOrder = (a: GanttTask, b: GanttTask) => a.sort_order - b.sort_order;
     const seenGroups = new Set<string>();
+    const placed = new Set<string>();
 
-    for (const task of roots) {
+    // A task, then its subtasks under it, each level one step further in.
+    function place(task: GanttTask, indent: number) {
+      placed.add(task.id);
+      const children = (childMap.get(task.id) ?? []).filter(c => !placed.has(c.id));
+      result.push({ kind: 'task', task, indent, isParent: children.length > 0 });
+      for (const child of children) if (!placed.has(child.id)) place(child, indent + 1);
+    }
+
+    // Root tasks sorted, then any caught in a loop of parents, so none goes missing.
+    const roots = allTasks.filter(isRoot).sort(bySortOrder);
+    for (const task of [...roots, ...allTasks.filter(t => !isRoot(t)).sort(bySortOrder)]) {
+      if (placed.has(task.id)) continue;
       if (task.group_name && !seenGroups.has(task.group_name)) {
         seenGroups.add(task.group_name);
         result.push({ kind: 'group', name: task.group_name });
       }
-      const children = childMap.get(task.id) ?? [];
-      result.push({ kind: 'task', task, indent: 0, isParent: children.length > 0 });
-      for (const child of children) {
-        result.push({ kind: 'task', task: child, indent: 1, isParent: false });
-      }
+      place(task, 0);
     }
 
     // Milestones at the end
@@ -638,27 +646,21 @@
     if (!dndRowId || !dndOverId || dndRowId === dndOverId) {
       dndRowId = null; dndOverId = null; return;
     }
-    const rootRows = rows
-      .filter(r => r.kind === 'task' && !r.task!.parent_task_id)
-      .map(r => (r as { kind: 'task'; task: GanttTask }).task);
+    // Each top-level task with all its subtasks, at any depth, as they're shown.
+    const blocks: string[][] = [];
+    for (const r of rows) {
+      if (r.kind !== 'task') continue;
+      if (r.indent === 0) blocks.push([r.task.id]);
+      else blocks[blocks.length - 1]?.push(r.task.id);
+    }
 
-    const fromIdx = rootRows.findIndex(t => t.id === dndRowId);
-    const toIdx   = rootRows.findIndex(t => t.id === toId);
+    const fromIdx = blocks.findIndex(b => b[0] === dndRowId);
+    const toIdx   = blocks.findIndex(b => b[0] === toId);
     if (fromIdx === -1 || toIdx === -1) { dndRowId = null; dndOverId = null; return; }
 
-    const newOrder = [...rootRows.map(t => t.id)];
-    const [moved]  = newOrder.splice(fromIdx, 1);
-    newOrder.splice(toIdx, 0, moved);
-
-    // Expand to include children after each parent
-    const fullOrder: string[] = [];
-    for (const id of newOrder) {
-      fullOrder.push(id);
-      $tasks
-        .filter(t => t.parent_task_id === id)
-        .sort((a, b) => a.sort_order - b.sort_order)
-        .forEach(t => fullOrder.push(t.id));
-    }
+    const [moved] = blocks.splice(fromIdx, 1);
+    blocks.splice(toIdx, 0, moved);
+    const fullOrder = blocks.flat();
 
     dndRowId = null; dndOverId = null;
     await reorderTasks(fullOrder);
@@ -1206,25 +1208,26 @@
         color_scheme: data.project.color_scheme,
         zoom_level: data.project.zoom_level,
       });
+      // Parents before their subtasks, at any depth, so each subtask finds its parent's new id.
       const idMap = new Map<string, string>();
-      for (const t of (data.tasks as GanttTask[]).filter(t => !t.parent_task_id)) {
-        const created = await createTask({
-          project_id: newProject.id, title: t.title,
-          start_date: t.start_date, end_date: t.end_date,
-          progress: t.progress, color: t.color, group_name: t.group_name,
-          sort_order: t.sort_order, assigned_to: t.assigned_to, notes: t.notes,
-        });
-        idMap.set(t.id, created.id);
-      }
-      for (const t of (data.tasks as GanttTask[]).filter(t => !!t.parent_task_id)) {
-        const created = await createTask({
-          project_id: newProject.id, title: t.title,
-          start_date: t.start_date, end_date: t.end_date,
-          progress: t.progress, color: t.color, group_name: t.group_name,
-          sort_order: t.sort_order, parent_task_id: idMap.get(t.parent_task_id!) ?? null,
-          assigned_to: t.assigned_to, notes: t.notes,
-        });
-        idMap.set(t.id, created.id);
+      const imported = data.tasks as GanttTask[];
+      const inFile = new Set(imported.map(t => t.id));
+      let left = imported;
+      while (left.length) {
+        let ready = left.filter(t => !t.parent_task_id || idMap.has(t.parent_task_id) || !inFile.has(t.parent_task_id));
+        // A loop of parents: the rest come in at the top.
+        if (!ready.length) ready = left;
+        for (const t of ready) {
+          const created = await createTask({
+            project_id: newProject.id, title: t.title,
+            start_date: t.start_date, end_date: t.end_date,
+            progress: t.progress, color: t.color, group_name: t.group_name,
+            sort_order: t.sort_order, parent_task_id: t.parent_task_id ? (idMap.get(t.parent_task_id) ?? null) : null,
+            assigned_to: t.assigned_to, notes: t.notes,
+          });
+          idMap.set(t.id, created.id);
+        }
+        left = left.filter(t => !ready.includes(t));
       }
       for (const dep of (data.dependencies ?? [])) {
         const fromId = idMap.get(dep.from_task_id), toId = idMap.get(dep.to_task_id);
