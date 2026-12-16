@@ -309,19 +309,31 @@ pub async fn import_project(db: &PgPool, user: Uuid, export: ProjectExport) -> R
 /// A new invite code for a shared project. It works once, for [`INVITE_DAYS`]
 /// days. Only its hash is kept, so this is the only time the code is seen.
 pub async fn create_invite(db: &PgPool, user: Uuid, project_id: &str, role: Role) -> Result<InviteCreated, AppError> {
+    let mut conn = db.acquire().await?;
+    create_invite_in(&mut conn, user, project_id, role, None).await
+}
+
+/// [`create_invite`] in a transaction of the caller's, so that mail.rs can
+/// take it back if the email doesn't go. `email` is kept with it.
+pub async fn create_invite_in(
+    db: &mut PgConnection,
+    user: Uuid,
+    project_id: &str,
+    role: Role,
+    email: Option<&str>,
+) -> Result<InviteCreated, AppError> {
     if role == Role::Owner {
         return Err(AppError::bad_request(
             "An invite can make someone an editor or a viewer. To add an owner, invite them, then change their role.",
         ));
     }
-    let mut conn = db.acquire().await?;
-    owner_of(&mut conn, project_id, user, "invite people").await?;
+    owner_of(db, project_id, user, "invite people").await?;
 
     let code = new_readable_code();
     type Made = (Uuid, DateTime<Utc>, DateTime<Utc>, Option<String>);
     let (id, created_at, expires_at, created_by): Made = sqlx::query_as(
-        "INSERT INTO invites (id, project_id, code_hash, role, created_by, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6))
+        "INSERT INTO invites (id, project_id, code_hash, role, created_by, expires_at, email)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7)
          RETURNING id, created_at, expires_at, (SELECT username FROM users WHERE id = $5)",
     )
     .bind(Uuid::new_v4())
@@ -330,29 +342,58 @@ pub async fn create_invite(db: &PgPool, user: Uuid, project_id: &str, role: Role
     .bind(role.as_str())
     .bind(user)
     .bind(INVITE_DAYS as i32)
-    .fetch_one(&mut *conn)
+    .bind(email)
+    .fetch_one(&mut *db)
     .await?;
-    Ok(InviteCreated { code, invite: InviteInfo { id, role, created_by, created_at, expires_at } })
+    let invite = InviteInfo { id, role, created_by, created_at, expires_at, email: email.map(str::to_string), emailed_at: None };
+    Ok(InviteCreated { code, invite })
 }
 
-/// A project's invites that can still be used, newest first. For owners.
+/// Gives an invite that hasn't been used a new code, working for another
+/// [`INVITE_DAYS`] days, for emailing it again. The old code stops working.
+/// For owners, and only for an invite that was emailed.
+pub async fn renew_invite(db: &mut PgConnection, user: Uuid, project_id: &str, invite_id: Uuid) -> Result<InviteCreated, AppError> {
+    owner_of(db, project_id, user, "send invites again").await?;
+    let code = new_readable_code();
+    type Row = (String, Option<String>, DateTime<Utc>, DateTime<Utc>, Option<String>, Option<DateTime<Utc>>);
+    let row: Option<Row> = sqlx::query_as(
+        "UPDATE invites i SET code_hash = $1, expires_at = now() + make_interval(days => $2)
+          WHERE i.id = $3 AND i.project_id = $4 AND i.used_at IS NULL AND i.email IS NOT NULL
+          RETURNING i.role, (SELECT username FROM users WHERE id = i.created_by), i.created_at, i.expires_at, i.email, i.emailed_at",
+    )
+    .bind(hash_token(&normalize_code(&code)))
+    .bind(INVITE_DAYS as i32)
+    .bind(invite_id)
+    .bind(project_id)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some((role, created_by, created_at, expires_at, email, emailed_at)) = row else {
+        return Err(AppError::NotFound("That invite isn't there any more, has been used, or wasn't sent by email.".into()));
+    };
+    let role = role.parse().map_err(|e| AppError::Internal(format!("invites.role: {e}")))?;
+    Ok(InviteCreated { code, invite: InviteInfo { id: invite_id, role, created_by, created_at, expires_at, email, emailed_at } })
+}
+
+/// A project's invites that can still be used, newest first. For owners. An
+/// emailed one that ran out in the last 30 days is listed too, so it can be sent again.
 pub async fn list_invites(db: &PgPool, user: Uuid, project_id: &str) -> Result<Vec<InviteInfo>, AppError> {
     let mut conn = db.acquire().await?;
     owner_of(&mut conn, project_id, user, "see its invites").await?;
-    type Row = (Uuid, String, Option<String>, DateTime<Utc>, DateTime<Utc>);
+    type Row = (Uuid, String, Option<String>, DateTime<Utc>, DateTime<Utc>, Option<String>, Option<DateTime<Utc>>);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT i.id, i.role, u.username, i.created_at, i.expires_at
+        "SELECT i.id, i.role, u.username, i.created_at, i.expires_at, i.email, i.emailed_at
            FROM invites i LEFT JOIN users u ON u.id = i.created_by
-          WHERE i.project_id = $1 AND i.used_at IS NULL AND i.expires_at > now()
+          WHERE i.project_id = $1 AND i.used_at IS NULL
+            AND (i.expires_at > now() OR (i.email IS NOT NULL AND i.expires_at > now() - interval '30 days'))
           ORDER BY i.created_at DESC",
     )
     .bind(project_id)
     .fetch_all(&mut *conn)
     .await?;
     rows.into_iter()
-        .map(|(id, role, created_by, created_at, expires_at)| {
+        .map(|(id, role, created_by, created_at, expires_at, email, emailed_at)| {
             let role = role.parse().map_err(|e| AppError::Internal(format!("invites.role: {e}")))?;
-            Ok(InviteInfo { id, role, created_by, created_at, expires_at })
+            Ok(InviteInfo { id, role, created_by, created_at, expires_at, email, emailed_at })
         })
         .collect()
 }

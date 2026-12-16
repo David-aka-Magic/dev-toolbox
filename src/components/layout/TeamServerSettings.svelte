@@ -2,7 +2,8 @@
   // Settings → Team Server: connecting to a toolkit-server, making its admin
   // account the first time, signing in or out, joining shared projects with an
   // invite code (with a new account, if need be), importing a project exported
-  // from another server, and how syncing is going.
+  // from another server, how syncing is going, and for the admin, a test of
+  // the server's mail settings.
   import { settings } from '$lib/stores/settingsStore';
   import {
     checkInvite,
@@ -13,6 +14,8 @@
     joinWithCode,
     peopleText,
     refreshTeamStatus,
+    sendTestEmail,
+    serverCanEmail,
     setUpAdmin,
     signIn,
     signOut,
@@ -40,8 +43,27 @@
   /** What the code typed in is for, once checked. */
   let preview = $state<InvitePreview | null>(null);
   let joined = $state('');
+  /** For the admin: whether the server has mail settings, and the test email. */
+  let canEmail = $state<boolean | null>(null);
+  let testTo = $state('');
+  let testSent = $state('');
 
   const signedIn = $derived($teamStatus?.user != null && $teamStatus.state !== 'signedOut');
+  const admin = $derived(signedIn && !!$teamStatus?.user?.is_admin);
+
+  $effect(() => {
+    if (admin && $teamStatus?.url) serverCanEmail().then((can) => (canEmail = can));
+  });
+
+  function sendTest(e: SubmitEvent) {
+    e.preventDefault();
+    testSent = '';
+    const to = testTo.trim();
+    run(async () => {
+      await sendTestEmail(to);
+      testSent = `Sent to ${to}. If it doesn't arrive in a few minutes, look in the spam folder, then at the server's log.`;
+    });
+  }
 
   /** One line on how syncing is going. */
   const syncText = $derived.by(() => {
@@ -227,6 +249,32 @@
         people: you become its owner here, and invite the others again. Their copies of it join the project here when they do.
       </p>
     </div>
+
+    {#if admin}
+      <form class="form" onsubmit={sendTest}>
+        <label for="team-test-email">Email invites</label>
+        {#if canEmail}
+          <div class="inline">
+            <input
+              id="team-test-email"
+              class="text-input"
+              type="email"
+              bind:value={testTo}
+              placeholder="you@example.com"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button class="btn-plain" type="submit" disabled={busy || !testTo.trim()}>Send a test email</button>
+          </div>
+          <p class="hint">{testSent || 'The server has mail settings, so owners can email invites from a project\'s window.'}</p>
+        {:else if canEmail === false}
+          <p class="hint">
+            The server has no mail settings, so invites are codes to send yourself. To have it email them, add SMTP_HOST and the rest to
+            server/.env and restart it (see "Email invites" in the README).
+          </p>
+        {/if}
+      </form>
+    {/if}
   {:else}
     {#if $teamStatus?.message}
       <p class="hint error">{$teamStatus.message}</p>

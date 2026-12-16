@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use sqlx::PgPool;
 
 use crate::auth::{new_readable_code, LoginLimiter};
+use crate::mail::Mailer;
 
 /// What every request handler can reach. Cheap to clone.
 #[derive(Clone)]
@@ -11,13 +12,15 @@ pub struct AppState {
     /// The one-time code for making the first admin, while the server has no accounts.
     pub setup_code: Arc<Mutex<Option<String>>>,
     pub login_limiter: Arc<LoginLimiter>,
+    /// Sends invite emails, when the host gave mail settings (mail.rs).
+    pub mailer: Option<Arc<Mailer>>,
 }
 
 impl AppState {
     /// When the server has no accounts yet, makes a setup code and prints it in
     /// the log. Only someone who can see the log (the person running the server)
     /// can then make the admin account, even if a friend's app reaches it first.
-    pub async fn new(db: PgPool) -> Result<Self, sqlx::Error> {
+    pub async fn new(db: PgPool, mailer: Option<Mailer>) -> Result<Self, sqlx::Error> {
         let has_users: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&db).await?;
         let setup_code = if has_users {
             None
@@ -30,6 +33,17 @@ impl AppState {
             db,
             setup_code: Arc::new(Mutex::new(setup_code)),
             login_limiter: Arc::new(LoginLimiter::new()),
+            mailer: mailer.map(Arc::new),
         })
+    }
+
+    #[cfg(test)]
+    pub fn for_tests(db: PgPool, mailer: Option<Mailer>) -> Self {
+        Self {
+            db,
+            setup_code: Arc::new(Mutex::new(None)),
+            login_limiter: Arc::new(LoginLimiter::new()),
+            mailer: mailer.map(Arc::new),
+        }
     }
 }

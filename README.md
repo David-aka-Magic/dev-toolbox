@@ -176,7 +176,7 @@ docs/           Plans for bigger features, like the team server
 
 `toolkit-server` is a separate program that will let you sync your data between your own computers and share projects with a few friends. The app never needs it in order to work. The plan is in [docs/team-server-plan.md](docs/team-server-plan.md).
 
-So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers. A project can be shared from the app, with its Gantt charts and saved commands, invite codes, roles, leaving and stopping sharing. Tasks, saved commands and projects have a history, with **Put back**, and the notes of a Vault node linked to a project sync too, merging two people's edits. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
+So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers. A project can be shared from the app, with its Gantt charts and saved commands, invite codes (which the server can email), roles, leaving and stopping sharing. Tasks, saved commands and projects have a history, with **Put back**, and the notes of a Vault node linked to a project sync too, merging two people's edits. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
 
 ```powershell
 docker compose -f server/docker-compose.yml up -d --build
@@ -196,7 +196,7 @@ While signed in, the app syncs in the background (`src-tauri/src/team_sync.rs`):
 
 **Sharing a project.** In the project's window (**Rename or change folders…** on its page), **Share on the team server…** puts the project on the server with you as its owner. It, its links and the Gantt charts linked to it then sync with that shared project instead of your personal space, and a Gantt chart linked to it later joins it too; one that's unlinked stays shared. Its other links go along as links: the folders, notes and the rest stay on each computer, and a folder that isn't on someone's computer shows as **Not on this computer**. The page shows **Shared** next to the project's name, with a green dot and how many are online when others in it have the app open (the tooltip says who). In the project's window, each person in it has a dot: green while their app is open, and otherwise a tooltip saying when they were last seen. Someone counts as online while their app has used the server in the last two minutes; the app syncs at least every 30 seconds while it's open. When a shared project is no longer yours to sync, because you left it, were removed or it was deleted, it and its Gantt charts are removed from the computer; nothing is deleted anywhere else. Renaming a shared project renames it on the server too.
 
-**Inviting people.** The same **Sharing** part of the project's window lists who's in it and their roles. An owner picks a role (editor or viewer) and chooses **Make an invite code**, then sends the code to the friend with the server's address. The code is shown only then; the codes not used yet are listed with **Cancel**. Owners change people's roles with the menu next to their names and remove them with ×. **Leave…** takes you out of the project, and **Stop sharing…** (owners) deletes it from the server and from everyone else's computers, while you keep it, with its Gantt charts and what the others added, in your own space.
+**Inviting people.** The same **Sharing** part of the project's window lists who's in it and their roles. An owner picks a role (editor or viewer) and chooses **Make an invite code**, then sends the code to the friend with the server's address. When the server has mail settings (see [Email invites](#email-invites)), there's a box for their email too: **Email an invite** sends them the code, the server's address and how to join, and still shows the code, in case the email doesn't arrive. The code is shown only then; the codes not used yet are listed with **Cancel**, and an emailed one also has **Send again**, which emails a new code that works for another 7 days (the old one stops working). An emailed invite that ran out stays listed for 30 days, so it can be sent again. Owners change people's roles with the menu next to their names and remove them with ×. **Leave…** takes you out of the project, and **Stop sharing…** (owners) deletes it from the server and from everyone else's computers, while you keep it, with its Gantt charts and what the others added, in your own space.
 
 **Joining.** A friend with a code opens **Settings → Team Server**. Signed in, they type it under **Join a shared project**, choose **Check** to see what it's for, then **Join**. Without an account on that server, they type its address, choose **I have an invite code and no account here**, and pick a name and password; **Make account and join** does both. The project then comes down with the next sync. A viewer can look and run its saved commands. The server refuses changes from a viewer, so if they change the project on their computer anyway, the next sync puts it back the way the server has it (what they added is removed) and a notice says how many changes went back. A chart or command a viewer links to the project stays in their own space.
 
@@ -216,7 +216,7 @@ The database password defaults to `dev-toolbox`, which is fine for trying it out
 
 | Endpoint | What it does |
 |---|---|
-| `GET /health` | Whether the server and its database are up, and whether it still needs its admin |
+| `GET /health` | Whether the server and its database are up, whether it still needs its admin, and whether it can send email |
 | `POST /api/setup` | Makes the first account, the admin, with the setup code |
 | `POST /api/auth/login` | Signs in and returns a token |
 | `POST /api/auth/logout` | Signs out the device the token belongs to |
@@ -230,8 +230,10 @@ The database password defaults to `dev-toolbox`, which is fine for trying it out
 | `GET /api/projects/{id}/export` | Everything in a shared project, with who was in it, to import onto another server, for owners |
 | `POST /api/projects/import` | Puts an exported project on this server with you as its owner (up to 64 MB) |
 | `GET /api/projects/{id}/invites` | Its invite codes that can still be used, for owners |
-| `POST /api/projects/{id}/invites` | Makes an invite code that makes someone an editor or a viewer, for owners |
+| `POST /api/projects/{id}/invites` | Makes an invite code that makes someone an editor or a viewer, and emails it if given an address, for owners |
 | `DELETE /api/projects/{id}/invites/{invite_id}` | Cancels an invite code, for owners |
+| `POST /api/projects/{id}/invites/{invite_id}/resend` | Emails an invite again with a new code, for owners |
+| `POST /api/admin/test-email` | Sends a test email with the server's mail settings, for the admin |
 | `GET /api/projects/{id}/members` | Who's in the project, with their roles, when each was last seen and whether they're online |
 | `PUT /api/projects/{id}/members/{user_id}` | Gives someone another role, for owners |
 | `DELETE /api/projects/{id}/members/{user_id}` | Removes someone, for owners, or leaves the project with your own ID |
@@ -242,6 +244,23 @@ The database password defaults to `dev-toolbox`, which is fine for trying it out
 Signed-in requests send `Authorization: Bearer <token>`. A token stops working after 90 days without use. Passwords are stored as Argon2id hashes, tokens as SHA-256 hashes, and 10 wrong passwords for one username block it for 15 minutes. At most one password check per CPU core runs at a time, so a burst of sign-ins can't use up the server's memory.
 
 An invite code, such as `K7QF-M2XP-9RTD`, works once, within 7 days, and is shown only when it's made: the server keeps a hash of it. It goes in a request's body, never in its address, so it doesn't end up in logs. Typed in any case, with or without the dashes, it still works. Roles are checked by the server on every request: owners invite and remove people and change roles, editors change the project's data, and viewers can only look (and run saved commands). A project always keeps at least one owner, and your personal space can't be shared.
+
+### Email invites
+
+The server can email invite codes, through a mail account you already have; it doesn't run a mail server of its own. It's optional: without mail settings, invites are codes you send yourself. Copy `server/.env.example` to `server/.env` if you haven't, fill in the `SMTP_` lines, and restart the server (`docker compose -f server/docker-compose.yml up -d`). Its log says `Email: invites are sent through ...` when the settings are read, and stops with a message saying what's wrong when they don't add up.
+
+| Setting | What it is |
+|---|---|
+| `SMTP_HOST` | The mail server, such as `smtp.gmail.com`. Leave it empty to send no email |
+| `SMTP_SECURITY` | `starttls` (the default, port 587), `tls` (port 465), or `none` (only for a mail server on your own network) |
+| `SMTP_PORT` | Only when it isn't the usual one for `SMTP_SECURITY` |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | The mail account's sign-in |
+| `SMTP_FROM` | Who emails are from, such as `Dev Toolkit <you@gmail.com>`. Defaults to `SMTP_USERNAME` |
+| `PUBLIC_URL` | The address friends reach the server at, such as `http://my-server.example:8787`. Without it, an email gives the address the inviter's app uses, which is right unless that's `localhost` |
+
+For Gmail, turn on 2-Step Verification for the account, make an app password at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), and use it as `SMTP_PASSWORD`, not the account's own password. Services such as Resend or Mailgun give an SMTP host, username and password to put in the same way.
+
+The admin can check the settings with **Send a test email** in **Settings → Team Server**. One account can send at most 20 emails an hour, so a stolen sign-in can't turn your mail account into a spam sender. An email that the mail server turns away isn't counted, and its invite isn't kept.
 
 ### Backups
 

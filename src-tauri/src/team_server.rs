@@ -35,6 +35,8 @@ pub struct ServerInfo {
     pub version: String,
     /// True until its first account, the admin, has been made.
     pub needs_setup: bool,
+    /// Whether it has mail settings, so invites can be sent by email.
+    pub can_email: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -68,7 +70,7 @@ pub struct Status {
 pub async fn team_server_check(url: String) -> Result<ServerInfo, String> {
     let url = normalize_url(&url)?;
     let health = fetch_health(&url).await?;
-    Ok(ServerInfo { url, version: health.version, needs_setup: health.needs_setup })
+    Ok(ServerInfo { url, version: health.version, needs_setup: health.needs_setup, can_email: health.can_email })
 }
 
 /// Makes the server's first account, the admin, and signs in with it.

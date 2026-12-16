@@ -1,6 +1,7 @@
 <script lang="ts">
   // The Sharing part of a project's window: sharing it on the team server, and
-  // once it's shared, who's in it, invite codes, leaving and stopping sharing.
+  // once it's shared, who's in it, invite codes (emailed by the server when it
+  // has mail settings), leaving and stopping sharing.
   // The server checks every role; hiding buttons here is only a convenience.
   import {
     cancelInvite,
@@ -12,6 +13,8 @@
     listMembers,
     peopleText,
     removeMember,
+    resendInvite,
+    serverCanEmail,
     setMemberRole,
     shareProject,
     sharedProjects,
@@ -39,8 +42,11 @@
   let members = $state<Member[]>([]);
   let invites = $state<Invite[]>([]);
   let inviteRole = $state<Role>('editor');
-  /** The code just made, shown until the window closes or another is made. */
-  let newCode = $state<{ code: string; role: Role } | null>(null);
+  /** Where to email the next invite, when the server can. */
+  let inviteEmail = $state('');
+  let canEmail = $state(false);
+  /** The code just made, shown until the window closes or another is made, with where it was emailed. */
+  let newCode = $state<{ code: string; role: Role; sentTo?: string | null } | null>(null);
   let copied = $state(false);
   let busy = $state(false);
   let error = $state('');
@@ -52,6 +58,7 @@
     try {
       members = await listMembers(projectId);
       invites = owner ? await listInvites(projectId) : [];
+      if (owner) canEmail = await serverCanEmail();
     } catch (e) {
       error = String(e);
     }
@@ -94,12 +101,25 @@
 
   async function makeInvite() {
     await run(async () => {
-      const made = await createInvite(projectId, inviteRole);
-      newCode = { code: made.code, role: made.invite.role };
+      const email = canEmail ? inviteEmail.trim() : '';
+      const made = await createInvite(projectId, inviteRole, email);
+      newCode = { code: made.code, role: made.invite.role, sentTo: made.invite.email };
       copied = false;
+      inviteEmail = '';
       invites = [made.invite, ...invites];
     });
   }
+
+  async function sendAgain(invite: Invite) {
+    await run(async () => {
+      const made = await resendInvite(projectId, invite.id);
+      newCode = { code: made.code, role: made.invite.role, sentTo: made.invite.email };
+      copied = false;
+      invites = invites.map((i) => (i.id === invite.id ? made.invite : i));
+    });
+  }
+
+  const ranOut = (invite: Invite) => new Date(invite.expires_at).getTime() <= Date.now();
 
   async function copyCode() {
     if (!newCode) return;
@@ -215,23 +235,48 @@
         <option value="editor">Editor: can change things</option>
         <option value="viewer">Viewer: can look and run commands</option>
       </select>
-      <button onclick={makeInvite} disabled={busy}>Make an invite code</button>
+      {#if canEmail}
+        <input
+          class="email"
+          type="email"
+          bind:value={inviteEmail}
+          placeholder="Their email (optional)"
+          aria-label="Email the invite to"
+          autocomplete="off"
+          spellcheck="false"
+          onkeydown={(e) => e.key === 'Enter' && !busy && makeInvite()}
+        />
+      {/if}
+      <button onclick={makeInvite} disabled={busy}>{canEmail && inviteEmail.trim() ? 'Email an invite' : 'Make an invite code'}</button>
     </div>
     {#if newCode}
       <div class="code">
         <code>{newCode.code}</code>
         <button onclick={copyCode}>{copied ? 'Copied' : 'Copy'}</button>
       </div>
-      <p class="hint">
-        Works once, within 7 days, and isn't shown again. Send it to them with the server's address
-        ({$teamStatus?.url}); they enter both under Settings → Team Server.
-      </p>
+      {#if newCode.sentTo}
+        <p class="hint">
+          Emailed to {newCode.sentTo}, with the server's address and how to join. The code is here too, in case the email doesn't arrive:
+          it works once, within 7 days, and isn't shown again.
+        </p>
+      {:else}
+        <p class="hint">
+          Works once, within 7 days, and isn't shown again. Send it to them with the server's address
+          ({$teamStatus?.url}); they enter both under Settings → Team Server.
+        </p>
+      {/if}
     {/if}
     {#if invites.length}
       <ul class="people" aria-label="Invite codes not used yet">
         {#each invites as invite (invite.id)}
           <li>
-            <span class="name muted">{ROLE_TEXT[invite.role]} invite, works until {until(invite.expires_at)}</span>
+            <span class="name muted">
+              {ROLE_TEXT[invite.role]} invite{invite.email ? ` to ${invite.email}` : ''},
+              {ranOut(invite) ? 'ran out' : `works until ${until(invite.expires_at)}`}
+            </span>
+            {#if invite.email && canEmail}
+              <button class="link" disabled={busy} onclick={() => sendAgain(invite)} title="Emails a new code; the old one stops working">Send again</button>
+            {/if}
             <button class="link" disabled={busy} onclick={() => cancel(invite)}>Cancel</button>
           </li>
         {/each}
@@ -347,6 +392,20 @@
     color: var(--text-muted);
     font-size: 16px;
     padding: 0 6px;
+  }
+  .invite .email {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg-input);
+    color: var(--text-main);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+  .invite .email:focus {
+    outline: none;
+    border-color: var(--border-focus);
   }
   .invite,
   .code,

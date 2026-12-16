@@ -6,7 +6,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use toolkit_sync::api::{
     ChangeRoleRequest, CreateInviteRequest, CreateProjectRequest, HealthResponse, HistoryQuery, HistoryResponse, InviteCodeRequest, InviteCreated, InviteInfo,
-    InvitePreview, InviteSignupRequest, InviteSignupResponse, LoginRequest, MemberInfo, ProjectExport, ProjectInfo, PullQuery, PullResponse,
+    InvitePreview, InviteSignupRequest, InviteSignupResponse, LoginRequest, ResendInviteRequest, TestEmailRequest, MemberInfo, ProjectExport, ProjectInfo, PullQuery, PullResponse,
     PushRequest, PushResponse, SessionResponse, SetupRequest, UserInfo,
 };
 use toolkit_sync::API_VERSION;
@@ -17,7 +17,7 @@ use crate::auth::{
 };
 use crate::error::{AppError, Body, Path, Query};
 use crate::state::AppState;
-use crate::{sharing, sync};
+use crate::{mail, sharing, sync};
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -35,6 +35,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/export", get(export_project))
         .route("/api/projects/{id}/invites", get(list_invites).post(create_invite))
         .route("/api/projects/{id}/invites/{invite_id}", delete(cancel_invite))
+        .route("/api/projects/{id}/invites/{invite_id}/resend", post(resend_invite))
+        .route("/api/admin/test-email", post(test_email))
         .route("/api/projects/{id}/members", get(list_members))
         .route("/api/projects/{id}/members/{user_id}", put(change_role).delete(remove_member))
         .route("/api/invites/check", post(check_invite))
@@ -54,6 +56,7 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, A
         version: env!("CARGO_PKG_VERSION").into(),
         api_version: API_VERSION,
         needs_setup: !has_users,
+        can_email: state.mailer.is_some(),
     }))
 }
 
@@ -194,7 +197,26 @@ async fn create_invite(
     Path(id): Path<String>,
     Body(req): Body<CreateInviteRequest>,
 ) -> Result<Json<InviteCreated>, AppError> {
-    Ok(Json(sharing::create_invite(&state.db, auth.user_id, &id, req.role).await?))
+    match req.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        Some(email) => Ok(Json(mail::invite_by_email(&state, auth.user_id, &id, req.role, email, req.server_url.as_deref()).await?)),
+        None => Ok(Json(sharing::create_invite(&state.db, auth.user_id, &id, req.role).await?)),
+    }
+}
+
+/// Emails an invite again, with a new code.
+async fn resend_invite(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, invite_id)): Path<(String, uuid::Uuid)>,
+    Body(req): Body<ResendInviteRequest>,
+) -> Result<Json<InviteCreated>, AppError> {
+    Ok(Json(mail::resend_invite(&state, auth.user_id, &id, invite_id, req.server_url.as_deref()).await?))
+}
+
+/// The admin checking the server's mail settings.
+async fn test_email(State(state): State<AppState>, auth: AuthUser, Body(req): Body<TestEmailRequest>) -> Result<StatusCode, AppError> {
+    mail::test_email(&state, auth.user_id, &req.to, req.server_url.as_deref()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn cancel_invite(

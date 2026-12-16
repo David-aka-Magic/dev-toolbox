@@ -4,10 +4,12 @@
 //! - `DATABASE_URL` (required): the Postgres database, such as `postgres://user:pass@db:5432/toolkit`.
 //! - `BIND_ADDR`: where to listen. Defaults to `0.0.0.0:8787`.
 //! - `RUST_LOG`: how much to log. Defaults to `toolkit_server=info,tower_http=info`.
+//! - `SMTP_HOST` and the rest, for sending invites by email: see mail.rs.
 
 mod accounts;
 mod auth;
 mod error;
+mod mail;
 mod routes;
 mod sharing;
 mod state;
@@ -41,7 +43,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!("./migrations").run(&db).await?;
     tracing::info!("Database is up to date.");
 
-    let state = AppState::new(db).await?;
+    let mailer = mail::Mailer::from_env()?;
+    if mailer.is_none() {
+        tracing::info!("Email: off, so invites are codes only. Set SMTP_HOST and the rest to send them by email.");
+    }
+    let state = AppState::new(db, mailer).await?;
     let app = routes::router(state).layer(TraceLayer::new_for_http());
 
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;

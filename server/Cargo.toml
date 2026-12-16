@@ -8,7 +8,7 @@ description = "The Dev Toolkit team server: holds shared projects and syncs them
 toolkit-sync = { path = "../crates/toolkit-sync" }
 # "macros" lets the API answer a bad body or query with its own JSON error (error.rs).
 axum = { version = "0.8", features = ["macros"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "io-util"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,3 +21,6 @@ base64 = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tower-http = { version = "0.6", features = ["trace"] }
+# Sending invite emails through the host's mail account (mail.rs). rustls, so
+# the Docker image needs no OpenSSL.
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "hostname", "tokio1-rustls-tls"] }

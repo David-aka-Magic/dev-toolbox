@@ -38,6 +38,8 @@ export interface ServerInfo {
   url: string;
   version: string;
   needsSetup: boolean;
+  /** Whether it has mail settings, so invites can be sent by email. */
+  canEmail: boolean;
 }
 
 /** The state of the server in Settings. null when no server has been set. */
@@ -149,11 +151,38 @@ export interface Invite {
   created_by: string | null;
   created_at: string;
   expires_at: string;
+  /** Where it was emailed, for one sent by email. Those are listed for 30 days after they run out, to send again. */
+  email?: string | null;
+  emailed_at?: string | null;
 }
 
-/** A new invite code. The code is shown only now: the server keeps a hash of it. */
-export function createInvite(projectId: string, role: Role): Promise<{ code: string; invite: Invite }> {
-  return invoke('team_create_invite', { projectId, role });
+/**
+ * A new invite code. The code is shown only now: the server keeps a hash of it.
+ * With `email`, the server emails it there too, from its mail settings.
+ */
+export function createInvite(projectId: string, role: Role, email?: string): Promise<{ code: string; invite: Invite }> {
+  return invoke('team_create_invite', { projectId, role, email: email?.trim() || null });
+}
+
+/** Emails an invite again, with a new code that works for another 7 days. The old code stops working. */
+export function resendInvite(projectId: string, inviteId: string): Promise<{ code: string; invite: Invite }> {
+  return invoke('team_resend_invite', { projectId, inviteId });
+}
+
+/** Whether the signed-in server can send email. False when it can't be asked. */
+export async function serverCanEmail(): Promise<boolean> {
+  const url = get(teamStatus)?.url;
+  if (!url) return false;
+  try {
+    return (await checkServer(url)).canEmail;
+  } catch {
+    return false;
+  }
+}
+
+/** The server's admin sending a test email, to see its mail settings work. */
+export function sendTestEmail(to: string): Promise<void> {
+  return invoke('team_test_email', { to: to.trim() });
 }
 
 export function listInvites(projectId: string): Promise<Invite[]> {

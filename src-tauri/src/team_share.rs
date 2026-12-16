@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use toolkit_sync::api::{
-    ChangeRoleRequest, CreateInviteRequest, CreateProjectRequest, ExportedMember, InviteCodeRequest, InviteCreated, InviteInfo,
+    ChangeRoleRequest, CreateInviteRequest, ResendInviteRequest, TestEmailRequest, CreateProjectRequest, ExportedMember, InviteCodeRequest, InviteCreated, InviteInfo,
     MemberInfo, ProjectExport, ProjectInfo, EXPORT_FORMAT,
 };
 use toolkit_sync::Role;
@@ -204,12 +204,32 @@ pub async fn team_import_project(app: AppHandle, sync: State<'_, TeamSync>, path
 
 // ---------- Invites ----------
 
+/// The server's address as this app reaches it, for an email to give.
+fn server_url(sync: &TeamSync) -> Option<String> {
+    sync.signed_in().ok().map(|(url, _)| url)
+}
+
 /// A new invite code, for owners. It works once, within 7 days, and is shown
-/// only now: the server keeps a hash of it.
+/// only now: the server keeps a hash of it. With `email`, the server emails it there too.
 #[tauri::command]
-pub async fn team_create_invite(sync: State<'_, TeamSync>, project_id: String, role: Role) -> Result<InviteCreated, String> {
-    let body = CreateInviteRequest { role };
+pub async fn team_create_invite(sync: State<'_, TeamSync>, project_id: String, role: Role, email: Option<String>) -> Result<InviteCreated, String> {
+    let email = email.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+    let body = CreateInviteRequest { role, server_url: email.as_ref().and_then(|_| server_url(&sync)), email };
     call(&sync, Method::POST, &["api", "projects", &project_id, "invites"], Some(&body)).await
+}
+
+/// Emails an invite again, with a new code. The old one stops working.
+#[tauri::command]
+pub async fn team_resend_invite(sync: State<'_, TeamSync>, project_id: String, invite_id: String) -> Result<InviteCreated, String> {
+    let body = ResendInviteRequest { server_url: server_url(&sync) };
+    call(&sync, Method::POST, &["api", "projects", &project_id, "invites", &invite_id, "resend"], Some(&body)).await
+}
+
+/// The server's admin checking its mail settings.
+#[tauri::command]
+pub async fn team_test_email(sync: State<'_, TeamSync>, to: String) -> Result<(), String> {
+    let body = TestEmailRequest { to, server_url: server_url(&sync) };
+    call_empty(&sync, Method::POST, &["api", "admin", "test-email"], Some(&body)).await
 }
 
 /// A project's invite codes that can still be used, for owners.

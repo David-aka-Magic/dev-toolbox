@@ -14,6 +14,10 @@ pub struct HealthResponse {
     pub api_version: u32,
     /// True until the first admin account has been made with `POST /api/setup`.
     pub needs_setup: bool,
+    /// Whether the server has mail settings, so invites can be sent by email.
+    /// False from servers older than that.
+    #[serde(default)]
+    pub can_email: bool,
 }
 
 /// `POST /api/setup`: makes the first account, which is the server's admin.
@@ -188,7 +192,35 @@ pub const ONLINE_WITHIN_SECS: i64 = 120;
 pub struct CreateInviteRequest {
     /// Editor or viewer. To make someone an owner, invite them, then change their role.
     pub role: crate::Role,
+    /// Sends the code to this address too, from the server's mail settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The server's address as the inviter's app reaches it, for the email to
+    /// give. The server's own `PUBLIC_URL` setting comes first, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_url: Option<String>,
 }
+
+/// `POST /api/projects/{id}/invites/{invite_id}/resend`: emails an invite again,
+/// with a new code that works for another [`INVITE_DAYS`] days. The old code stops working.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResendInviteRequest {
+    /// As in [`CreateInviteRequest::server_url`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_url: Option<String>,
+}
+
+/// `POST /api/admin/test-email`: the server's admin checking its mail settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestEmailRequest {
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_url: Option<String>,
+}
+
+/// How many invite emails one account can send in an hour, so a stolen
+/// sign-in can't turn the host's mail account into a spam sender.
+pub const MAX_EMAILS_PER_HOUR: i64 = 20;
 
 /// An invite that hasn't been used and hasn't run out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,6 +231,12 @@ pub struct InviteInfo {
     pub created_by: Option<String>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+    /// Where it was emailed, for an invite sent by email.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// When it was last emailed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emailed_at: Option<DateTime<Utc>>,
 }
 
 /// The answer to making an invite. The code is shown this once: the server

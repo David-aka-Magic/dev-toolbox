@@ -39,6 +39,14 @@ services:
     environment:
       DATABASE_URL: postgres://toolkit:${POSTGRES_PASSWORD:-dev-toolbox}@db:5432/toolkit
       RUST_LOG: ${RUST_LOG:-toolkit_server=info,tower_http=info}
+      # Email invites, optional: see .env.example.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_SECURITY: ${SMTP_SECURITY:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
     ports:
       - "${SERVER_PORT:-8787}:8787"
 

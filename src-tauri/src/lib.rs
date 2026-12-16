@@ -262,6 +262,8 @@ pub fn run() {
             team_share::team_create_invite,
             team_share::team_invites,
             team_share::team_cancel_invite,
+            team_share::team_resend_invite,
+            team_share::team_test_email,
             team_share::team_join_project,
             team_share::team_members,
             team_share::team_set_role,

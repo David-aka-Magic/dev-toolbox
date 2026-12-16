@@ -13,6 +13,8 @@ pub enum AppError {
     NotFound(String),
     Conflict(String),
     TooManyRequests(String),
+    /// The mail server turned an email away, or couldn't be reached. Shown as it is.
+    MailFailed(String),
     /// The database couldn't be reached.
     Unavailable(String),
     /// Logged in full; the person only sees a general message.
@@ -34,6 +36,7 @@ impl IntoResponse for AppError {
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             AppError::Conflict(m) => (StatusCode::CONFLICT, m),
             AppError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
+            AppError::MailFailed(m) => (StatusCode::BAD_GATEWAY, m),
             AppError::Unavailable(m) => {
                 tracing::error!("{m}");
                 (StatusCode::SERVICE_UNAVAILABLE, "The server can't reach its database.".into())
