@@ -595,6 +595,12 @@ pub fn update_gantt_task(
     let order     = task.sort_order.unwrap_or(0);
     let collapsed = task.collapsed.unwrap_or(false) as i32;
 
+    if let Some(parent) = &task.parent_task_id {
+        if under(&conn, parent, &id).map_err(|e| e.to_string())? {
+            return Err("A task can't go under itself or one of its own subtasks.".into());
+        }
+    }
+
     conn.execute(
         "UPDATE gantt_tasks
          SET    project_id     = ?2,
@@ -650,6 +656,12 @@ const TASK_TREE: &str = "WITH RECURSIVE tree(id) AS (
         UNION
         SELECT t.id FROM gantt_tasks t JOIN tree ON t.parent_task_id = tree.id
     )";
+
+/// Whether `task` is `ancestor` itself or one of its subtasks, at any depth.
+/// Putting `ancestor` under such a task would make a loop of parents.
+pub(crate) fn under(conn: &rusqlite::Connection, task: &str, ancestor: &str) -> rusqlite::Result<bool> {
+    conn.query_row(&format!("{TASK_TREE} SELECT EXISTS (SELECT 1 FROM tree WHERE id = ?2)"), [ancestor, task], |r| r.get(0))
+}
 
 /// Deletes a task with its subtasks, at any depth, and gives back the ids that
 /// went. A subtask points at its parent without ON DELETE, so SQLite refuses to
@@ -1095,6 +1107,17 @@ mod delete_tests {
         gone.sort();
         let expected = [("gantt_dependencies", "d"), ("gantt_tasks", "child"), ("gantt_tasks", "grandchild")];
         assert_eq!(gone, expected.map(|(t, k)| (t.to_string(), k.to_string())));
+    }
+
+    #[test]
+    fn a_task_is_under_itself_and_its_parents() {
+        let conn = db();
+        for (task, ancestor) in [("parent", "parent"), ("child", "parent"), ("grandchild", "parent"), ("grandchild", "child")] {
+            assert!(under(&conn, task, ancestor).unwrap(), "{task} under {ancestor}");
+        }
+        for (task, ancestor) in [("parent", "child"), ("child", "grandchild"), ("other", "parent"), ("parent", "other")] {
+            assert!(!under(&conn, task, ancestor).unwrap(), "{task} not under {ancestor}");
+        }
     }
 
     #[test]

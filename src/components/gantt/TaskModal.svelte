@@ -93,13 +93,29 @@
     return `${days + 1} day${days === 0 ? '' : 's'}`;
   }
 
-  let parentOptions = $derived(
-    $tasks.filter(t =>
-      t.project_id === projectId &&
-      t.id !== task?.id &&
-      !t.parent_task_id   // only root tasks as parents
-    )
-  );
+  // Every task in the chart order, indented by depth, except this task and its
+  // subtasks: putting it under one of those would make a loop of parents.
+  let parentOptions = $derived.by(() => {
+    const own = $tasks.filter(t => t.project_id === projectId);
+    const ids = new Set(own.map(t => t.id));
+    const children = new Map<string | null, typeof own>();
+    for (const t of [...own].sort((a, b) => a.sort_order - b.sort_order)) {
+      const parent = t.parent_task_id && t.parent_task_id !== t.id && ids.has(t.parent_task_id) ? t.parent_task_id : null;
+      children.set(parent, [...(children.get(parent) ?? []), t]);
+    }
+    const options: { id: string; label: string }[] = [];
+    const seen = new Set<string>();
+    const add = (list: typeof own, depth: number) => {
+      for (const t of list) {
+        if (seen.has(t.id) || t.id === task?.id) continue;
+        seen.add(t.id);
+        options.push({ id: t.id, label: '   '.repeat(depth) + t.title });
+        add(children.get(t.id) ?? [], depth + 1);
+      }
+    };
+    add(children.get(null) ?? [], 0);
+    return options;
+  });
 
   let groupNames = $derived(
     [...new Set($tasks.filter(t => t.group_name).map(t => t.group_name!))]
@@ -231,7 +247,7 @@
       <select bind:value={parentId}>
         <option value="">— None —</option>
         {#each parentOptions as p}
-          <option value={p.id}>{p.title}</option>
+          <option value={p.id}>{p.label}</option>
         {/each}
       </select>
     </label>
