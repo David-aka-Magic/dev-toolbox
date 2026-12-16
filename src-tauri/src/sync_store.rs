@@ -17,6 +17,10 @@
 //! - `sync_space`: which roots belong to which shared project.
 //! - `sync_moved`: rows moved into another space, whose deletion the space they
 //!   left still needs to hear about.
+//! - `sync_held`: rows from the server that couldn't be saved here, like one
+//!   missing a column this version needs. The rest of the sync goes on without
+//!   them, and they're tried again with each pull until one goes in or the
+//!   server sends a newer copy.
 //!
 //! Rows are written from the server so that sync_track's triggers don't count it
 //! as a change made here: an UPDATE that changes one of the sync columns itself is
@@ -269,6 +273,14 @@ pub fn prepare(conn: &Connection) -> Result<()> {
             row_key  TEXT NOT NULL,
             moved_at INTEGER NOT NULL,
             PRIMARY KEY (space, tbl, row_key)
+        );
+        CREATE TABLE IF NOT EXISTS sync_held (
+            space   TEXT NOT NULL,
+            tbl     TEXT NOT NULL,
+            row_key TEXT NOT NULL,
+            item    TEXT NOT NULL,
+            problem TEXT NOT NULL,
+            PRIMARY KEY (space, tbl, row_key)
         );",
     )?;
     if old {
@@ -307,7 +319,7 @@ pub fn bind(conn: &Connection, tables: &[Table], account: &str) -> Result<bool> 
     // Shared projects belong to the old account: with the new one, everything
     // starts in its personal space.
     tx.execute_batch(
-        "DELETE FROM sync_shadow; DELETE FROM sync_space; DELETE FROM sync_moved;
+        "DELETE FROM sync_shadow; DELETE FROM sync_space; DELETE FROM sync_moved; DELETE FROM sync_held;
          DELETE FROM sync_meta WHERE key LIKE 'cursor%';",
     )?;
     for table in tables {
@@ -452,6 +464,7 @@ pub fn unshare(projects: &Connection, gantt: &Connection, space: &str) -> Result
         }
         // The shared project is gone from the server: nothing there is left to delete.
         conn.execute("DELETE FROM sync_moved WHERE space = ?1", [space])?;
+        conn.execute("DELETE FROM sync_held WHERE space = ?1", [space])?;
         conn.execute("DELETE FROM sync_shadow WHERE space = ?1", [space])?;
         conn.execute("DELETE FROM sync_meta WHERE key = ?1", [cursor_key(space)])?;
     }
@@ -482,6 +495,7 @@ pub fn drop_space(conn: &Connection, tables: &[Table], space: &str) -> Result<us
     }
     tx.execute("DELETE FROM sync_shadow WHERE space = ?1", [space])?;
     tx.execute("DELETE FROM sync_moved WHERE space = ?1", [space])?;
+    tx.execute("DELETE FROM sync_held WHERE space = ?1", [space])?;
     tx.execute("DELETE FROM sync_space WHERE space = ?1", [space])?;
     tx.execute("DELETE FROM sync_meta WHERE key = ?1", [cursor_key(space)])?;
     tx.commit()?;
@@ -584,9 +598,47 @@ fn parents_here(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<b
     Ok(true)
 }
 
+/// Whether an error from writing a row is about that row, like a missing
+/// column or a wrong type, rather than about the database, like a full disk.
+fn bad_row(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{ConstraintViolation, TypeMismatch};
+    matches!(error, rusqlite::Error::SqliteFailure(e, _) if matches!(e.code, ConstraintViolation | TypeMismatch))
+}
+
 /// Writes a row as the server has it, without it counting as a change made here.
-/// Gives back false when it was left out because a parent of it isn't here.
+/// Gives back false when it was left out because a parent of it isn't here, or
+/// because it can't be saved here: then it's held, to be tried again with the
+/// next pull, and the rest of the sync goes on.
 fn write_row(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> Result<bool> {
+    conn.execute_batch("SAVEPOINT write_row")?;
+    match write_row_now(conn, table, space, item) {
+        Ok(written) => {
+            conn.execute_batch("RELEASE write_row")?;
+            Ok(written)
+        }
+        Err(error) => {
+            conn.execute_batch("ROLLBACK TO write_row; RELEASE write_row")?;
+            if !bad_row(&error) {
+                return Err(error);
+            }
+            log::warn!("team sync: couldn't save {} {} here, holding it to try again: {error}", table.kind, item.id);
+            let json = serde_json::to_string(item).unwrap_or_default();
+            conn.execute(
+                "INSERT OR REPLACE INTO sync_held (space, tbl, row_key, item, problem) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![space, table.kind, item.id, json, error.to_string()],
+            )?;
+            Ok(false)
+        }
+    }
+}
+
+/// Rows held because they couldn't be saved, across all spaces.
+pub fn held(conn: &Connection) -> Result<i64> {
+    prepare(conn)?;
+    conn.query_row("SELECT COUNT(*) FROM sync_held", [], |r| r.get(0))
+}
+
+fn write_row_now(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> Result<bool> {
     let columns: Vec<&str> = table.columns.iter().copied().filter(|c| item.fields.contains_key(*c)).collect();
     if !parents_here(conn, table, item)? {
         return Ok(false);
@@ -870,8 +922,18 @@ fn belongs(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> 
 /// and the server settles the two. Gives back how many rows changed here.
 pub fn absorb(conn: &Connection, tables: &[Table], space: &str, items: &[SyncedItem], cursor: i64) -> Result<usize> {
     let order: HashMap<&str, usize> = tables.iter().enumerate().map(|(i, t)| (t.kind, i)).collect();
+    // Rows held from earlier pulls get another try, unless this pull has a newer copy.
+    // Any that fail again are held again by write_row.
+    let held: Vec<SyncedItem> = conn
+        .prepare("SELECT item FROM sync_held WHERE space = ?1")?
+        .query_map([space], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>>>()?
+        .iter()
+        .filter_map(|json| serde_json::from_str::<SyncedItem>(json).ok())
+        .filter(|old| !items.iter().any(|new| new.kind == old.kind && new.id == old.id))
+        .collect();
     let mut known: Vec<(&Table, &SyncedItem)> =
-        items.iter().filter_map(|item| order.get(item.kind.as_str()).map(|&i| (&tables[i], item))).collect();
+        held.iter().chain(items).filter_map(|item| order.get(item.kind.as_str()).map(|&i| (&tables[i], item))).collect();
     // New and changed rows go parents first, so a link's project is there
     // before it. Deletions go after them, children first, so that deleting a
     // project doesn't take links with it that then count as deleted here.
@@ -882,6 +944,7 @@ pub fn absorb(conn: &Connection, tables: &[Table], space: &str, items: &[SyncedI
     });
 
     let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM sync_held WHERE space = ?1", [space])?;
     // Rows that name each other, like a task and its parent task, can come in
     // any order; they're checked once all of them are in.
     tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
@@ -1061,6 +1124,37 @@ mod tests {
         laptop.sync(&mut server);
         desk.sync(&mut server);
         assert_eq!(server.seq, 2);
+    }
+
+    #[test]
+    fn a_row_that_cant_be_saved_is_held_and_the_rest_still_syncs() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.sync(&mut server);
+        // A project row this version can't save: it has no `created`.
+        let change = |base, fields: Value| Change {
+            kind: "projects".into(),
+            id: "odd".into(),
+            base_version: base,
+            made_at: Utc::now(),
+            op: Op::Upsert { fields: fields.as_object().unwrap().clone() },
+        };
+        server.push(&[change(0, serde_json::json!({ "name": "Odd" }))]);
+
+        laptop.sync(&mut server);
+        assert_eq!(laptop.projects().iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Toolkit"]);
+        assert_eq!(held(&laptop.0).unwrap(), 1);
+        // Tried again with each pull, even with nothing new.
+        laptop.sync(&mut server);
+        assert_eq!(held(&laptop.0).unwrap(), 1);
+
+        // A newer copy that can be saved takes its place.
+        server.push(&[change(1, serde_json::json!({ "created": 1 }))]);
+        laptop.sync(&mut server);
+        assert_eq!(held(&laptop.0).unwrap(), 0);
+        assert_eq!(laptop.projects().len(), 2);
+        assert_eq!(laptop.pending(), 0);
     }
 
     #[test]

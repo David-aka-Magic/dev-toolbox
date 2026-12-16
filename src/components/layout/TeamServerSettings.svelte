@@ -47,7 +47,7 @@
       case 'syncing':
         return `Syncing… ${waiting}`;
       case 'synced':
-        return s.pending > 0 ? waiting : last;
+        return [s.pending > 0 ? waiting : last, s.message].filter(Boolean).join(' ');
       case 'problem':
         return `Syncing stopped: ${s.message ?? 'the server answered with an error.'}`;
       case 'offline':

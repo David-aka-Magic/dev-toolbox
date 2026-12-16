@@ -203,7 +203,7 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
         let pending = count_pending(&app).unwrap_or(0);
         stuck = outcome.is_err();
         let status = match outcome {
-            Ok(()) => SyncStatus { state: SyncState::Synced, pending, last_synced: Some(now_ms()), message: None },
+            Ok(()) => SyncStatus { state: SyncState::Synced, pending, last_synced: Some(now_ms()), message: held_note(&app) },
             Err(Stop::SignedOut(message)) => SyncStatus { state: SyncState::SignedOut, pending, last_synced, message },
             Err(Stop::Offline(detail)) => SyncStatus { state: SyncState::Offline, pending, last_synced, message: Some(detail) },
             Err(Stop::Problem(message)) => {
@@ -363,6 +363,16 @@ async fn sync_space(
         rewritten += sync_store::absorb(&conn, tables, space, &items, after)?;
     }
     Ok(rewritten)
+}
+
+/// Says so when rows from the server couldn't be saved here and are being held.
+fn held_note(app: &AppHandle) -> Option<String> {
+    let held: i64 = databases(app).iter().map(|(db, _, _)| sync_store::held(&db.lock().unwrap()).unwrap_or(0)).sum();
+    match held {
+        0 => None,
+        1 => Some("1 change from the server couldn't be saved on this computer. It's tried again with each sync.".into()),
+        n => Some(format!("{n} changes from the server couldn't be saved on this computer. They're tried again with each sync.")),
+    }
 }
 
 fn count_pending(app: &AppHandle) -> rusqlite::Result<i64> {

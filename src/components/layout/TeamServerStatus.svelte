@@ -34,7 +34,9 @@
           kind: 'connected',
           label: null,
           word: 'Synced',
-          detail: sync.pending > 0 ? waiting(sync.pending) : sync.lastSynced ? `Last synced at ${time(sync.lastSynced)}` : '',
+          detail: [sync.pending > 0 ? waiting(sync.pending) : sync.lastSynced ? `Last synced at ${time(sync.lastSynced)}` : '', sync.message]
+            .filter(Boolean)
+            .join('\n'),
         };
       case 'problem':
         return { kind: 'problem', label: 'Sync problem', word: 'Sync problem', detail: sync.message ?? '' };
