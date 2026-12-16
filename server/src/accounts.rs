@@ -6,9 +6,12 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 
+/// How a personal space's ID starts. A shared project's can't.
+pub const PERSONAL_PREFIX: &str = "personal-";
+
 /// The ID of a user's hidden personal space.
 pub fn personal_project_id(user_id: Uuid) -> String {
-    format!("personal-{user_id}")
+    format!("{PERSONAL_PREFIX}{user_id}")
 }
 
 /// Makes an account together with its personal space, which only it belongs to.

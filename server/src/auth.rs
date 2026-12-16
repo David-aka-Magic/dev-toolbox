@@ -139,10 +139,15 @@ pub fn new_readable_code() -> String {
     chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
 }
 
+/// A code the way it's stored and compared: in capitals, without the dashes
+/// and spaces people type or leave out.
+pub fn normalize_code(code: &str) -> String {
+    code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
+}
+
 /// Compares codes the way people type them: any case, with or without dashes and spaces.
 pub fn same_code(a: &str, b: &str) -> bool {
-    let clean = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect::<String>();
-    clean(a) == clean(b)
+    normalize_code(a) == normalize_code(b)
 }
 
 /// Starts a session for a user and returns its token and when it ends.

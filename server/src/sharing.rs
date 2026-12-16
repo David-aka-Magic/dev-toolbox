@@ -1,0 +1,660 @@
+//! Shared projects: putting a project on the server, inviting people to it,
+//! and who's in it with which role. Syncing a shared project's rows is the same
+//! as syncing a personal space (`sync.rs`), which checks the role on every change.
+
+use chrono::{DateTime, Utc};
+use sqlx::{PgConnection, PgPool};
+use toolkit_sync::api::{
+    CreateProjectRequest, InviteCreated, InviteInfo, InvitePreview, InviteSignupResponse, MemberInfo, ProjectInfo,
+    SessionResponse, INVITE_DAYS,
+};
+use toolkit_sync::Role;
+use uuid::Uuid;
+
+use crate::accounts::{create_user, PERSONAL_PREFIX};
+use crate::auth::{create_session, hash_token, new_readable_code, normalize_code};
+use crate::error::AppError;
+
+const NOT_IN_PROJECT: &str = "You aren't in that project, or it doesn't exist.";
+const NEEDS_AN_OWNER: &str = "A project needs at least one owner. Make someone else an owner first.";
+
+// ---------- Who may do what ----------
+
+/// The role `user` has in a project, and whether it's a personal space.
+/// Not being in a project and the project not existing look the same, so
+/// nobody can find out which projects exist.
+async fn access(db: &mut PgConnection, project_id: &str, user: Uuid) -> Result<(Role, bool), AppError> {
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT m.role, p.personal_of IS NOT NULL
+           FROM members m JOIN projects p ON p.id = m.project_id
+          WHERE m.project_id = $1 AND m.user_id = $2",
+    )
+    .bind(project_id)
+    .bind(user)
+    .fetch_optional(&mut *db)
+    .await?;
+    let (role, personal) = row.ok_or_else(|| AppError::Forbidden(NOT_IN_PROJECT.into()))?;
+    let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
+    Ok((role, personal))
+}
+
+/// Checks that `user` owns a shared project. `doing` finishes "Only the
+/// project's owners can …".
+async fn owner_of(db: &mut PgConnection, project_id: &str, user: Uuid, doing: &str) -> Result<(), AppError> {
+    let (role, personal) = access(db, project_id, user).await?;
+    if personal {
+        return Err(AppError::Forbidden("Your personal space is only yours: it can't be shared.".into()));
+    }
+    if !role.can_manage_members() {
+        return Err(AppError::Forbidden(format!("Only the project's owners can {doing}.")));
+    }
+    Ok(())
+}
+
+/// Makes changes to one project's members take turns, so two owners can't
+/// each take away the other's owner role at once and leave the project without one.
+async fn lock_project(db: &mut PgConnection, project_id: &str) -> Result<(), AppError> {
+    sqlx::query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE").bind(project_id).execute(&mut *db).await?;
+    Ok(())
+}
+
+async fn owner_count(db: &mut PgConnection, project_id: &str) -> Result<i64, AppError> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM members WHERE project_id = $1 AND role = 'owner'")
+        .bind(project_id)
+        .fetch_one(&mut *db)
+        .await?)
+}
+
+async fn project_info(db: &mut PgConnection, project_id: &str, user: Uuid) -> Result<ProjectInfo, AppError> {
+    let row: Option<(String, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT p.id, p.name, m.role, (SELECT count(*) FROM members c WHERE c.project_id = p.id), p.created_at
+           FROM projects p JOIN members m ON m.project_id = p.id AND m.user_id = $2
+          WHERE p.id = $1",
+    )
+    .bind(project_id)
+    .bind(user)
+    .fetch_optional(&mut *db)
+    .await?;
+    let (id, name, role, member_count, created_at) = row.ok_or_else(|| AppError::Forbidden(NOT_IN_PROJECT.into()))?;
+    let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
+    Ok(ProjectInfo { id, name, role, member_count, created_at })
+}
+
+// ---------- Projects ----------
+
+/// Puts a project on the server, with `user` as its owner. Sending the same
+/// project again (say, after the answer got lost) gives back the one already made.
+pub async fn create_project(db: &PgPool, user: Uuid, request: CreateProjectRequest) -> Result<ProjectInfo, AppError> {
+    let id = request.id.as_str();
+    if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
+        return Err(AppError::bad_request("A project's ID needs 1 to 200 characters."));
+    }
+    if id.starts_with(PERSONAL_PREFIX) {
+        return Err(AppError::bad_request(format!("A shared project's ID can't start with \"{PERSONAL_PREFIX}\".")));
+    }
+    let name = request.name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(AppError::bad_request("A project's name needs 1 to 100 characters."));
+    }
+
+    let mut tx = db.begin().await?;
+    let made = sqlx::query("INSERT INTO projects (id, name, created_by) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING")
+        .bind(id)
+        .bind(name)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 1;
+    if made {
+        sqlx::query("INSERT INTO members (project_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(id)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    } else if access(&mut tx, id, user).await.is_err() {
+        return Err(AppError::Conflict("A project with that ID is already on this server.".into()));
+    }
+    let info = project_info(&mut tx, id, user).await?;
+    tx.commit().await?;
+    if made {
+        tracing::info!("Project {id} is now shared.");
+    }
+    Ok(info)
+}
+
+/// The shared projects `user` is in, by name.
+pub async fn list_projects(db: &PgPool, user: Uuid) -> Result<Vec<ProjectInfo>, AppError> {
+    let rows: Vec<(String, String, String, i64, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT p.id, p.name, m.role, (SELECT count(*) FROM members c WHERE c.project_id = p.id), p.created_at
+           FROM projects p JOIN members m ON m.project_id = p.id AND m.user_id = $1
+          WHERE p.personal_of IS NULL
+          ORDER BY lower(p.name), p.id",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await?;
+    rows.into_iter()
+        .map(|(id, name, role, member_count, created_at)| {
+            let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
+            Ok(ProjectInfo { id, name, role, member_count, created_at })
+        })
+        .collect()
+}
+
+/// Deletes a shared project from the server, with its rows, history, members
+/// and invites. Copies already on people's computers stay there.
+pub async fn delete_project(db: &PgPool, user: Uuid, project_id: &str) -> Result<(), AppError> {
+    let mut tx = db.begin().await?;
+    owner_of(&mut tx, project_id, user, "delete it").await?;
+    sqlx::query("DELETE FROM projects WHERE id = $1").bind(project_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    tracing::info!("Project {project_id} was deleted from the server.");
+    Ok(())
+}
+
+// ---------- Invites ----------
+
+/// A new invite code for a shared project. It works once, for [`INVITE_DAYS`]
+/// days. Only its hash is kept, so this is the only time the code is seen.
+pub async fn create_invite(db: &PgPool, user: Uuid, project_id: &str, role: Role) -> Result<InviteCreated, AppError> {
+    if role == Role::Owner {
+        return Err(AppError::bad_request(
+            "An invite can make someone an editor or a viewer. To add an owner, invite them, then change their role.",
+        ));
+    }
+    let mut conn = db.acquire().await?;
+    owner_of(&mut conn, project_id, user, "invite people").await?;
+
+    let code = new_readable_code();
+    type Made = (Uuid, DateTime<Utc>, DateTime<Utc>, Option<String>);
+    let (id, created_at, expires_at, created_by): Made = sqlx::query_as(
+        "INSERT INTO invites (id, project_id, code_hash, role, created_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6))
+         RETURNING id, created_at, expires_at, (SELECT username FROM users WHERE id = $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(hash_token(&normalize_code(&code)))
+    .bind(role.as_str())
+    .bind(user)
+    .bind(INVITE_DAYS as i32)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(InviteCreated { code, invite: InviteInfo { id, role, created_by, created_at, expires_at } })
+}
+
+/// A project's invites that can still be used, newest first. For owners.
+pub async fn list_invites(db: &PgPool, user: Uuid, project_id: &str) -> Result<Vec<InviteInfo>, AppError> {
+    let mut conn = db.acquire().await?;
+    owner_of(&mut conn, project_id, user, "see its invites").await?;
+    type Row = (Uuid, String, Option<String>, DateTime<Utc>, DateTime<Utc>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT i.id, i.role, u.username, i.created_at, i.expires_at
+           FROM invites i LEFT JOIN users u ON u.id = i.created_by
+          WHERE i.project_id = $1 AND i.used_at IS NULL AND i.expires_at > now()
+          ORDER BY i.created_at DESC",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|(id, role, created_by, created_at, expires_at)| {
+            let role = role.parse().map_err(|e| AppError::Internal(format!("invites.role: {e}")))?;
+            Ok(InviteInfo { id, role, created_by, created_at, expires_at })
+        })
+        .collect()
+}
+
+/// Stops an invite that hasn't been used from working. For owners.
+pub async fn cancel_invite(db: &PgPool, user: Uuid, project_id: &str, invite_id: Uuid) -> Result<(), AppError> {
+    let mut conn = db.acquire().await?;
+    owner_of(&mut conn, project_id, user, "cancel invites").await?;
+    let gone = sqlx::query("DELETE FROM invites WHERE id = $1 AND project_id = $2 AND used_at IS NULL")
+        .bind(invite_id)
+        .bind(project_id)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    if gone == 0 {
+        return Err(AppError::NotFound("That invite isn't there any more, or it has already been used.".into()));
+    }
+    Ok(())
+}
+
+struct FoundInvite {
+    id: Uuid,
+    project_id: String,
+    project_name: String,
+    role: Role,
+    invited_by: Option<String>,
+    expires_at: DateTime<Utc>,
+}
+
+/// The invite a code belongs to, if it can still be used. With `lock`, other
+/// uses of it wait until this transaction ends, so a code can't be used twice.
+async fn find_invite(db: &mut PgConnection, code: &str, lock: bool) -> Result<FoundInvite, AppError> {
+    let sql = format!(
+        "SELECT i.id, i.project_id, p.name, i.role, u.username, i.expires_at, i.used_at IS NOT NULL, i.expires_at <= now()
+           FROM invites i
+           JOIN projects p ON p.id = i.project_id
+           LEFT JOIN users u ON u.id = i.created_by
+          WHERE i.code_hash = $1 {}",
+        if lock { "FOR UPDATE OF i" } else { "" }
+    );
+    type Row = (Uuid, String, String, String, Option<String>, DateTime<Utc>, bool, bool);
+    let row: Option<Row> = sqlx::query_as(&sql).bind(hash_token(&normalize_code(code))).fetch_optional(&mut *db).await?;
+    let Some((id, project_id, project_name, role, invited_by, expires_at, used, expired)) = row else {
+        return Err(AppError::NotFound("That invite code isn't right. Check it with whoever sent it.".into()));
+    };
+    if used {
+        return Err(AppError::Conflict("That invite code has already been used. Ask for a new one.".into()));
+    }
+    if expired {
+        return Err(AppError::Conflict("That invite code has run out. Ask for a new one.".into()));
+    }
+    let role = role.parse().map_err(|e| AppError::Internal(format!("invites.role: {e}")))?;
+    Ok(FoundInvite { id, project_id, project_name, role, invited_by, expires_at })
+}
+
+/// What a code invites to, without using it. Doesn't need signing in: only
+/// someone who has the code learns the project's name.
+pub async fn check_invite(db: &PgPool, code: &str) -> Result<InvitePreview, AppError> {
+    let mut conn = db.acquire().await?;
+    let invite = find_invite(&mut conn, code, false).await?;
+    Ok(InvitePreview {
+        project_id: invite.project_id,
+        project_name: invite.project_name,
+        role: invite.role,
+        invited_by: invite.invited_by,
+        expires_at: invite.expires_at,
+    })
+}
+
+/// Uses an invite code: `user` joins its project with its role, and the code
+/// stops working. Someone already in the project keeps their role, and the
+/// code is left for someone else.
+async fn use_invite(db: &mut PgConnection, code: &str, user: Uuid) -> Result<String, AppError> {
+    let invite = find_invite(db, code, true).await?;
+    let joined = sqlx::query("INSERT INTO members (project_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+        .bind(&invite.project_id)
+        .bind(user)
+        .bind(invite.role.as_str())
+        .execute(&mut *db)
+        .await?
+        .rows_affected()
+        == 1;
+    if !joined {
+        return Err(AppError::Conflict(format!("You're already in {}.", invite.project_name)));
+    }
+    sqlx::query("UPDATE invites SET used_at = now(), used_by = $2 WHERE id = $1")
+        .bind(invite.id)
+        .bind(user)
+        .execute(&mut *db)
+        .await?;
+    tracing::info!("Someone joined project {} with an invite.", invite.project_id);
+    Ok(invite.project_id)
+}
+
+/// Joins a project with an invite code, for someone who's signed in.
+pub async fn accept_invite(db: &PgPool, user: Uuid, code: &str) -> Result<ProjectInfo, AppError> {
+    let mut tx = db.begin().await?;
+    let project_id = use_invite(&mut tx, code, user).await?;
+    let info = project_info(&mut tx, &project_id, user).await?;
+    tx.commit().await?;
+    Ok(info)
+}
+
+/// Makes an account with an invite code, joins its project and signs in, all
+/// or nothing: if the username is taken, the code still works.
+/// `username` and `password_hash` are already checked and hashed (`routes.rs`).
+pub async fn signup_with_invite(
+    db: &PgPool,
+    code: &str,
+    username: &str,
+    password_hash: &str,
+    device_name: Option<String>,
+) -> Result<InviteSignupResponse, AppError> {
+    let mut tx = db.begin().await?;
+    // Checked first, so a wrong code says so rather than "username taken".
+    find_invite(&mut tx, code, true).await?;
+    let user = create_user(&mut tx, username, password_hash, false).await?;
+    let project_id = use_invite(&mut tx, code, user.id).await?;
+    let project = project_info(&mut tx, &project_id, user.id).await?;
+    let (token, expires_at) = create_session(&mut *tx, user.id, device_name).await?;
+    tx.commit().await?;
+    tracing::info!("Made the account \"{username}\" with an invite.");
+    Ok(InviteSignupResponse { session: SessionResponse { token, expires_at, user }, project })
+}
+
+// ---------- Members ----------
+
+/// Who's in a project, owners first. Any member may look.
+pub async fn list_members(db: &PgPool, user: Uuid, project_id: &str) -> Result<Vec<MemberInfo>, AppError> {
+    let mut conn = db.acquire().await?;
+    access(&mut conn, project_id, user).await?;
+    let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT u.id, u.username, m.role, m.joined_at
+           FROM members m JOIN users u ON u.id = m.user_id
+          WHERE m.project_id = $1
+          ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, u.username",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|(user_id, username, role, joined_at)| {
+            let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
+            Ok(MemberInfo { user_id, username, role, joined_at })
+        })
+        .collect()
+}
+
+async fn role_of(db: &mut PgConnection, project_id: &str, member: Uuid) -> Result<Role, AppError> {
+    let role: Option<String> = sqlx::query_scalar("SELECT role FROM members WHERE project_id = $1 AND user_id = $2")
+        .bind(project_id)
+        .bind(member)
+        .fetch_optional(&mut *db)
+        .await?;
+    let role = role.ok_or_else(|| AppError::NotFound("They aren't in this project.".into()))?;
+    role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))
+}
+
+/// Gives a member another role. For owners, who may change their own as long
+/// as another owner is left.
+pub async fn change_role(db: &PgPool, user: Uuid, project_id: &str, member: Uuid, role: Role) -> Result<(), AppError> {
+    let mut tx = db.begin().await?;
+    lock_project(&mut tx, project_id).await?;
+    owner_of(&mut tx, project_id, user, "change people's roles").await?;
+    let current = role_of(&mut tx, project_id, member).await?;
+    if current == Role::Owner && role != Role::Owner && owner_count(&mut tx, project_id).await? == 1 {
+        return Err(AppError::Conflict(NEEDS_AN_OWNER.into()));
+    }
+    sqlx::query("UPDATE members SET role = $3 WHERE project_id = $1 AND user_id = $2")
+        .bind(project_id)
+        .bind(member)
+        .bind(role.as_str())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Takes someone out of a project: an owner removing anyone, or a member
+/// leaving. The last owner can't leave; they can delete the project instead.
+pub async fn remove_member(db: &PgPool, user: Uuid, project_id: &str, member: Uuid) -> Result<(), AppError> {
+    let mut tx = db.begin().await?;
+    lock_project(&mut tx, project_id).await?;
+    if member == user {
+        let (_, personal) = access(&mut tx, project_id, user).await?;
+        if personal {
+            return Err(AppError::Forbidden("You can't leave your own personal space.".into()));
+        }
+    } else {
+        owner_of(&mut tx, project_id, user, "remove people").await?;
+    }
+    let current = role_of(&mut tx, project_id, member).await?;
+    if current == Role::Owner && owner_count(&mut tx, project_id).await? == 1 {
+        let message = if member == user {
+            "You're the only owner. Make someone else an owner first, or delete the project."
+        } else {
+            NEEDS_AN_OWNER
+        };
+        return Err(AppError::Conflict(message.into()));
+    }
+    sqlx::query("DELETE FROM members WHERE project_id = $1 AND user_id = $2")
+        .bind(project_id)
+        .bind(member)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// These need a Postgres to work in, like `sync.rs`'s: set TEST_DATABASE_URL,
+/// or they're skipped.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::{pull, push};
+    use crate::testing::{database, new_user};
+    use serde_json::json;
+    use toolkit_sync::api::{PullQuery, PushRequest, UserInfo};
+    use toolkit_sync::{Change, Op};
+
+    async fn shared(db: &PgPool, owner: &UserInfo) -> String {
+        let id = format!("p-{}", Uuid::new_v4());
+        create_project(db, owner.id, CreateProjectRequest { id: id.clone(), name: "Launch".into() }).await.unwrap();
+        id
+    }
+
+    async fn invite(db: &PgPool, owner: &UserInfo, project: &str, role: Role) -> String {
+        create_invite(db, owner.id, project, role).await.unwrap().code
+    }
+
+    fn change(id: &str, name: &str) -> Change {
+        Change {
+            kind: "gantt_tasks".into(),
+            id: id.into(),
+            base_version: 0,
+            made_at: Utc::now(),
+            op: Op::Upsert { fields: json!({ "name": name }).as_object().unwrap().clone() },
+        }
+    }
+
+    #[tokio::test]
+    async fn making_a_project_makes_you_its_owner() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let id = format!("p-{}", Uuid::new_v4());
+        let made = create_project(&db, me.id, CreateProjectRequest { id: id.clone(), name: "  Launch ".into() }).await.unwrap();
+        assert_eq!((made.name.as_str(), made.role, made.member_count), ("Launch", Role::Owner, 1));
+
+        // Only shared projects are listed, not the personal space.
+        assert_eq!(list_projects(&db, me.id).await.unwrap(), std::slice::from_ref(&made));
+        // Sending it again gives back the same project; someone else can't take the ID.
+        let again = create_project(&db, me.id, CreateProjectRequest { id: id.clone(), name: "Other".into() }).await.unwrap();
+        assert_eq!(again, made);
+        let stranger = new_user(&db).await;
+        let taken = create_project(&db, stranger.id, CreateProjectRequest { id, name: "Mine".into() }).await;
+        assert!(matches!(taken, Err(AppError::Conflict(_))));
+    }
+
+    #[tokio::test]
+    async fn bad_projects_are_refused() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        for (id, name) in [("", "Launch"), ("p", "  "), ("personal-x", "Launch"), ("p\n", "Launch")] {
+            let made = create_project(&db, me.id, CreateProjectRequest { id: id.into(), name: name.into() }).await;
+            assert!(matches!(made, Err(AppError::BadRequest(_))), "{id:?} {name:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invite_lets_a_friend_join_and_sync() {
+        let Some(db) = database().await else { return };
+        let (me, friend) = (new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        let code = invite(&db, &me, &project, Role::Editor).await;
+
+        let preview = check_invite(&db, &code).await.unwrap();
+        assert_eq!((preview.project_name.as_str(), preview.role), ("Launch", Role::Editor));
+        assert_eq!(preview.invited_by.as_deref(), Some(me.username.as_str()));
+
+        // Typed in lowercase without dashes, the way people do.
+        let joined = accept_invite(&db, friend.id, &code.to_lowercase().replace('-', "")).await.unwrap();
+        assert_eq!((joined.role, joined.member_count), (Role::Editor, 2));
+
+        push(&db, friend.id, PushRequest { project_id: project.clone(), changes: vec![change("t1", "Design")] }).await.unwrap();
+        let pulled = pull(&db, me.id, PullQuery { project_id: project.clone(), after: 0, limit: None }).await.unwrap();
+        assert_eq!(pulled.items[0].fields["name"], "Design");
+
+        let members = list_members(&db, friend.id, &project).await.unwrap();
+        let roles: Vec<_> = members.iter().map(|m| (m.user_id, m.role)).collect();
+        assert_eq!(roles, [(me.id, Role::Owner), (friend.id, Role::Editor)]);
+    }
+
+    #[tokio::test]
+    async fn an_invite_works_once() {
+        let Some(db) = database().await else { return };
+        let (me, friend, other) = (new_user(&db).await, new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        let code = invite(&db, &me, &project, Role::Viewer).await;
+        accept_invite(&db, friend.id, &code).await.unwrap();
+
+        assert!(matches!(accept_invite(&db, other.id, &code).await, Err(AppError::Conflict(_))));
+        assert!(matches!(check_invite(&db, &code).await, Err(AppError::Conflict(_))));
+        assert!(list_invites(&db, me.id, &project).await.unwrap().is_empty());
+        assert!(matches!(check_invite(&db, "AAAA-BBBB-CCCC").await, Err(AppError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn a_viewer_from_an_invite_cant_change_anything() {
+        let Some(db) = database().await else { return };
+        let (me, friend) = (new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        accept_invite(&db, friend.id, &invite(&db, &me, &project, Role::Viewer).await).await.unwrap();
+        let pushed = push(&db, friend.id, PushRequest { project_id: project, changes: vec![change("t1", "x")] }).await;
+        assert!(matches!(pushed, Err(AppError::Forbidden(_))));
+    }
+
+    #[tokio::test]
+    async fn someone_already_in_keeps_their_role_and_the_code_stays_open() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let project = shared(&db, &me).await;
+        let code = invite(&db, &me, &project, Role::Viewer).await;
+        assert!(matches!(accept_invite(&db, me.id, &code).await, Err(AppError::Conflict(_))));
+        assert_eq!(list_members(&db, me.id, &project).await.unwrap()[0].role, Role::Owner);
+        assert_eq!(list_invites(&db, me.id, &project).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_out_and_cancelled_invites_dont_work() {
+        let Some(db) = database().await else { return };
+        let (me, friend) = (new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+
+        let old = invite(&db, &me, &project, Role::Editor).await;
+        sqlx::query("UPDATE invites SET expires_at = now() - interval '1 minute' WHERE project_id = $1")
+            .bind(&project)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(matches!(accept_invite(&db, friend.id, &old).await, Err(AppError::Conflict(_))));
+
+        let cancelled = create_invite(&db, me.id, &project, Role::Editor).await.unwrap();
+        assert_eq!(list_invites(&db, me.id, &project).await.unwrap(), std::slice::from_ref(&cancelled.invite));
+        cancel_invite(&db, me.id, &project, cancelled.invite.id).await.unwrap();
+        assert!(matches!(accept_invite(&db, friend.id, &cancelled.code).await, Err(AppError::NotFound(_))));
+        let twice = cancel_invite(&db, me.id, &project, cancelled.invite.id).await;
+        assert!(matches!(twice, Err(AppError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn signing_up_with_an_invite_makes_an_account_in_the_project() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let project = shared(&db, &me).await;
+        let code = invite(&db, &me, &project, Role::Editor).await;
+        let name = format!("t{}", &Uuid::new_v4().simple().to_string()[..16]);
+
+        // A taken username leaves the code working.
+        let taken = signup_with_invite(&db, &code, &me.username, "not a real hash", None).await;
+        assert!(matches!(taken, Err(AppError::Conflict(_))));
+        let made = signup_with_invite(&db, &code, &name, "not a real hash", Some("Laptop".into())).await.unwrap();
+        assert_eq!(made.session.user.username, name);
+        assert_eq!((made.project.id.as_str(), made.project.role), (project.as_str(), Role::Editor));
+        assert!(!made.session.token.is_empty());
+
+        let other = format!("t{}", &Uuid::new_v4().simple().to_string()[..16]);
+        let reused = signup_with_invite(&db, &code, &other, "not a real hash", None).await;
+        assert!(matches!(reused, Err(AppError::Conflict(_))));
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE username = $1)")
+            .bind(&other)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(!exists, "a used code mustn't leave an account behind");
+    }
+
+    #[tokio::test]
+    async fn only_owners_manage_people() {
+        let Some(db) = database().await else { return };
+        let (me, editor, stranger) = (new_user(&db).await, new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        accept_invite(&db, editor.id, &invite(&db, &me, &project, Role::Editor).await).await.unwrap();
+
+        let forbidden = |r: Result<_, AppError>| matches!(r, Err(AppError::Forbidden(_)));
+        assert!(forbidden(create_invite(&db, editor.id, &project, Role::Viewer).await.map(|_| ())));
+        assert!(forbidden(list_invites(&db, editor.id, &project).await.map(|_| ())));
+        assert!(forbidden(change_role(&db, editor.id, &project, editor.id, Role::Owner).await));
+        assert!(forbidden(remove_member(&db, editor.id, &project, me.id).await));
+        assert!(forbidden(delete_project(&db, editor.id, &project).await));
+        assert!(forbidden(list_members(&db, stranger.id, &project).await.map(|_| ())));
+        assert!(forbidden(create_invite(&db, stranger.id, &project, Role::Viewer).await.map(|_| ())));
+        let owner_invite = create_invite(&db, me.id, &project, Role::Owner).await;
+        assert!(matches!(owner_invite, Err(AppError::BadRequest(_))));
+    }
+
+    #[tokio::test]
+    async fn a_project_always_keeps_an_owner() {
+        let Some(db) = database().await else { return };
+        let (me, friend) = (new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        accept_invite(&db, friend.id, &invite(&db, &me, &project, Role::Editor).await).await.unwrap();
+
+        let conflict = |r: Result<(), AppError>| matches!(r, Err(AppError::Conflict(_)));
+        assert!(conflict(change_role(&db, me.id, &project, me.id, Role::Editor).await));
+        assert!(conflict(remove_member(&db, me.id, &project, me.id).await));
+
+        change_role(&db, me.id, &project, friend.id, Role::Owner).await.unwrap();
+        change_role(&db, me.id, &project, me.id, Role::Viewer).await.unwrap();
+        let roles: Vec<_> = list_members(&db, me.id, &project).await.unwrap().iter().map(|m| (m.user_id, m.role)).collect();
+        assert_eq!(roles, [(friend.id, Role::Owner), (me.id, Role::Viewer)]);
+    }
+
+    #[tokio::test]
+    async fn members_can_leave_and_owners_can_remove_them() {
+        let Some(db) = database().await else { return };
+        let (me, a, b) = (new_user(&db).await, new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        accept_invite(&db, a.id, &invite(&db, &me, &project, Role::Editor).await).await.unwrap();
+        accept_invite(&db, b.id, &invite(&db, &me, &project, Role::Viewer).await).await.unwrap();
+
+        remove_member(&db, a.id, &project, a.id).await.unwrap();
+        remove_member(&db, me.id, &project, b.id).await.unwrap();
+        assert_eq!(list_members(&db, me.id, &project).await.unwrap().len(), 1);
+        assert!(list_projects(&db, a.id).await.unwrap().is_empty());
+        let again = remove_member(&db, me.id, &project, b.id).await;
+        assert!(matches!(again, Err(AppError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn the_personal_space_cant_be_shared() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let mine = me.personal_project_id.as_str();
+        assert!(matches!(create_invite(&db, me.id, mine, Role::Editor).await, Err(AppError::Forbidden(_))));
+        assert!(matches!(delete_project(&db, me.id, mine).await, Err(AppError::Forbidden(_))));
+        assert!(matches!(remove_member(&db, me.id, mine, me.id).await, Err(AppError::Forbidden(_))));
+    }
+
+    #[tokio::test]
+    async fn deleting_a_project_takes_everything_in_it() {
+        let Some(db) = database().await else { return };
+        let (me, friend) = (new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        accept_invite(&db, friend.id, &invite(&db, &me, &project, Role::Editor).await).await.unwrap();
+        push(&db, me.id, PushRequest { project_id: project.clone(), changes: vec![change("t1", "Design")] }).await.unwrap();
+
+        delete_project(&db, me.id, &project).await.unwrap();
+        assert!(list_projects(&db, friend.id).await.unwrap().is_empty());
+        let left: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM items WHERE project_id = $1) + (SELECT count(*) FROM changes WHERE project_id = $1)")
+            .bind(&project)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+}

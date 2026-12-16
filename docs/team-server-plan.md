@@ -1,6 +1,6 @@
 # Team Server: Design Plan
 
-Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) is next.
+Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and the app's side is next.
 
 ## 1. Goal
 
@@ -57,7 +57,7 @@ Sharing is **per project**. A project is the unit you invite people to. Anything
 
 **Phase 1: usernames.**
 - The first person to start a server creates the admin account.
-- An owner invites people with an **invite link or code**, made per project, valid for one use or seven days.
+- An owner invites people with an **invite code**, made per project, that works once, within seven days. (Done on the server: `server/src/sharing.rs`.)
 - The person picks a username and password the first time they sign in.
 - Passwords are stored with **Argon2id**, a slow, salted hash made for passwords. This is the job that "peppering" belongs to. A pepper is an extra secret mixed into password hashes, and it's optional; Argon2id with a salt per user is the standard answer.
 - The app stores its sign-in token in Windows Credential Manager, not in a file or localStorage.
@@ -184,7 +184,8 @@ Ticked items are done.
 - [x] Server backups: a `backup` service in the compose file backs up once a day (or when the computer is next on), keeps 30 days, and restores, saving the current database first (`server/backup.sh`).
 
 **Phase 2: friends.**
-- [ ] Invite links, roles, and sharing a project.
+- [x] The server's side of sharing (`server/src/sharing.rs`): putting a project on the server, invite codes, members and roles. An invite code works once, within 7 days, and makes someone an editor or a viewer; only its hash is kept. Codes can be checked before they're used, and used by someone signed in or to make a new account. Owners change roles and remove people, members can leave, and a project always keeps an owner.
+- [ ] The app's side of sharing: **Share** on a project (moving it and its Gantt charts out of the personal space), joining with a code in **Settings → Team Server**, and the members list.
 - [ ] Exporting a project from one server and importing it onto another.
 - [ ] Saved commands with the "check before running" rule.
 - [ ] Encrypted secrets.

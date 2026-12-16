@@ -9,8 +9,11 @@ mod accounts;
 mod auth;
 mod error;
 mod routes;
+mod sharing;
 mod state;
 mod sync;
+#[cfg(test)]
+mod testing;
 
 use std::time::Duration;
 

@@ -2,10 +2,12 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use toolkit_sync::api::{
-    HealthResponse, LoginRequest, PullQuery, PullResponse, PushRequest, PushResponse, SessionResponse, SetupRequest, UserInfo,
+    ChangeRoleRequest, CreateInviteRequest, CreateProjectRequest, HealthResponse, InviteCodeRequest, InviteCreated, InviteInfo,
+    InvitePreview, InviteSignupRequest, InviteSignupResponse, LoginRequest, MemberInfo, ProjectInfo, PullQuery, PullResponse,
+    PushRequest, PushResponse, SessionResponse, SetupRequest, UserInfo,
 };
 use toolkit_sync::API_VERSION;
 
@@ -13,9 +15,9 @@ use crate::accounts::{create_user, get_user};
 use crate::auth::{
     check_new_password, create_session, hash_password, normalize_username, same_code, verify_password, AuthUser,
 };
-use crate::error::{AppError, Body, Query};
+use crate::error::{AppError, Body, Path, Query};
 use crate::state::AppState;
-use crate::sync;
+use crate::{sharing, sync};
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -26,6 +28,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me", get(me))
         .route("/api/sync/push", post(push))
         .route("/api/sync/pull", get(pull))
+        .route("/api/projects", get(list_projects).post(create_project))
+        .route("/api/projects/{id}", delete(delete_project))
+        .route("/api/projects/{id}/invites", get(list_invites).post(create_invite))
+        .route("/api/projects/{id}/invites/{invite_id}", delete(cancel_invite))
+        .route("/api/projects/{id}/members", get(list_members))
+        .route("/api/projects/{id}/members/{user_id}", put(change_role).delete(remove_member))
+        .route("/api/invites/check", post(check_invite))
+        .route("/api/invites/accept", post(accept_invite))
+        .route("/api/invites/signup", post(signup_with_invite))
         .with_state(state)
 }
 
@@ -125,4 +136,95 @@ async fn push(State(state): State<AppState>, auth: AuthUser, Body(req): Body<Pus
 /// Fetches the rows of a project changed since the last pull. See `sync::pull`.
 async fn pull(State(state): State<AppState>, auth: AuthUser, Query(query): Query<PullQuery>) -> Result<Json<PullResponse>, AppError> {
     Ok(Json(sync::pull(&state.db, auth.user_id, query).await?))
+}
+
+// ---------- Shared projects, invites and members (see `sharing`) ----------
+
+async fn list_projects(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Vec<ProjectInfo>>, AppError> {
+    Ok(Json(sharing::list_projects(&state.db, auth.user_id).await?))
+}
+
+async fn create_project(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Body(req): Body<CreateProjectRequest>,
+) -> Result<Json<ProjectInfo>, AppError> {
+    Ok(Json(sharing::create_project(&state.db, auth.user_id, req).await?))
+}
+
+async fn delete_project(State(state): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> Result<StatusCode, AppError> {
+    sharing::delete_project(&state.db, auth.user_id, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_invites(State(state): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> Result<Json<Vec<InviteInfo>>, AppError> {
+    Ok(Json(sharing::list_invites(&state.db, auth.user_id, &id).await?))
+}
+
+async fn create_invite(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Body(req): Body<CreateInviteRequest>,
+) -> Result<Json<InviteCreated>, AppError> {
+    Ok(Json(sharing::create_invite(&state.db, auth.user_id, &id, req.role).await?))
+}
+
+async fn cancel_invite(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, invite_id)): Path<(String, uuid::Uuid)>,
+) -> Result<StatusCode, AppError> {
+    sharing::cancel_invite(&state.db, auth.user_id, &id, invite_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_members(State(state): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> Result<Json<Vec<MemberInfo>>, AppError> {
+    Ok(Json(sharing::list_members(&state.db, auth.user_id, &id).await?))
+}
+
+async fn change_role(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, user_id)): Path<(String, uuid::Uuid)>,
+    Body(req): Body<ChangeRoleRequest>,
+) -> Result<StatusCode, AppError> {
+    sharing::change_role(&state.db, auth.user_id, &id, user_id, req.role).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An owner removing someone, or a member leaving (their own user ID).
+async fn remove_member(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, user_id)): Path<(String, uuid::Uuid)>,
+) -> Result<StatusCode, AppError> {
+    sharing::remove_member(&state.db, auth.user_id, &id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What an invite code is for. Doesn't need signing in.
+async fn check_invite(State(state): State<AppState>, Body(req): Body<InviteCodeRequest>) -> Result<Json<InvitePreview>, AppError> {
+    Ok(Json(sharing::check_invite(&state.db, &req.code).await?))
+}
+
+async fn accept_invite(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Body(req): Body<InviteCodeRequest>,
+) -> Result<Json<ProjectInfo>, AppError> {
+    Ok(Json(sharing::accept_invite(&state.db, auth.user_id, &req.code).await?))
+}
+
+/// Makes an account with an invite code, for someone new to this server.
+async fn signup_with_invite(
+    State(state): State<AppState>,
+    Body(req): Body<InviteSignupRequest>,
+) -> Result<Json<InviteSignupResponse>, AppError> {
+    let username = normalize_username(&req.username)?;
+    check_new_password(&req.password)?;
+    // A wrong code answers before the slow password hash runs.
+    sharing::check_invite(&state.db, &req.code).await?;
+    let password_hash = hash_password(req.password).await?;
+    Ok(Json(sharing::signup_with_invite(&state.db, &req.code, &username, &password_hash, req.device_name).await?))
 }

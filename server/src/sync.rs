@@ -213,29 +213,11 @@ async fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::create_user;
+    use crate::testing::{database, new_user};
     use chrono::{DateTime, TimeZone};
     use serde_json::json;
     use toolkit_sync::api::UserInfo;
     use toolkit_sync::{Overruled, Side};
-
-    async fn database() -> Option<PgPool> {
-        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
-            eprintln!("TEST_DATABASE_URL isn't set, so this database test is skipped.");
-            return None;
-        };
-        let db = PgPool::connect(&url).await.expect("connecting to TEST_DATABASE_URL");
-        sqlx::migrate!("./migrations").run(&db).await.expect("migrating the test database");
-        Some(db)
-    }
-
-    async fn new_user(db: &PgPool) -> UserInfo {
-        let name = format!("t{}", &Uuid::new_v4().simple().to_string()[..16]);
-        let mut tx = db.begin().await.unwrap();
-        let user = create_user(&mut tx, &name, "not a real hash", false).await.unwrap();
-        tx.commit().await.unwrap();
-        user
-    }
 
     fn at(minutes: i64) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 15, 10, 0, 0).unwrap() + chrono::Duration::minutes(minutes)

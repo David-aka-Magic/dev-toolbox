@@ -176,7 +176,7 @@ docs/           Plans for bigger features, like the team server
 
 `toolkit-server` is a separate program that will let you sync your data between your own computers and share projects with a few friends. The app never needs it in order to work. The plan is in [docs/team-server-plan.md](docs/team-server-plan.md).
 
-So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers; sharing with friends comes next. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
+So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers. For sharing with friends, the server can already hold shared projects with invite codes and roles; the app's side of it comes next. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
 
 ```powershell
 docker compose -f server/docker-compose.yml up -d --build
@@ -205,8 +205,22 @@ The database password defaults to `dev-toolbox`, which is fine for trying it out
 | `GET /api/me` | The signed-in account |
 | `POST /api/sync/push` | Sends changes to a project's rows; answers with the server's copy of each row and anything that lost a conflict |
 | `GET /api/sync/pull` | The rows of a project changed since the last pull (`?project_id=...&after=N`) |
+| `GET /api/projects` | The shared projects you're in, with your role in each |
+| `POST /api/projects` | Shares a project: puts it on the server with you as its owner |
+| `DELETE /api/projects/{id}` | Deletes a shared project from the server, for owners |
+| `GET /api/projects/{id}/invites` | Its invite codes that can still be used, for owners |
+| `POST /api/projects/{id}/invites` | Makes an invite code that makes someone an editor or a viewer, for owners |
+| `DELETE /api/projects/{id}/invites/{invite_id}` | Cancels an invite code, for owners |
+| `GET /api/projects/{id}/members` | Who's in the project, with their roles |
+| `PUT /api/projects/{id}/members/{user_id}` | Gives someone another role, for owners |
+| `DELETE /api/projects/{id}/members/{user_id}` | Removes someone, for owners, or leaves the project with your own ID |
+| `POST /api/invites/check` | What an invite code is for, without using it or signing in |
+| `POST /api/invites/accept` | Joins a project with an invite code |
+| `POST /api/invites/signup` | Makes an account with an invite code and joins its project |
 
 Signed-in requests send `Authorization: Bearer <token>`. A token stops working after 90 days without use. Passwords are stored as Argon2id hashes, tokens as SHA-256 hashes, and 10 wrong passwords for one username block it for 15 minutes. At most one password check per CPU core runs at a time, so a burst of sign-ins can't use up the server's memory.
+
+An invite code, such as `K7QF-M2XP-9RTD`, works once, within 7 days, and is shown only when it's made: the server keeps a hash of it. It goes in a request's body, never in its address, so it doesn't end up in logs. Typed in any case, with or without the dashes, it still works. Roles are checked by the server on every request: owners invite and remove people and change roles, editors change the project's data, and viewers can only look. A project always keeps at least one owner, and your personal space can't be shared.
 
 ### Backups
 

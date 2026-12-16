@@ -128,6 +128,109 @@ pub struct PullResponse {
     pub more: bool,
 }
 
+// ---------- Shared projects, invites and members ----------
+
+/// `POST /api/projects`: puts a project on the server to share it. The person
+/// who sends it becomes its owner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProjectRequest {
+    /// The app's own ID for the project, so it keeps it once it's shared.
+    pub id: String,
+    pub name: String,
+}
+
+/// A shared project as one of its members sees it. Personal spaces aren't
+/// listed: they belong to one person and can't be shared.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub id: String,
+    pub name: String,
+    /// The role of the person asking.
+    pub role: crate::Role,
+    pub member_count: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+/// `POST /api/projects/{id}/invites`: a new invite code, for owners.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateInviteRequest {
+    /// Editor or viewer. To make someone an owner, invite them, then change their role.
+    pub role: crate::Role,
+}
+
+/// An invite that hasn't been used and hasn't run out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InviteInfo {
+    pub id: Uuid,
+    pub role: crate::Role,
+    /// The username of whoever made it, if they still have an account.
+    pub created_by: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// The answer to making an invite. The code is shown this once: the server
+/// keeps only a hash of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteCreated {
+    /// Such as `K7QF-M2XP-9RTD`. Works once, for [`INVITE_DAYS`] days.
+    pub code: String,
+    pub invite: InviteInfo,
+}
+
+/// How long an invite code works for, if nobody uses it first.
+pub const INVITE_DAYS: i64 = 7;
+
+/// `POST /api/invites/check`, `POST /api/invites/accept`: an invite code, sent
+/// in the body so it doesn't end up in logs of addresses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteCodeRequest {
+    pub code: String,
+}
+
+/// What an invite code is for, so the app can ask "Join Launch as an editor?"
+/// before using it. Doesn't need signing in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvitePreview {
+    pub project_id: String,
+    pub project_name: String,
+    pub role: crate::Role,
+    pub invited_by: Option<String>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// `POST /api/invites/signup`: makes an account with an invite code and joins
+/// its project, for someone who hasn't got an account on this server yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteSignupRequest {
+    pub code: String,
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub device_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteSignupResponse {
+    pub session: SessionResponse,
+    pub project: ProjectInfo,
+}
+
+/// `GET /api/projects/{id}/members`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberInfo {
+    pub user_id: Uuid,
+    pub username: String,
+    pub role: crate::Role,
+    pub joined_at: DateTime<Utc>,
+}
+
+/// `PUT /api/projects/{id}/members/{user_id}`: gives a member another role, for owners.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangeRoleRequest {
+    pub role: crate::Role,
+}
+
 /// The body of every error response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorResponse {
