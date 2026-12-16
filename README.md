@@ -343,11 +343,6 @@ The databases also keep track of what changed and what was deleted, ready for sy
 - Continued feature development toward a 1.0 release
 - After 1.0, active development will move to feature branches, with the main branch reserved for stable releases
 
-## Known bugs
-
-- Letter spacing in terminal
-- File manager right click not behaving properly
-
 ## License
 
 MIT
