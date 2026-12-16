@@ -16,6 +16,8 @@ export interface TimeEntry {
   /** null while it's running. */
   ended_at: number | null;
   focus_minutes: number | null;
+  /** Who timed it: a team server username, or null for one made here before signing in. */
+  by_user: string | null;
 }
 
 /** Time away from the keyboard and mouse while a timer ran, waiting for you to say what to do with it. */
@@ -42,6 +44,32 @@ export const runningEntry = writable<TimeEntry | null>(null);
 /** Goes up by one whenever any entry changes, for the page to load its days again. */
 export const entriesVersion = writable(0);
 export const idleTime = writable<IdleTime | null>(null);
+/**
+ * The project the Time Tracker is showing, with everyone's time on it, or null for your own
+ * time on everything. Set from the project's Time tile.
+ */
+export const trackerProject = writable<string | null>(null);
+
+/** Whether an entry is yours, which can be changed here: `me` is the signed-in username, if any. */
+export const isMine = (entry: TimeEntry, me: string | null | undefined) => !entry.by_user || entry.by_user === me;
+
+/** Who timed an entry, as words. */
+export const whoOf = (entry: TimeEntry, me: string | null | undefined) => (isMine(entry, me) ? 'You' : entry.by_user!);
+
+/**
+ * Which part of a day or week an entry counts toward: what it was for, or with `byPerson`
+ * (one project's time, everyone's) who timed it.
+ */
+export function groupOf(
+  entry: TimeEntry,
+  projects: { id: string; name: string }[],
+  me: string | null | undefined,
+  byPerson: boolean,
+): { key: string | null; name: string } {
+  if (byPerson) return isMine(entry, me) ? { key: 'who:', name: 'You' } : { key: `who:${entry.by_user}`, name: entry.by_user! };
+  return { key: forKey(forOf(entry)), name: forLabel(forOf(entry), projects) || 'Nothing in particular' };
+}
+
 /** Names typed in instead of a project before, most recently used first. */
 export const projectNames = writable<string[]>([]);
 
@@ -120,8 +148,9 @@ export function forTyped(text: string, projects: { id: string; name: string }[],
   return { projectId: null, projectName: names.find((n) => n.toLowerCase() === lower) ?? typed };
 }
 
-export function loadEntries(from: number, to: number): Promise<TimeEntry[]> {
-  return invoke<TimeEntry[]>('time_entries', { from, to });
+/** Your entries between `from` and `to`, or with `projectId` everyone's for that project. */
+export function loadEntries(from: number, to: number, projectId: string | null = null): Promise<TimeEntry[]> {
+  return invoke<TimeEntry[]>('time_entries', { from, to, projectId });
 }
 
 export async function startTimer(description: string, what: ForWhat, focusMinutes: number | null = null) {

@@ -2,12 +2,14 @@
   // A week of the Time Tracker at a glance: a bar for each day, split by what the time went
   // to, and a grid of each project's (or typed name's) time on each day, with totals. Weeks
   // start on Monday. An entry counts on the day it started, as in the day list and the export.
+  // With a project, it's everyone's time on that project, a row for each person.
   import { projects } from '$lib/stores/projectStore';
   import { showNotice } from '$lib/stores/noticeStore';
-  import { duration, entriesVersion, forKey, forLabel, forOf, lengthOf, loadEntries, now, type TimeEntry } from '$lib/stores/timeTrackerStore';
+  import { teamStatus } from '$lib/stores/teamServerStore';
+  import { duration, entriesVersion, groupOf, lengthOf, loadEntries, now, type TimeEntry } from '$lib/stores/timeTrackerStore';
   import { projectColor } from './projectColor';
 
-  let { active = false }: { active?: boolean } = $props();
+  let { active = false, projectId = null }: { active?: boolean; projectId?: string | null } = $props();
 
   /** Midnight at the start of the Monday of the week `at` is in. */
   function mondayOf(at: Date): Date {
@@ -33,7 +35,7 @@
 
   async function reload() {
     try {
-      entries = await loadEntries(monday.getTime(), nextMonday.getTime());
+      entries = await loadEntries(monday.getTime(), nextMonday.getTime(), projectId);
     } catch (e) {
       console.error('Could not load the week:', e);
       showNotice({ text: 'Could not load the week:', about: String(e), failed: true });
@@ -44,6 +46,7 @@
     // Again whenever an entry changes, the tool is opened, or another week is picked.
     void $entriesVersion;
     void monday;
+    void projectId;
     if (active) reload();
   });
 
@@ -61,10 +64,10 @@
     for (const entry of entries) {
       const day = dayIndex(entry.started_at);
       if (day < 0) continue;
-      const key = forKey(forOf(entry));
+      const { key, name } = groupOf(entry, $projects, $teamStatus?.user?.username, !!projectId);
       let row = byFor.get(key);
       if (!row) {
-        row = { key, name: forLabel(forOf(entry), $projects) || 'Nothing in particular', perDay: Array(7).fill(0), total: 0 };
+        row = { key, name, perDay: Array(7).fill(0), total: 0 };
         byFor.set(key, row);
       }
       const ms = lengthOf(entry, at);

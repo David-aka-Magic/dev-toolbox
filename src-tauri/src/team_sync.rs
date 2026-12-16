@@ -365,6 +365,10 @@ pub(crate) fn announce(app: &AppHandle, event: &str, tables: &[Table]) {
         let lists: Vec<&str> = tables.iter().filter_map(|t| t.scope.map(|(_, list)| list)).collect();
         let _ = app.emit(event, lists);
     } else {
+        if event == "planner-changed" {
+            // Time entries are in planner.db too, from your other computers and shared projects.
+            let _ = app.emit("time-entries-changed", ());
+        }
         if event == crate::sticky_commands::EVENT_CHANGED {
             // Notes floating in windows of their own may be gone, or stacked differently.
             crate::sticky_commands::tidy_windows(app);
@@ -500,9 +504,13 @@ async fn sync_db(
     let (rebound, mut rewritten) = {
         let conn = db.lock().unwrap();
         let rebound = sync_store::bind(&conn, tables, &account)?;
-        if std::ptr::eq(tables, PROJECT_TABLES) {
-            // A shared project is its own root. Shared from another computer, its
-            // rows here wait to hear from it rather than being sent again.
+        if sync_store::has_kind(tables, "time_entries") {
+            // Time entries made here before signing in are this account's.
+            crate::time_tracker::claim_mine(&conn, &user.username)?;
+        }
+        if sync_store::has_kind(tables, "projects") || sync_store::has_kind(tables, "time_entries") {
+            // A shared project is its own root, and a time entry's. Shared from another
+            // computer, its rows here wait to hear from it rather than being sent again.
             for id in shared {
                 sync_store::assign(&conn, tables, id, id)?;
             }
@@ -591,7 +599,7 @@ async fn sync_space(
             }
         }
         let conn = db.lock().unwrap();
-        if let Some((me, assigned)) = told.filter(|_| !first && std::ptr::eq(tables, GANTT_TABLES)) {
+        if let Some((me, assigned)) = told.filter(|_| !first && sync_store::has_kind(tables, "gantt_tasks")) {
             assigned.extend(team_notify::newly_assigned(&conn, space, &items, me)?);
         }
         rewritten += sync_store::absorb(&conn, tables, space, &items, after)?;
@@ -950,6 +958,46 @@ pub(crate) mod tests {
         assert!(sync(&desk).await.is_ok());
         for db in [&desk, &laptop] {
             assert_eq!(count(db), 0);
+            assert_eq!(sync_store::pending(&db.lock().unwrap(), PLANNER_TABLES).unwrap(), 0);
+        }
+        let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+
+    #[tokio::test]
+    async fn time_entries_sync_through_the_server() {
+        use crate::time_tracker::{self, For};
+        let Some((url, session)) = sign_in().await else {
+            eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
+            return;
+        };
+        let planner = || Mutex::new(crate::planner_db::initialize(std::path::Path::new(":memory:")).unwrap());
+        let (url_, session_) = (&url, &session);
+        let sync = move |db| async move { sync_db(db, PLANNER_TABLES, url_, &session_.token, &session_.user, &[], true, &|_| {}, &mut Vec::new()).await };
+        let (desk, laptop) = (planner(), planner());
+        // Timed before signing in: it becomes yours on the first sync.
+        let id = format!("team_sync-test-{}", uuid::Uuid::new_v4());
+        let what = For { project_id: None, project_name: Some("Cleaning") };
+        time_tracker::start(&desk.lock().unwrap(), &id, "The garage", what, None, 1_000).unwrap();
+        time_tracker::stop(&desk.lock().unwrap(), 61_000).unwrap();
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+
+        let on = |db: &Mutex<Connection>| time_tracker::list(&db.lock().unwrap(), 0, 100_000, None).unwrap().into_iter().find(|e| e.id == id);
+        let entry = on(&laptop).expect("the entry reached the laptop");
+        assert_eq!((entry.description.as_str(), entry.project_name.as_deref()), ("The garage", Some("Cleaning")));
+        assert_eq!((entry.started_at, entry.ended_at), (1_000, Some(61_000)));
+        assert_eq!(entry.by_user.as_deref(), Some(session.user.username.as_str()));
+
+        time_tracker::update(&laptop.lock().unwrap(), &id, "The garage and the shed", what).unwrap();
+        assert!(sync(&laptop).await.is_ok());
+        assert!(sync(&desk).await.is_ok());
+        assert_eq!(on(&desk).unwrap().description, "The garage and the shed");
+
+        time_tracker::delete(&desk.lock().unwrap(), &id).unwrap();
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+        for db in [&desk, &laptop] {
+            assert!(on(db).is_none());
             assert_eq!(sync_store::pending(&db.lock().unwrap(), PLANNER_TABLES).unwrap(), 0);
         }
         let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;

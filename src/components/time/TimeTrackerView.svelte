@@ -4,7 +4,10 @@
   import { save } from '@tauri-apps/plugin-dialog';
   // The Time Tracker: a timer for what you're working on, and below it what you've timed,
   // a day at a time, with each day's total and how it split between your projects.
+  // Opened from a project's Time tile, it shows everyone's time on that project instead,
+  // split by who timed it; other people's entries can be seen but not changed.
   import { activeProjectId, projects } from '$lib/stores/projectStore';
+  import { teamStatus } from '$lib/stores/teamServerStore';
   import {
     FOCUS_CHOICES,
     clock,
@@ -12,10 +15,11 @@
     deleteEntry,
     duration,
     entriesVersion,
-    forKey,
     forLabel,
     forOf,
     forTyped,
+    groupOf,
+    isMine,
     lengthOf,
     loadEntries,
     now,
@@ -24,7 +28,9 @@
     startTimer,
     stopTimer,
     timeOfDay,
+    trackerProject,
     updateEntry,
+    whoOf,
     type ForWhat,
     type TimeEntry,
   } from '$lib/stores/timeTrackerStore';
@@ -49,10 +55,16 @@
   let view = $state<'days' | 'week'>(localStorage.getItem('time-tracker-view') === 'week' ? 'week' : 'days');
   $effect(() => localStorage.setItem('time-tracker-view', view));
 
-  // A new timer is for the project you're in, until you type another. Only switching
-  // projects or stopping a timer sets it again, not the list of projects changing.
+  const me = $derived($teamStatus?.user?.username);
+  /** The project whose time is shown, everyone's, or null for all of your own. */
+  const only = $derived($trackerProject);
+  const onlyName = $derived(only ? ($projects.find((p) => p.id === only)?.name ?? 'Removed project') : '');
+
+  // A new timer is for the project shown, or else the project you're in, until you type
+  // another. Only switching projects or stopping a timer sets it again, not the list of
+  // projects changing.
   $effect(() => {
-    const id = $activeProjectId;
+    const id = $trackerProject ?? $activeProjectId;
     if (!$runningEntry) projectText = untrack(() => $projects.find((p) => p.id === id)?.name ?? '');
   });
 
@@ -66,7 +78,7 @@
     const today = startOfDay(Date.now());
     const from = startOfDay(today - (daysShown - 1) * DAY_MS + DAY_MS / 2);
     try {
-      entries = await loadEntries(from, today + DAY_MS * 2);
+      entries = await loadEntries(from, today + DAY_MS * 2, only);
       loadedOnce = true;
     } catch (e) {
       report('load the entries')(e);
@@ -77,6 +89,7 @@
     // Again whenever an entry changes, the tool is opened, or more days are asked for.
     void $entriesVersion;
     void daysShown;
+    void only;
     if (active && view === 'days') reload();
   });
 
@@ -106,8 +119,8 @@
       .map(([start, list]) => {
         const byFor = new Map<string | null, Split>();
         for (const entry of list) {
-          const key = forKey(forOf(entry));
-          const part = byFor.get(key) ?? { key, name: forLabel(forOf(entry), $projects) || 'Nothing in particular', ms: 0 };
+          const { key, name } = groupOf(entry, $projects, me, !!only);
+          const part = byFor.get(key) ?? { key, name, ms: 0 };
           part.ms += lengthOf(entry, at);
           byFor.set(key, part);
         }
@@ -142,15 +155,16 @@
 
   let exporting = $state(false);
 
-  /** Saves every entry ever timed to an Excel workbook, wherever you choose. */
+  /** Saves every entry ever timed (or everyone's on the project shown) to an Excel workbook. */
   async function exportToExcel() {
     try {
       const day = new Date().toLocaleDateString('en-CA');
-      const path = await save({ filters: [{ name: 'Excel workbook', extensions: ['xlsx'] }], defaultPath: `Time ${day}.xlsx` });
+      const name = only ? `Time on ${onlyName.replace(/[\\/:*?"<>|]/g, '')} ${day}.xlsx` : `Time ${day}.xlsx`;
+      const path = await save({ filters: [{ name: 'Excel workbook', extensions: ['xlsx'] }], defaultPath: name });
       if (!path) return;
       exporting = true;
       const projectNames = Object.fromEntries($projects.map((p) => [p.id, p.name]));
-      const count = await invoke<number>('time_export_xlsx', { path, projectNames });
+      const count = await invoke<number>('time_export_xlsx', { path, projectNames, projectId: only });
       showNotice({ text: `Exported ${count === 1 ? '1 entry' : `${count} entries`} to`, about: path.split(/[\\/]/).pop() });
     } catch (e) {
       report('export to Excel')(e);
@@ -241,15 +255,25 @@
         <button role="tab" aria-selected={view === 'days'} class:on={view === 'days'} onclick={() => (view = 'days')}>Days</button>
         <button role="tab" aria-selected={view === 'week'} class:on={view === 'week'} onclick={() => (view = 'week')}>Week</button>
       </div>
-      <button class="btn small" onclick={exportToExcel} disabled={exporting} title="Save every entry you've timed, with each day's and each project's totals">
+      {#if only}
+        <span class="only" title="Everyone's time on this project. Close it to see all of your own.">
+          <span class="swatch" style:background={projectColor(only)}></span>
+          Time on <b>{onlyName}</b> · everyone
+          <button class="only-x" onclick={() => trackerProject.set(null)} title="Show all of your own time" aria-label="Show all of your own time">✕</button>
+        </span>
+      {/if}
+      <button class="btn small" onclick={exportToExcel} disabled={exporting} title={only ? "Save everyone's time on this project, with each day's and each person's totals" : "Save every entry you've timed, with each day's and each project's totals"}>
         {exporting ? 'Exporting…' : 'Export to Excel…'}
       </button>
     </div>
     {#if view === 'week'}
-      <WeekView {active} />
+      <WeekView {active} projectId={only} />
     {:else}
     {#if loadedOnce && days.length === 0}
-      <p class="empty">Nothing timed in the last {daysShown} days. Type what you're working on and press Start.</p>
+      <p class="empty">
+        {only ? `Nobody has timed anything on ${onlyName} in the last ${daysShown} days.` : `Nothing timed in the last ${daysShown} days.`}
+        Type what you're working on and press Start.
+      </p>
     {/if}
 
     {#each days as day (day.start)}
@@ -279,8 +303,13 @@
         <ul class="entries">
           {#each day.entries as entry (entry.id)}
             {@const isRunning = entry.ended_at === null}
+            {@const mine = isMine(entry, me)}
             <li class="entry" class:is-running={isRunning}>
-              <span class="swatch" style:background={projectColor(forKey(forOf(entry)))}></span>
+              <span class="swatch" style:background={projectColor(groupOf(entry, $projects, me, !!only).key)}></span>
+              {#if !mine}
+                <span class="entry-what theirs" title="{entry.by_user}'s entry, which only they can change">{entry.description || '(no description)'}</span>
+                <span class="entry-who">{whoOf(entry, me)}</span>
+              {:else}
               <input
                 class="entry-what"
                 value={entry.description}
@@ -299,6 +328,7 @@
                   oncommit={(text) => moveTo(entry, text)}
                 />
               </div>
+              {/if}
               <span class="span-of-day">{timeOfDay(entry.started_at)} – {isRunning ? 'now' : timeOfDay(entry.ended_at!)}</span>
               <span class="entry-time">{isRunning ? clock(lengthOf(entry, $now)) : duration(lengthOf(entry, $now))}</span>
               {#if !isRunning}
@@ -308,9 +338,13 @@
               {:else}
                 <span class="icon-gap"></span>
               {/if}
-              <button class="icon-btn danger" onclick={() => deleteEntry(entry).catch(report('delete the entry'))} title="Delete" aria-label="Delete">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4h6v2" /></svg>
-              </button>
+              {#if mine}
+                <button class="icon-btn danger" onclick={() => deleteEntry(entry).catch(report('delete the entry'))} title="Delete" aria-label="Delete">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4h6v2" /></svg>
+                </button>
+              {:else}
+                <span class="icon-gap"></span>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -467,6 +501,32 @@
   }
   .entry-what { flex: 1; min-width: 80px; }
   .entry-project { width: 170px; flex-shrink: 0; }
+  .entry-what.theirs { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .entry-who { width: 170px; flex-shrink: 0; font-size: 0.82rem; color: var(--text-muted); padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .only {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-right: auto;
+    margin-left: 10px;
+    padding: 2px 4px 2px 10px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+  }
+  .only b { color: var(--text-main); font-weight: 600; }
+  .only-x {
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 0.75rem;
+  }
+  .only-x:hover { background: var(--hover-bg); color: var(--text-main); }
   .entry-what:hover { border-color: var(--border); }
   .entry-what:focus { border-color: var(--border-focus); background: var(--bg-input); }
   .span-of-day { font-size: 0.8rem; color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }

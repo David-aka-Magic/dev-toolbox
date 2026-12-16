@@ -37,6 +37,7 @@
   import SqlTile from './tiles/SqlTile.svelte';
   import DockerTile from './tiles/DockerTile.svelte';
   import LogsTile from './tiles/LogsTile.svelte';
+  import TimeTile from './tiles/TimeTile.svelte';
 
   let { active = false }: { active?: boolean } = $props();
 
@@ -49,6 +50,7 @@
     sql: { component: SqlTile, title: 'Databases' },
     docker: { component: DockerTile, title: 'Docker' },
     logs: { component: LogsTile, title: 'Logs' },
+    time: { component: TimeTile, title: 'Time' },
   };
 
   // Read fresh each time the page is opened, as things may have been made since.

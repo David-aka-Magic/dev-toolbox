@@ -17,7 +17,8 @@ use toolkit_sync::Role;
 use crate::gantt_db::GanttDb;
 use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
-use crate::sync_store::{self, GANTT_TABLES, PROJECT_TABLES, TOOLKIT_TABLES};
+use crate::planner_db::PlannerDb;
+use crate::sync_store::{self, GANTT_TABLES, PLANNER_TABLES, PROJECT_TABLES, TOOLKIT_TABLES};
 use crate::team_server;
 use crate::team_sync::TeamSync;
 
@@ -83,6 +84,8 @@ pub async fn team_share_project(app: AppHandle, sync: State<'_, TeamSync>, proje
         let gantt = app.state::<GanttDb>().inner().0.lock().unwrap();
         let toolkit = app.state::<LocalData>().inner().0.lock().unwrap();
         sync_store::share_project(&projects, &gantt, &toolkit, &project_id).map_err(|e| e.to_string())?;
+        let planner = app.state::<PlannerDb>().inner().0.lock().unwrap();
+        sync_store::share_time(&planner, &project_id).map_err(|e| e.to_string())?;
     }
     sync.wake();
     Ok(info)
@@ -101,7 +104,8 @@ pub async fn team_stop_sharing(app: AppHandle, sync: State<'_, TeamSync>, projec
         let projects = app.state::<ProjectDb>().inner().0.lock().unwrap();
         let gantt = app.state::<GanttDb>().inner().0.lock().unwrap();
         let toolkit = app.state::<LocalData>().inner().0.lock().unwrap();
-        sync_store::unshare(&projects, &gantt, &toolkit, &project_id).map_err(|e| e.to_string())?;
+        let planner = app.state::<PlannerDb>().inner().0.lock().unwrap();
+        sync_store::unshare(&projects, &gantt, &toolkit, &planner, &project_id).map_err(|e| e.to_string())?;
     }
     sync.wake();
     Ok(())
@@ -122,6 +126,8 @@ pub async fn team_leave_project(app: AppHandle, sync: State<'_, TeamSync>, proje
         sync_store::drop_space(&gantt, GANTT_TABLES, &project_id).map_err(|e| e.to_string())?;
         let toolkit = app.state::<LocalData>().inner().0.lock().unwrap();
         sync_store::drop_space(&toolkit, TOOLKIT_TABLES, &project_id).map_err(|e| e.to_string())?;
+        let planner = app.state::<PlannerDb>().inner().0.lock().unwrap();
+        sync_store::drop_space(&planner, PLANNER_TABLES, &project_id).map_err(|e| e.to_string())?;
     }
     changed(&app);
     sync.wake();
@@ -196,6 +202,8 @@ pub async fn team_import_project(app: AppHandle, sync: State<'_, TeamSync>, path
             let gantt = app.state::<GanttDb>().inner().0.lock().unwrap();
             let toolkit = app.state::<LocalData>().inner().0.lock().unwrap();
             sync_store::share_project(&projects, &gantt, &toolkit, &project_id).map_err(|e| e.to_string())?;
+            let planner = app.state::<PlannerDb>().inner().0.lock().unwrap();
+            sync_store::share_time(&planner, &project_id).map_err(|e| e.to_string())?;
         }
     }
     sync.wake();

@@ -75,6 +75,12 @@ pub struct Table {
 pub const PERSONAL: &str = "";
 
 /// The tables of projects.db, parents first.
+/// Whether `tables` is the list with `kind` in it, such as PLANNER_TABLES for
+/// "time_entries". Compared by what's in it, as a const's address can differ between uses.
+pub fn has_kind(tables: &[Table], kind: &str) -> bool {
+    tables.iter().any(|t| t.kind == kind)
+}
+
 pub const PROJECT_TABLES: &[Table] = &[
     Table {
         kind: "projects",
@@ -204,8 +210,8 @@ pub const GANTT_TABLES: &[Table] = &[
     },
 ];
 
-/// The tables of planner.db. They only sync between the account's own
-/// computers. None names another row as a parent: a task's list, or a time
+/// The tables of planner.db. They sync between the account's own computers,
+/// apart from time entries for a shared project, which sync with it. None names another row as a parent: a task's list, or a time
 /// block's event or task, can be gone, and the Planner shows it without.
 pub const PLANNER_TABLES: &[Table] = &[
     Table {
@@ -262,6 +268,20 @@ pub const PLANNER_TABLES: &[Table] = &[
         parents: &[],
         unique: &[],
         root: None,
+        text: &[],
+    },
+    // The Time Tracker's entries. One for a shared project goes to that project,
+    // for its members to see; the rest sync between your own computers. The
+    // project is in projects.db, so it isn't a parent here.
+    Table {
+        kind: "time_entries",
+        name: "time_entries",
+        scope: None,
+        columns: &["description", "project_id", "project_name", "started_at", "ended_at", "focus_minutes", "by_user"],
+        json: &[],
+        parents: &[],
+        unique: &[],
+        root: Some("project_id"),
         text: &[],
     },
 ];
@@ -340,8 +360,14 @@ impl Table {
         }
     }
 
-    /// The root of a row that's here.
+    /// The root of a row that's here, or None when it isn't here or names no root.
     fn root_of(&self, conn: &Connection, id: &str) -> Result<Option<String>> {
+        Ok(self.root_value(conn, id)?.flatten())
+    }
+
+    /// Whether a row is here (the outer Option) and the root it names, if any. A
+    /// time entry for no project names none, and syncs with the personal space.
+    fn root_value(&self, conn: &Connection, id: &str) -> Result<Option<Option<String>>> {
         let Some(column) = self.root else { return Ok(None) };
         conn.query_row(&format!("SELECT {column} FROM {} WHERE {}", self.name, self.row_sql()), [id], |r| r.get(0)).optional()
     }
@@ -649,12 +675,39 @@ pub fn share_chart(gantt: &Connection, chart: &str, space: &str) -> Result<()> {
     Ok(())
 }
 
+/// Moves the time entries for a project that was just shared on the server into it,
+/// everyone's that are here. Entries for other projects, or none, stay personal.
+pub fn share_time(planner: &Connection, project_id: &str) -> Result<()> {
+    prepare(planner)?;
+    move_root(planner, PLANNER_TABLES, project_id, project_id)
+}
+
+/// Notes that a row now under another root may have left the space it was in,
+/// like a time entry moved from a shared project to another: the space it left
+/// still needs to hear it's gone from there. `old` is the space before the change.
+/// Needs `prepare` first, which can't run inside a transaction.
+pub fn note_move(conn: &Connection, table: &Table, id: &str, old: &str) -> Result<()> {
+    let new = space_for(conn, table, id)?;
+    if new == old {
+        return Ok(());
+    }
+    if shadow(conn, table, old, id)?.is_some_and(|s| !s.deleted) {
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_moved (space, tbl, row_key, moved_at) VALUES (?1, ?2, ?3, ?4)",
+            params![old, table.kind, id, now_ms()],
+        )?;
+    }
+    // Moved back before the move away was sent: nothing to delete there now.
+    conn.execute("DELETE FROM sync_moved WHERE space = ?1 AND tbl = ?2 AND row_key = ?3", params![new, table.kind, id])?;
+    Ok(())
+}
+
 /// Moves everything in a shared project back to the personal space, after its
 /// owner deleted it from the server to stop sharing it: the project, its links,
 /// its Gantt charts, saved commands and snippets, with what others added, stay here
 /// and sync with the personal space again.
-pub fn unshare(projects: &Connection, gantt: &Connection, toolkit: &Connection, space: &str) -> Result<()> {
-    for (conn, tables) in [(projects, PROJECT_TABLES), (gantt, GANTT_TABLES), (toolkit, TOOLKIT_TABLES)] {
+pub fn unshare(projects: &Connection, gantt: &Connection, toolkit: &Connection, planner: &Connection, space: &str) -> Result<()> {
+    for (conn, tables) in [(projects, PROJECT_TABLES), (gantt, GANTT_TABLES), (toolkit, TOOLKIT_TABLES), (planner, PLANNER_TABLES)] {
         prepare(conn)?;
         let roots: Vec<String> =
             conn.prepare("SELECT root FROM sync_space WHERE space = ?1")?.query_map([space], |r| r.get(0))?.collect::<Result<_>>()?;
@@ -758,8 +811,10 @@ pub fn table_of<'a>(tables: &'a [Table], kind: &str) -> Option<&'a Table> {
 /// that isn't here, the space the server last had it in; a row that moved
 /// into a shared project has a copy in both, and the shared project wins.
 pub fn space_for(conn: &Connection, table: &Table, id: &str) -> Result<String> {
-    if let Some(root) = table.root_of(conn, id)? {
-        return space_of(conn, &root);
+    match table.root_value(conn, id)? {
+        Some(Some(root)) => return space_of(conn, &root),
+        Some(None) => return Ok(PERSONAL.into()),
+        None => {}
     }
     if table.root.is_none() {
         return Ok(PERSONAL.into());
@@ -2302,12 +2357,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// A computer with projects.db, gantt.db and toolkit.db, signed in as `who`.
+    /// A computer with projects.db, gantt.db, toolkit.db and planner.db, signed in as `who`.
     struct Desk {
         who: &'static str,
         projects: Connection,
         gantt: Connection,
         toolkit: Connection,
+        planner: Connection,
     }
 
     impl Desk {
@@ -2320,14 +2376,19 @@ pub(crate) mod tests {
             let toolkit = Connection::open_in_memory().unwrap();
             crate::local_data::create_tables(&toolkit).unwrap();
             bind(&toolkit, TOOLKIT_TABLES, who).unwrap();
-            Desk { who, projects, gantt, toolkit }
+            let planner = crate::planner_db::initialize(std::path::Path::new(":memory:")).unwrap();
+            bind(&planner, PLANNER_TABLES, who).unwrap();
+            Desk { who, projects, gantt, toolkit, planner }
         }
 
         /// One round, as team_sync does it.
         fn sync(&self, cloud: &mut Cloud) {
             let shared = cloud.shared_with(self.who);
-            for (conn, tables) in [(&self.projects, PROJECT_TABLES), (&self.gantt, GANTT_TABLES), (&self.toolkit, TOOLKIT_TABLES)] {
-                if std::ptr::eq(tables, PROJECT_TABLES) {
+            crate::time_tracker::claim_mine(&self.planner, self.who).unwrap();
+            for (conn, tables) in
+                [(&self.projects, PROJECT_TABLES), (&self.gantt, GANTT_TABLES), (&self.toolkit, TOOLKIT_TABLES), (&self.planner, PLANNER_TABLES)]
+            {
+                if has_kind(tables, "projects") || has_kind(tables, "time_entries") {
                     for id in &shared {
                         assign(conn, tables, id, id).unwrap();
                     }
@@ -2355,11 +2416,13 @@ pub(crate) mod tests {
             bind(&self.projects, PROJECT_TABLES, account).unwrap();
             bind(&self.gantt, GANTT_TABLES, account).unwrap();
             bind(&self.toolkit, TOOLKIT_TABLES, account).unwrap();
+            bind(&self.planner, PLANNER_TABLES, account).unwrap();
         }
 
         fn share(&self, cloud: &mut Cloud, project: &str) {
             cloud.share(project, self.who);
             share_project(&self.projects, &self.gantt, &self.toolkit, project).unwrap();
+            share_time(&self.planner, project).unwrap();
         }
 
         /// Saves a command as the terminal's list does, at the end of the list.
@@ -2621,7 +2684,7 @@ pub(crate) mod tests {
 
         // Stopping sharing brings it back to the personal space, where nothing asks.
         cloud.delete(&p);
-        unshare(&desk.projects, &desk.gantt, &desk.toolkit, &p).unwrap();
+        unshare(&desk.projects, &desk.gantt, &desk.toolkit, &desk.planner, &p).unwrap();
         desk.sync(&mut cloud);
         assert_eq!(desk.commands(), ["cargo build"]);
         assert_eq!(desk.asks("c1"), None);
@@ -2757,7 +2820,7 @@ pub(crate) mod tests {
 
         // As team_stop_sharing does it: deleted on the server, then moved back here.
         cloud.delete(&p);
-        unshare(&desk.projects, &desk.gantt, &desk.toolkit, &p).unwrap();
+        unshare(&desk.projects, &desk.gantt, &desk.toolkit, &desk.planner, &p).unwrap();
         desk.sync(&mut cloud);
         assert_eq!(desk.contents(), everything);
         assert_eq!(desk.pending(), 0);
@@ -2832,7 +2895,7 @@ pub(crate) mod tests {
         desk.sync(&mut cloud);
         let before = desk.contents();
 
-        let other = Desk { who: "other", projects: desk.projects, gantt: desk.gantt, toolkit: desk.toolkit };
+        let other = Desk { who: "other", projects: desk.projects, gantt: desk.gantt, toolkit: desk.toolkit, planner: desk.planner };
         bind(&other.projects, PROJECT_TABLES, "other").unwrap();
         bind(&other.gantt, GANTT_TABLES, "other").unwrap();
         bind(&other.toolkit, TOOLKIT_TABLES, "other").unwrap();
@@ -2855,4 +2918,88 @@ pub(crate) mod tests {
         let row: (String, i64) = conn.query_row("SELECT space, version FROM sync_shadow WHERE row_key = 'p1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(row, (PERSONAL.to_string(), 3));
     }
+
+    // ---------- Time entries ----------
+
+    fn time(desk: &Desk, id: &str, what: &str, project: Option<&str>, at: i64) {
+        let what_for = crate::time_tracker::For { project_id: project, project_name: None };
+        crate::time_tracker::start(&desk.planner, id, what, what_for, None, at).unwrap();
+    }
+
+    /// Ids of the entries a computer lists: its own, or everyone's for `project`.
+    fn timed(desk: &Desk, project: Option<&str>) -> Vec<String> {
+        let mut ids: Vec<String> =
+            crate::time_tracker::list(&desk.planner, i64::MIN, i64::MAX, project).unwrap().into_iter().map(|e| e.id).collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn time_entries_follow_you_between_your_computers_and_stay_yours() {
+        let mut cloud = Cloud::default();
+        let (desk, laptop) = (Desk::new("me"), Desk::new("me"));
+        desk.sync(&mut cloud);
+        laptop.sync(&mut cloud);
+        // Timed before signing in: claimed as this account's on the next sync.
+        let offline = Desk::new("me");
+        time(&offline, "before", "Offline work", None, 1_000);
+        offline.sync(&mut cloud);
+        time(&desk, "t1", "Writing", None, 2_000);
+        desk.sync(&mut cloud);
+        laptop.sync(&mut cloud);
+
+        assert_eq!(timed(&laptop, None), ["before", "t1"]);
+        let running = crate::time_tracker::running(&laptop.planner).unwrap().unwrap();
+        assert_eq!((running.id.as_str(), running.by_user.as_deref()), ("t1", Some("me")));
+        // Stopped on the laptop, it's stopped on the desk.
+        crate::time_tracker::stop(&laptop.planner, 3_000).unwrap();
+        laptop.sync(&mut cloud);
+        desk.sync(&mut cloud);
+        assert!(crate::time_tracker::running(&desk.planner).unwrap().is_none());
+    }
+
+    #[test]
+    fn time_on_a_shared_project_goes_to_its_members_and_the_rest_stays_yours() {
+        let mut cloud = Cloud::default();
+        let (me, friend) = (Desk::new("me"), Desk::new("friend"));
+        me.sync(&mut cloud);
+        friend.sync(&mut cloud);
+        let p = me.project("Launch");
+        let other = me.project("Private");
+        time(&me, "early", "Planning", Some(&p), 1_000);
+        time(&me, "private", "Taxes", Some(&other), 2_000);
+        time(&me, "loose", "Cleaning", None, 3_000);
+        me.sync(&mut cloud);
+
+        // Shared after the time was timed: it goes along.
+        me.share(&mut cloud, &p);
+        cloud.join(&p, "friend");
+        me.sync(&mut cloud);
+        friend.sync(&mut cloud);
+        assert_eq!(timed(&friend, Some(&p)), ["early"]);
+        // Yours stays yours: not in the friend's own list, and not their running timer.
+        assert!(timed(&friend, None).is_empty());
+        assert!(crate::time_tracker::running(&friend.planner).unwrap().is_none());
+        assert!(!crate::time_tracker::is_mine(&friend.planner, "early").unwrap());
+        assert!(cloud.rows(&p).iter().all(|row| !row.contains("private") && !row.contains("loose")));
+
+        // The friend's time on it comes to you, and is theirs.
+        time(&friend, "theirs", "Testing", Some(&p), 4_000);
+        friend.sync(&mut cloud);
+        me.sync(&mut cloud);
+        assert_eq!(timed(&me, Some(&p)), ["early", "theirs"]);
+        assert_eq!(timed(&me, None), ["early", "loose", "private"]);
+        let running = crate::time_tracker::running(&me.planner).unwrap().unwrap();
+        assert_eq!(running.id, "loose");
+
+        // Moved out of the shared project, an entry is gone from it for the others.
+        let what_for = crate::time_tracker::For { project_id: Some(&other), project_name: None };
+        crate::time_tracker::update(&me.planner, "early", "Planning", what_for).unwrap();
+        me.sync(&mut cloud);
+        friend.sync(&mut cloud);
+        assert_eq!(timed(&friend, Some(&p)), ["theirs"]);
+        assert!(!cloud.rows(&p).iter().any(|row| row.ends_with(" early")));
+        assert_eq!(timed(&me, None), ["early", "loose", "private"]);
+    }
 }
+

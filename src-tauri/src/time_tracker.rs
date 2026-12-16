@@ -32,6 +32,10 @@ pub struct TimeEntry {
     pub ended_at: Option<i64>,
     /// How long you meant to focus for, to be told when it's up.
     pub focus_minutes: Option<i64>,
+    /// Who timed it: their team server username, or None for an entry made here
+    /// before signing in, which is this computer's own.
+    #[serde(default)]
+    pub by_user: Option<String>,
 }
 
 pub fn create_schema(conn: &Connection) -> Result<()> {
@@ -49,15 +53,47 @@ pub fn create_schema(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_time_entries_started ON time_entries(started_at);
         ",
     )?;
-    // Entries from before names could be typed in.
+    // Entries from before names could be typed in, and from before syncing.
     if conn.prepare("SELECT project_name FROM time_entries LIMIT 0").is_err() {
         conn.execute_batch("ALTER TABLE time_entries ADD COLUMN project_name TEXT;")?;
     }
+    if conn.prepare("SELECT by_user FROM time_entries LIMIT 0").is_err() {
+        conn.execute_batch("ALTER TABLE time_entries ADD COLUMN by_user TEXT;")?;
+    }
+    // Who "me" is here: the team server username this computer last synced as.
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS time_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
     // Tracked so it can sync one day; it doesn't yet.
     crate::sync_track::track(conn, "time_entries", &["id"])
 }
 
-const COLUMNS: &str = "id, description, project_id, project_name, started_at, ended_at, focus_minutes";
+const COLUMNS: &str = "id, description, project_id, project_name, started_at, ended_at, focus_minutes, by_user";
+
+/// Entries timed on this computer's account: made here before signing in, or by the
+/// username it syncs as. Teammates' entries for shared projects are the others.
+const MINE: &str = "(by_user IS NULL OR by_user = (SELECT value FROM time_meta WHERE key = 'me'))";
+
+/// Who this computer syncs as, as far as the Time Tracker knows.
+const ME: &str = "(SELECT value FROM time_meta WHERE key = 'me')";
+
+/// Makes entries made here before signing in `username`'s, and remembers it as who's
+/// timing here. Run before each sync, so every entry that's sent says who made it.
+pub fn claim_mine(conn: &Connection, username: &str) -> Result<()> {
+    conn.execute("INSERT OR REPLACE INTO time_meta (key, value) VALUES ('me', ?1)", [username])?;
+    conn.execute("UPDATE time_entries SET by_user = ?1 WHERE by_user IS NULL", [username])?;
+    Ok(())
+}
+
+/// Whether an entry is one of this computer's account's own, which can be changed here.
+pub fn is_mine(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(&format!("SELECT {MINE} FROM time_entries WHERE id = ?1"), [id], |r| r.get::<_, bool>(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
+fn time_table() -> &'static crate::sync_store::Table {
+    crate::sync_store::table_of(crate::sync_store::PLANNER_TABLES, "time_entries").expect("time entries sync")
+}
 
 fn row_to_entry(row: &rusqlite::Row) -> Result<TimeEntry> {
     Ok(TimeEntry {
@@ -68,6 +104,7 @@ fn row_to_entry(row: &rusqlite::Row) -> Result<TimeEntry> {
         started_at: row.get(4)?,
         ended_at: row.get(5)?,
         focus_minutes: row.get(6)?,
+        by_user: row.get(7)?,
     })
 }
 
@@ -98,29 +135,35 @@ pub fn names(conn: &Connection) -> Result<Vec<String>> {
 }
 
 /// The entries that overlap `from`..`to`, newest first. A running entry overlaps
-/// everything after it started.
-pub fn list(conn: &Connection, from: i64, to: i64) -> Result<Vec<TimeEntry>> {
+/// everything after it started. With `project`, everyone's for that project, as a
+/// shared project's members' entries come here too; without, only your own.
+pub fn list(conn: &Connection, from: i64, to: i64, project: Option<&str>) -> Result<Vec<TimeEntry>> {
+    let whose = if project.is_some() { "project_id = ?3" } else { MINE };
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM time_entries
-         WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1)
+         WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1) AND {whose}
          ORDER BY started_at DESC"
     ))?;
-    let entries = stmt.query_map(params![from, to], row_to_entry)?.collect();
+    let entries = match project {
+        Some(project) => stmt.query_map(params![from, to, project], row_to_entry)?.collect(),
+        None => stmt.query_map(params![from, to], row_to_entry)?.collect(),
+    };
     entries
 }
 
+/// Your timer that's running, if any. Teammates' running timers aren't yours.
 pub fn running(conn: &Connection) -> Result<Option<TimeEntry>> {
     conn.query_row(
-        &format!("SELECT {COLUMNS} FROM time_entries WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1"),
+        &format!("SELECT {COLUMNS} FROM time_entries WHERE ended_at IS NULL AND {MINE} ORDER BY started_at DESC LIMIT 1"),
         [],
         row_to_entry,
     )
     .optional()
 }
 
-/// Stops whatever is running at `at` (or when it started, if that's later).
+/// Stops your timer at `at` (or when it started, if that's later).
 pub fn stop(conn: &Connection, at: i64) -> Result<usize> {
-    conn.execute("UPDATE time_entries SET ended_at = MAX(?1, started_at) WHERE ended_at IS NULL", [at])
+    conn.execute(&format!("UPDATE time_entries SET ended_at = MAX(?1, started_at) WHERE ended_at IS NULL AND {MINE}"), [at])
 }
 
 /// Starts a new entry at `now`, stopping the one running.
@@ -136,20 +179,28 @@ pub fn start(
     let tx = conn.unchecked_transaction()?;
     stop(&tx, now)?;
     tx.execute(
-        "INSERT INTO time_entries (id, description, project_id, project_name, started_at, focus_minutes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        &format!(
+            "INSERT INTO time_entries (id, description, project_id, project_name, started_at, focus_minutes, by_user)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {ME})"
+        ),
         params![id, description.trim(), project_id, project_name, now, focus_minutes.filter(|m| *m > 0)],
     )?;
     tx.commit()
 }
 
+/// Changes one of your entries. Moved to or from a shared project, it goes there and
+/// is deleted from where it was.
 pub fn update(conn: &Connection, id: &str, description: &str, what_for: For) -> Result<()> {
     let (project_id, project_name) = what_for.tidy();
-    conn.execute(
-        "UPDATE time_entries SET description = ?2, project_id = ?3, project_name = ?4 WHERE id = ?1",
+    crate::sync_store::prepare(conn)?;
+    let tx = conn.unchecked_transaction()?;
+    let was_in = crate::sync_store::space_for(&tx, time_table(), id)?;
+    tx.execute(
+        &format!("UPDATE time_entries SET description = ?2, project_id = ?3, project_name = ?4 WHERE id = ?1 AND {MINE}"),
         params![id, description.trim(), project_id, project_name],
     )?;
-    Ok(())
+    crate::sync_store::note_move(&tx, time_table(), id, &was_in)?;
+    tx.commit()
 }
 
 /// Puts a deleted entry back as it was. A running one comes back stopped if another
@@ -160,15 +211,25 @@ pub fn restore(conn: &Connection, entry: &TimeEntry) -> Result<()> {
         ended_at => ended_at,
     };
     conn.execute(
-        "INSERT OR REPLACE INTO time_entries (id, description, project_id, project_name, started_at, ended_at, focus_minutes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![entry.id, entry.description, entry.project_id, entry.project_name, entry.started_at, ended_at, entry.focus_minutes],
+        "INSERT OR REPLACE INTO time_entries (id, description, project_id, project_name, started_at, ended_at, focus_minutes, by_user)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            entry.id,
+            entry.description,
+            entry.project_id,
+            entry.project_name,
+            entry.started_at,
+            ended_at,
+            entry.focus_minutes,
+            entry.by_user
+        ],
     )?;
     Ok(())
 }
 
+/// Deletes one of your entries.
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM time_entries WHERE id = ?1", [id])?;
+    conn.execute(&format!("DELETE FROM time_entries WHERE id = ?1 AND {MINE}"), [id])?;
     Ok(())
 }
 
@@ -180,8 +241,8 @@ pub fn drop_idle(conn: &Connection, new_id: &str, idle_since: i64, now: i64, kee
     stop(&tx, idle_since)?;
     if keep_going {
         tx.execute(
-            "INSERT INTO time_entries (id, description, project_id, project_name, started_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![new_id, entry.description, entry.project_id, entry.project_name, now],
+            "INSERT INTO time_entries (id, description, project_id, project_name, started_at, by_user) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![new_id, entry.description, entry.project_id, entry.project_name, now, entry.by_user],
         )?;
     }
     tx.commit()
@@ -209,14 +270,23 @@ fn length(entry: &TimeEntry, now: i64) -> i64 {
     (entry.ended_at.unwrap_or(now) - entry.started_at).max(0)
 }
 
-/// Time per day and what it was for, days in order and the most time first within a day.
-/// An entry counts on the day it started. Names typed in differently only in capitals count
-/// together, spelled as in the first of `entries`.
-pub fn by_day(entries: &[TimeEntry], project_names: &HashMap<String, String>, now: i64) -> Vec<(NaiveDate, String, i64)> {
+/// Who timed an entry, as words: "You" for your own.
+fn who_words(entry: &TimeEntry, me: Option<&str>) -> String {
+    match entry.by_user.as_deref() {
+        None => "You".into(),
+        Some(who) if Some(who) == me => "You".into(),
+        Some(who) => who.into(),
+    }
+}
+
+/// Time per day and group, days in order and the most time first within a day. `group`
+/// says what an entry counts towards, like what it was for. An entry counts on the day it
+/// started. Groups that differ only in capitals count together, spelled as in the first
+/// of `entries`.
+pub fn by_day(entries: &[TimeEntry], group: impl Fn(&TimeEntry) -> String, now: i64) -> Vec<(NaiveDate, String, i64)> {
     let mut totals: BTreeMap<(NaiveDate, String), (String, i64)> = BTreeMap::new();
     for entry in entries {
-        let words = for_words(entry, project_names);
-        let words = if words.is_empty() { NOTHING_IN_PARTICULAR.to_string() } else { words };
+        let words = group(entry);
         let slot = totals.entry((local(entry.started_at).date(), words.to_lowercase())).or_insert((words, 0));
         slot.1 += length(entry, now);
     }
@@ -234,12 +304,37 @@ fn excel_days(at: NaiveDateTime) -> f64 {
 const DAY_MS: f64 = 86_400_000.0;
 const HOUR_MS: f64 = 3_600_000.0;
 
-/// Writes every entry to an Excel workbook at `path`: the entries themselves, the time each
-/// day went to each project, and the time each project got in all. Returns how many entries.
-pub fn export_xlsx(conn: &Connection, path: &Path, project_names: &HashMap<String, String>, now: i64) -> Result<usize, String> {
+/// What an entry was for, as the export groups it: never blank.
+fn for_group(entry: &TimeEntry, project_names: &HashMap<String, String>) -> String {
+    let words = for_words(entry, project_names);
+    if words.is_empty() {
+        NOTHING_IN_PARTICULAR.to_string()
+    } else {
+        words
+    }
+}
+
+/// Writes entries to an Excel workbook at `path`: the entries themselves, the time each
+/// day went to each group, and the time each group got in all. Without `project`, your
+/// own entries, grouped by what they were for; with one, everyone's for that project,
+/// grouped by who timed them. Returns how many entries.
+pub fn export_xlsx(
+    conn: &Connection,
+    path: &Path,
+    project_names: &HashMap<String, String>,
+    project: Option<&str>,
+    now: i64,
+) -> Result<usize, String> {
     use rust_xlsxwriter::{Format, FormatAlign, Workbook};
-    let mut entries = list(conn, i64::MIN, i64::MAX).map_err(|e| e.to_string())?;
+    let mut entries = list(conn, i64::MIN, i64::MAX, project).map_err(|e| e.to_string())?;
     entries.reverse();
+    let me: Option<String> =
+        conn.query_row(&format!("SELECT {ME}"), [], |r| r.get(0)).optional().map_err(|e| e.to_string())?.flatten();
+    let group = |entry: &TimeEntry| match project {
+        Some(_) => who_words(entry, me.as_deref()),
+        None => for_group(entry, project_names),
+    };
+    let group_title = if project.is_some() { "Who" } else { "For" };
 
     let bold = Format::new().set_bold();
     let header = Format::new().set_bold().set_border_bottom(rust_xlsxwriter::FormatBorder::Thin);
@@ -256,7 +351,7 @@ pub fn export_xlsx(conn: &Connection, path: &Path, project_names: &HashMap<Strin
 
     // Every entry, oldest first.
     let sheet = book.add_worksheet().set_name("Entries").map_err(err)?;
-    for (col, title) in ["Date", "Start", "End", "What", "For", "Hours", "Duration"].iter().enumerate() {
+    for (col, title) in ["Date", "Start", "End", "What", "For", "Who", "Hours", "Duration"].iter().enumerate() {
         sheet.write_with_format(0, col as u16, *title, &header).map_err(err)?;
     }
     for (i, entry) in entries.iter().enumerate() {
@@ -271,23 +366,25 @@ pub fn export_xlsx(conn: &Connection, path: &Path, project_names: &HashMap<Strin
         };
         sheet.write(row, 3, entry.description.as_str()).map_err(err)?;
         sheet.write(row, 4, for_words(entry, project_names)).map_err(err)?;
-        sheet.write_number_with_format(row, 5, ms / HOUR_MS, &hours).map_err(err)?;
-        sheet.write_number_with_format(row, 6, ms / DAY_MS, &span).map_err(err)?;
+        sheet.write(row, 5, who_words(entry, me.as_deref())).map_err(err)?;
+        sheet.write_number_with_format(row, 6, ms / HOUR_MS, &hours).map_err(err)?;
+        sheet.write_number_with_format(row, 7, ms / DAY_MS, &span).map_err(err)?;
     }
     sheet.set_column_width(0, 18).map_err(err)?;
     sheet.set_column_width(1, 10).map_err(err)?;
     sheet.set_column_width(2, 10).map_err(err)?;
     sheet.set_column_width(3, 40).map_err(err)?;
     sheet.set_column_width(4, 24).map_err(err)?;
+    sheet.set_column_width(5, 16).map_err(err)?;
     sheet.set_freeze_panes(1, 0).map_err(err)?;
     if !entries.is_empty() {
-        sheet.autofilter(0, 0, entries.len() as u32, 6).map_err(err)?;
+        sheet.autofilter(0, 0, entries.len() as u32, 7).map_err(err)?;
     }
 
     // Each day's time by what it was for, with the day's total under it.
-    let rows = by_day(&entries, project_names, now);
+    let rows = by_day(&entries, group, now);
     let sheet = book.add_worksheet().set_name("By day").map_err(err)?;
-    for (col, title) in ["Date", "For", "Hours", "Duration"].iter().enumerate() {
+    for (col, title) in ["Date", group_title, "Hours", "Duration"].iter().enumerate() {
         sheet.write_with_format(0, col as u16, *title, &header).map_err(err)?;
     }
     let mut row = 1u32;
@@ -323,8 +420,8 @@ pub fn export_xlsx(conn: &Connection, path: &Path, project_names: &HashMap<Strin
     }
     let mut overall: Vec<(String, i64)> = overall.into_values().collect();
     overall.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let sheet = book.add_worksheet().set_name("By project").map_err(err)?;
-    for (col, title) in ["For", "Hours", "Duration"].iter().enumerate() {
+    let sheet = book.add_worksheet().set_name(if project.is_some() { "By person" } else { "By project" }).map_err(err)?;
+    for (col, title) in [group_title, "Hours", "Duration"].iter().enumerate() {
         sheet.write_with_format(0, col as u16, *title, &header).map_err(err)?;
     }
     for (i, (words, ms)) in overall.iter().enumerate() {
@@ -382,8 +479,18 @@ fn changed(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn time_entries(db: State<'_, PlannerDb>, from: i64, to: i64) -> Result<Vec<TimeEntry>, String> {
-    with_db(&db, |c| list(c, from, to))
+pub fn time_entries(db: State<'_, PlannerDb>, from: i64, to: i64, project_id: Option<String>) -> Result<Vec<TimeEntry>, String> {
+    with_db(&db, |c| list(c, from, to, project_id.as_deref()))
+}
+
+/// A viewer's changes in a shared project would only be put back, so timing one is refused.
+fn check_can_time(app: &AppHandle, project_id: Option<&str>) -> Result<(), String> {
+    match project_id {
+        Some(id) if crate::team_sync::viewer_in(app, id) => {
+            Err("You can only look at this shared project, so you can't time work on it. Pick another, or type a name.".into())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The names typed in instead of a project before, most recently used first.
@@ -406,6 +513,7 @@ pub fn time_start(
     project_name: Option<String>,
     focus_minutes: Option<i64>,
 ) -> Result<TimeEntry, String> {
+    check_can_time(&app, project_id.as_deref())?;
     let id = Uuid::new_v4().to_string();
     let what_for = For { project_id: project_id.as_deref(), project_name: project_name.as_deref() };
     with_db(&db, |c| start(c, &id, &description, what_for, focus_minutes, now()))?;
@@ -429,6 +537,10 @@ pub fn time_update(
     project_id: Option<String>,
     project_name: Option<String>,
 ) -> Result<(), String> {
+    check_can_time(&app, project_id.as_deref())?;
+    if !with_db(&db, |c| is_mine(c, &id))? {
+        return Err("This is someone else's entry, so only they can change it.".into());
+    }
     let what_for = For { project_id: project_id.as_deref(), project_name: project_name.as_deref() };
     with_db(&db, |c| update(c, &id, &description, what_for))?;
     changed(&app);
@@ -437,6 +549,9 @@ pub fn time_update(
 
 #[tauri::command]
 pub fn time_delete(app: AppHandle, db: State<'_, PlannerDb>, id: String) -> Result<(), String> {
+    if !with_db(&db, |c| is_mine(c, &id))? {
+        return Err("This is someone else's entry, so only they can delete it.".into());
+    }
     with_db(&db, |c| delete(c, &id))?;
     changed(&app);
     Ok(())
@@ -457,12 +572,18 @@ pub fn time_drop_idle(app: AppHandle, db: State<'_, PlannerDb>, idle_since: i64,
     Ok(())
 }
 
-/// Saves every entry to an Excel workbook at `path`. `project_names` names the
-/// projects by id, as the page knows them. Returns how many entries went in.
+/// Saves your entries, or with `project_id` everyone's for that project, to an Excel
+/// workbook at `path`. `project_names` names the projects by id, as the page knows
+/// them. Returns how many entries went in.
 #[tauri::command]
-pub fn time_export_xlsx(db: State<'_, PlannerDb>, path: String, project_names: HashMap<String, String>) -> Result<usize, String> {
+pub fn time_export_xlsx(
+    db: State<'_, PlannerDb>,
+    path: String,
+    project_names: HashMap<String, String>,
+    project_id: Option<String>,
+) -> Result<usize, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    export_xlsx(&conn, Path::new(&path), &project_names, now())
+    export_xlsx(&conn, Path::new(&path), &project_names, project_id.as_deref(), now())
 }
 
 /// How long the computer has gone without a key press or mouse move, in milliseconds.
@@ -489,7 +610,7 @@ mod tests {
         start(&conn, "a", "  Write docs ", p("p1"), Some(25), 1_000).unwrap();
         start(&conn, "b", "Review", For::default(), None, 5_000).unwrap();
 
-        let entries = list(&conn, 0, 10_000).unwrap();
+        let entries = list(&conn, 0, 10_000, None).unwrap();
         assert_eq!(entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
         assert_eq!((entries[1].description.as_str(), entries[1].ended_at), ("Write docs", Some(5_000)));
         assert_eq!((entries[1].project_id.as_deref(), entries[1].focus_minutes), (Some("p1"), Some(25)));
@@ -497,7 +618,7 @@ mod tests {
 
         stop(&conn, 9_000).unwrap();
         assert!(running(&conn).unwrap().is_none());
-        assert_eq!(list(&conn, 0, 10_000).unwrap()[0].ended_at, Some(9_000));
+        assert_eq!(list(&conn, 0, 10_000, None).unwrap()[0].ended_at, Some(9_000));
     }
 
     #[test]
@@ -517,7 +638,7 @@ mod tests {
         stop(&conn, 400).unwrap();
         start(&conn, "running", "", For::default(), None, 500).unwrap();
 
-        let ids = |from, to| list(&conn, from, to).unwrap().into_iter().map(|e| e.id).collect::<Vec<_>>();
+        let ids = |from, to| list(&conn, from, to, None).unwrap().into_iter().map(|e| e.id).collect::<Vec<_>>();
         assert_eq!(ids(100, 300), ["inside", "across"]);
         assert_eq!(ids(1_000, 2_000), ["running"]);
     }
@@ -527,7 +648,7 @@ mod tests {
         let conn = db();
         start(&conn, "a", "", For::default(), None, 1_000).unwrap();
         stop(&conn, 500).unwrap();
-        assert_eq!(list(&conn, 0, 2_000).unwrap()[0].ended_at, Some(1_000));
+        assert_eq!(list(&conn, 0, 2_000, None).unwrap()[0].ended_at, Some(1_000));
     }
 
     #[test]
@@ -535,7 +656,7 @@ mod tests {
         let conn = db();
         start(&conn, "a", "Write docs", p("p1"), Some(25), 1_000).unwrap();
         drop_idle(&conn, "b", 4_000, 9_000, true).unwrap();
-        let entries = list(&conn, 0, 10_000).unwrap();
+        let entries = list(&conn, 0, 10_000, None).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!((entries[1].id.as_str(), entries[1].ended_at), ("a", Some(4_000)));
         assert_eq!((entries[0].description.as_str(), entries[0].project_id.as_deref()), ("Write docs", Some("p1")));
@@ -543,7 +664,7 @@ mod tests {
 
         drop_idle(&conn, "c", 9_500, 12_000, false).unwrap();
         assert!(running(&conn).unwrap().is_none());
-        assert_eq!(list(&conn, 0, 20_000).unwrap().len(), 2);
+        assert_eq!(list(&conn, 0, 20_000, None).unwrap().len(), 2);
     }
 
     #[test]
@@ -554,7 +675,7 @@ mod tests {
         let entry = running(&conn).unwrap().unwrap();
         assert_eq!((entry.description.as_str(), entry.project_id.as_deref()), ("Right", Some("p2")));
         delete(&conn, "a").unwrap();
-        assert!(list(&conn, 0, 2_000).unwrap().is_empty());
+        assert!(list(&conn, 0, 2_000, None).unwrap().is_empty());
         restore(&conn, &entry).unwrap();
         assert_eq!(running(&conn).unwrap().as_ref(), Some(&entry));
     }
@@ -614,9 +735,9 @@ mod tests {
         stop(&conn, t(115)).unwrap();
 
         // Oldest first, as the export reads them: a name is spelled as it was first typed.
-        let mut entries = list(&conn, i64::MIN, i64::MAX).unwrap();
+        let mut entries = list(&conn, i64::MIN, i64::MAX, None).unwrap();
         entries.reverse();
-        let rows = by_day(&entries, &names, t(200));
+        let rows = by_day(&entries, |e| for_group(e, &names), t(200));
         let day = noon.date();
         assert_eq!(
             rows,
@@ -637,7 +758,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Time.xlsx");
         let names: HashMap<String, String> = [("p1".to_string(), "Dev Toolkit".to_string())].into();
-        assert_eq!(export_xlsx(&conn, &path, &names, 1_700_007_200_000).unwrap(), 2);
+        assert_eq!(export_xlsx(&conn, &path, &names, None, 1_700_007_200_000).unwrap(), 2);
         // An xlsx file is a zip of XML files: the sheets, and the words in them.
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
         let mut read = |name: &str| {
@@ -650,7 +771,7 @@ mod tests {
             assert!(workbook.contains(&format!("name=\"{sheet}\"")), "no {sheet} sheet in {workbook}");
         }
         let words = read("xl/sharedStrings.xml");
-        for word in ["Build", "Kitchen", "Dev Toolkit", "Cleaning", "Running", "Day total", "Total"] {
+        for word in ["Build", "Kitchen", "Dev Toolkit", "Cleaning", "Running", "Day total", "Total", "You"] {
             assert!(words.contains(word), "{word} is missing from {words}");
         }
         drop(zip);

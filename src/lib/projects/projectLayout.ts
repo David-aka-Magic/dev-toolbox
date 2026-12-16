@@ -7,7 +7,7 @@
 
 import { writable } from 'svelte/store';
 
-export const TILE_IDS = ['folder', 'gantt', 'vault', 'snippets', 'sql', 'docker', 'logs'] as const;
+export const TILE_IDS = ['folder', 'gantt', 'vault', 'snippets', 'sql', 'docker', 'logs', 'time'] as const;
 export type TileId = (typeof TILE_IDS)[number];
 
 export const COLUMNS = 12;
@@ -29,10 +29,11 @@ export const DEFAULT_COLORS: Record<TileId, string> = {
   sql: '#5b9cf0',
   docker: '#4cc3e6',
   logs: '#f87171',
+  time: '#fb923c',
 };
 const isColor = (c: unknown): c is string => typeof c === 'string' && /^#[0-9a-f]{3,8}$/i.test(c);
 
-/** Three tiles across the top, Gantt across the middle, and two below it. */
+/** Three tiles across the top, Gantt across the middle, two below it, then Logs and Time. */
 const DEFAULT_BOXES: Record<TileId, Box> = {
   folder: { x: 0, y: 0, w: 4, h: 6 },
   vault: { x: 4, y: 0, w: 4, h: 6 },
@@ -41,6 +42,7 @@ const DEFAULT_BOXES: Record<TileId, Box> = {
   sql: { x: 0, y: 10, w: 6, h: 4 },
   docker: { x: 6, y: 10, w: 6, h: 4 },
   logs: { x: 0, y: 14, w: 12, h: 4 },
+  time: { x: 0, y: 18, w: 6, h: 4 },
 };
 
 const KEY = 'project-page-layout';
