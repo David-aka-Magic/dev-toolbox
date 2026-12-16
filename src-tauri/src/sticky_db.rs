@@ -108,8 +108,8 @@ fn create_schema(conn: &Connection) -> Result<()> {
             id         TEXT PRIMARY KEY,
             text       TEXT NOT NULL DEFAULT '',
             color      TEXT NOT NULL,
-            x          REAL NOT NULL,
-            y          REAL NOT NULL,
+            x          REAL NOT NULL DEFAULT (60 + abs(random()) % 400),
+            y          REAL NOT NULL DEFAULT (60 + abs(random()) % 300),
             size       TEXT NOT NULL DEFAULT 'medium',
             rotation   REAL NOT NULL DEFAULT 0,
             z          INTEGER NOT NULL DEFAULT 0,
@@ -147,7 +147,60 @@ fn create_schema(conn: &Connection) -> Result<()> {
             ",
         )?;
     }
-    crate::sync_track::track(conn, "sticky_notes", &["id"])
+    give_positions_defaults(conn)?;
+    crate::sync_track::track_columns(conn, "sticky_notes", &["id"], SYNCED)
+}
+
+/// What syncs between your computers: what a note says and looks like, and the stacks.
+/// Where it sits on this screen, and whether it floats in a window of its own, stays here.
+pub const SYNCED: &[&str] = &["text", "color", "size", "rotation", "stack", "stack_pos"];
+
+/// Notes from before syncing had no default position, so a note from another computer,
+/// which comes without one, couldn't be added. SQLite can't change a column's default,
+/// so the table is made again with them.
+fn give_positions_defaults(conn: &Connection) -> Result<()> {
+    let default: Option<String> =
+        conn.query_row("SELECT dflt_value FROM pragma_table_info('sticky_notes') WHERE name = 'x'", [], |r| r.get(0))?;
+    if default.is_some() {
+        return Ok(());
+    }
+    let tracked = conn.prepare("SELECT sync_version FROM sticky_notes LIMIT 0").is_ok();
+    let columns = format!(
+        "id, text, color, x, y, size, rotation, z, popped_out, win_x, win_y, on_top, stack, stack_pos, spread{}",
+        if tracked { ", sync_version, sync_updated_at, sync_dirty" } else { "" }
+    );
+    conn.execute_batch(&format!(
+        "
+        BEGIN;
+        DROP TRIGGER IF EXISTS sticky_notes_sync_insert;
+        DROP TRIGGER IF EXISTS sticky_notes_sync_update;
+        DROP TRIGGER IF EXISTS sticky_notes_sync_delete;
+        CREATE TABLE sticky_notes_new (
+            id         TEXT PRIMARY KEY,
+            text       TEXT NOT NULL DEFAULT '',
+            color      TEXT NOT NULL,
+            x          REAL NOT NULL DEFAULT (60 + abs(random()) % 400),
+            y          REAL NOT NULL DEFAULT (60 + abs(random()) % 300),
+            size       TEXT NOT NULL DEFAULT 'medium',
+            rotation   REAL NOT NULL DEFAULT 0,
+            z          INTEGER NOT NULL DEFAULT 0,
+            popped_out INTEGER NOT NULL DEFAULT 0,
+            win_x      INTEGER,
+            win_y      INTEGER,
+            on_top     INTEGER NOT NULL DEFAULT 1,
+            stack      TEXT,
+            stack_pos  INTEGER NOT NULL DEFAULT 0,
+            spread     INTEGER NOT NULL DEFAULT 0,
+            sync_version    INTEGER NOT NULL DEFAULT 0,
+            sync_updated_at INTEGER,
+            sync_dirty      INTEGER NOT NULL DEFAULT 1
+        );
+        INSERT INTO sticky_notes_new ({columns}) SELECT {columns} FROM sticky_notes;
+        DROP TABLE sticky_notes;
+        ALTER TABLE sticky_notes_new RENAME TO sticky_notes;
+        COMMIT;
+        "
+    ))
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<StickyNote>> {
@@ -563,5 +616,66 @@ mod tests {
         let conn = db_with_note();
         delete(&conn, "a").unwrap();
         assert!(get(&conn, "a").unwrap().is_none());
+    }
+
+    fn dirty(conn: &Connection, id: &str) -> i64 {
+        conn.query_row("SELECT sync_dirty FROM sticky_notes WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn moving_a_note_is_not_a_change_to_send_but_writing_on_it_is() {
+        let conn = db_with_note();
+        conn.execute("UPDATE sticky_notes SET sync_dirty = 0", []).unwrap();
+        update(&conn, "a", &StickyNotePatch { x: Some(300.0), y: Some(40.0), z: Some(9), ..Default::default() }).unwrap();
+        set_popped_out(&conn, "a").unwrap();
+        set_window_position(&conn, "a", 100, 100).unwrap();
+        assert_eq!(dirty(&conn, "a"), 0);
+        update(&conn, "a", &StickyNotePatch { text: Some("hello".into()), ..Default::default() }).unwrap();
+        assert_eq!(dirty(&conn, "a"), 1);
+    }
+
+    #[test]
+    fn a_note_from_another_computer_gets_a_place_on_the_board() {
+        let conn = db_with_note();
+        conn.execute(
+            "INSERT INTO sticky_notes (id, text, color, size, rotation, stack, stack_pos) VALUES ('b', 'hi', '#fff', 'small', 0, NULL, 0)",
+            [],
+        )
+        .unwrap();
+        let note = get(&conn, "b").unwrap().unwrap();
+        assert!((60.0..460.0).contains(&note.x) && (60.0..360.0).contains(&note.y));
+        assert!(!note.popped_out);
+    }
+
+    #[test]
+    fn notes_from_before_syncing_are_kept_when_the_table_is_made_again() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sticky_notes (
+                id TEXT PRIMARY KEY, text TEXT NOT NULL DEFAULT '', color TEXT NOT NULL,
+                x REAL NOT NULL, y REAL NOT NULL, size TEXT NOT NULL DEFAULT 'medium',
+                rotation REAL NOT NULL DEFAULT 0, z INTEGER NOT NULL DEFAULT 0,
+                popped_out INTEGER NOT NULL DEFAULT 0, win_x INTEGER, win_y INTEGER,
+                on_top INTEGER NOT NULL DEFAULT 1, stack TEXT, stack_pos INTEGER NOT NULL DEFAULT 0,
+                spread INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO sticky_notes (id, text, color, x, y, z, popped_out, win_x, win_y, stack, stack_pos)
+             VALUES ('a', 'kept', '#fff', 12, 34, 5, 1, 70, 80, 's', 2);",
+        )
+        .unwrap();
+        // Tracked once already, by the version before this one.
+        crate::sync_track::track(&conn, "sticky_notes", &["id"]).unwrap();
+        create_schema(&conn).unwrap();
+        // And again, as the next start does.
+        create_schema(&conn).unwrap();
+
+        let note = get(&conn, "a").unwrap().unwrap();
+        assert_eq!((note.text.as_str(), note.x, note.y, note.z), ("kept", 12.0, 34.0, 5));
+        assert_eq!((note.popped_out, note.win_x, note.win_y), (true, Some(70), Some(80)));
+        assert_eq!((note.stack.as_deref(), note.stack_pos), (Some("s"), 2));
+        // Still tracked: never sent, and deleting it leaves a note behind.
+        assert_eq!(dirty(&conn, "a"), 1);
+        delete(&conn, "a").unwrap();
+        let gone: i64 = conn.query_row("SELECT COUNT(*) FROM sync_tombstones WHERE tbl = 'sticky_notes'", [], |r| r.get(0)).unwrap();
+        assert_eq!(gone, 1);
     }
 }

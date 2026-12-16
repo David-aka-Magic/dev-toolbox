@@ -17,10 +17,12 @@ use crate::sticky_db::{self, StickyDb, StickyNote, StickyNotePatch};
 
 const LABEL_PREFIX: &str = "sticky-note-";
 /// Every window reloads its notes when this fires.
-const EVENT_CHANGED: &str = "sticky-notes://changed";
+pub(crate) const EVENT_CHANGED: &str = "sticky-notes://changed";
 /// Tells the main window a floating note was let go over it.
 const EVENT_DROPPED: &str = "sticky-notes://dropped";
 const DRAG_TICK: Duration = Duration::from_millis(8);
+/// Whether the windows of notes floating when the app last closed are back.
+static RESTORED: AtomicBool = AtomicBool::new(false);
 
 fn with_db<T>(app: &AppHandle, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
     let db = app.state::<StickyDb>();
@@ -369,13 +371,60 @@ fn restore_windows(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// After a sync: closes the windows of notes deleted on another computer, and makes sure
+/// each note or stack floating here is in one window, as notes may have been stacked or
+/// taken out of stacks elsewhere. Where notes float is this computer's own.
+pub(crate) fn tidy_windows(app: &AppHandle) {
+    // Before then, the windows of floating notes aren't meant to be there yet.
+    if !RESTORED.load(Ordering::Relaxed) {
+        return;
+    }
+    let app = app.clone();
+    // Windows are made off the thread that asked, which may be a command's.
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = tidy(&app) {
+            log::error!("sticky notes: could not tidy floating windows after a sync: {e}");
+        }
+    });
+}
+
+fn tidy(app: &AppHandle) -> Result<(), String> {
+    let notes = with_db(app, sticky_db::list)?;
+    let group_of = |note: &StickyNote| match &note.stack {
+        Some(stack) if !note.spread => stack.clone(),
+        _ => note.id.clone(),
+    };
+    let mut windowed = std::collections::HashSet::new();
+    for (label, window) in app.webview_windows() {
+        let Some(id) = label.strip_prefix(LABEL_PREFIX) else { continue };
+        match notes.iter().find(|n| n.id == id) {
+            None => window.destroy().map_err(|e| e.to_string())?,
+            Some(note) if note.popped_out => {
+                // Two windows showing the same stack: one is enough.
+                if !windowed.insert(group_of(note)) {
+                    window.destroy().map_err(|e| e.to_string())?;
+                }
+            }
+            // On its way out or in; the command doing that looks after the window.
+            Some(_) => {}
+        }
+    }
+    for note in notes.iter().filter(|n| n.popped_out) {
+        if windowed.insert(group_of(note)) {
+            let window = build_window(app, note)?;
+            window.set_position(resting_position(app, note)).map_err(|e| e.to_string())?;
+            window.show().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 // ─── Commands ─────────────────────────────────────────────────────────────────
 
 /// Put the notes that were floating when the app closed back on screen. The main window
 /// asks for this once it's up: each note is a window of its own, and would hold it up.
 #[tauri::command]
 pub async fn restore_floating_sticky_notes(app: AppHandle) -> Result<(), String> {
-    static RESTORED: AtomicBool = AtomicBool::new(false);
     // The page can load again while the app is running, with the notes still there.
     if RESTORED.swap(true, Ordering::Relaxed) {
         return Ok(());

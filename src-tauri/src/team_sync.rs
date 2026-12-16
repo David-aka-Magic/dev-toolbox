@@ -35,7 +35,8 @@ use crate::gantt_db::GanttDb;
 use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
 use crate::planner_db::PlannerDb;
-use crate::sync_store::{self, Table, GANTT_TABLES, PERSONAL, PLANNER_TABLES, PROJECT_TABLES, TOOLKIT_TABLES};
+use crate::sticky_db::StickyDb;
+use crate::sync_store::{self, Table, GANTT_TABLES, PERSONAL, PLANNER_TABLES, PROJECT_TABLES, STICKY_TABLES, TOOLKIT_TABLES};
 use crate::team_notify::{self, Assigned};
 use crate::team_server::{self, CallError};
 use crate::vault_sync;
@@ -348,13 +349,28 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
 /// The databases that sync: each one's connection, its tables, and the event that
 /// tells the page when rows from the server changed it. projects.db comes first:
 /// it says which projects are shared before the others sync.
-pub(crate) fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 4] {
+pub(crate) fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 5] {
     [
         (&app.state::<ProjectDb>().inner().0, PROJECT_TABLES, "projects-changed"),
         (&app.state::<LocalData>().inner().0, TOOLKIT_TABLES, "saved-data-changed"),
         (&app.state::<GanttDb>().inner().0, GANTT_TABLES, "gantt-changed"),
         (&app.state::<PlannerDb>().inner().0, PLANNER_TABLES, "planner-changed"),
+        (&app.state::<StickyDb>().inner().0, STICKY_TABLES, crate::sticky_commands::EVENT_CHANGED),
     ]
+}
+
+/// Tells the pages that rows of `tables` changed, after a sync or a put back.
+pub(crate) fn announce(app: &AppHandle, event: &str, tables: &[Table]) {
+    if event == "saved-data-changed" {
+        let lists: Vec<&str> = tables.iter().filter_map(|t| t.scope.map(|(_, list)| list)).collect();
+        let _ = app.emit(event, lists);
+    } else {
+        if event == crate::sticky_commands::EVENT_CHANGED {
+            // Notes floating in windows of their own may be gone, or stacked differently.
+            crate::sticky_commands::tidy_windows(app);
+        }
+        let _ = app.emit(event, ());
+    }
 }
 
 /// One round for the app: the sign-in from Credential Manager, the databases, and
@@ -395,12 +411,7 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
         let rewritten =
             put_back + sync_db(db, tables, url, &saved.token, &saved.user, &in_projects, pull, &sending, &mut assigned).await?;
         if rewritten > 0 {
-            if event == "saved-data-changed" {
-                let lists: Vec<&str> = tables.iter().filter_map(|t| t.scope.map(|(_, list)| list)).collect();
-                let _ = app.emit(event, lists);
-            } else {
-                let _ = app.emit(event, ());
-            }
+            announce(app, event, tables);
         }
     }
     // Notes that came from the server go into their files.
@@ -853,6 +864,36 @@ pub(crate) mod tests {
         }
         for db in [&desk, &laptop] {
             assert_eq!(sync_store::pending(&db.lock().unwrap(), TOOLKIT_TABLES).unwrap(), 0);
+        }
+        let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+
+    #[tokio::test]
+    async fn sticky_notes_sync_through_the_server() {
+        let Some((url, session)) = sign_in().await else {
+            eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
+            return;
+        };
+        let notes = || Mutex::new(crate::sticky_db::initialize(std::path::Path::new(":memory:")).unwrap());
+        let (url_, session_) = (&url, &session);
+        let sync = move |db| async move { sync_db(db, STICKY_TABLES, url_, &session_.token, &session_.user, &[], true, &|_| {}, &mut Vec::new()).await };
+        let (desk, laptop) = (notes(), notes());
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+
+        let id = format!("team_sync-test-{}", uuid::Uuid::new_v4());
+        crate::sticky_db::insert(&desk.lock().unwrap(), &id, "Call the vet", "#b5eaa0", (300.0, 200.0), "small", -1.0).unwrap();
+        assert!(sync(&desk).await.is_ok());
+        assert!(sync(&laptop).await.is_ok());
+        let on_laptop = crate::sticky_db::get(&laptop.lock().unwrap(), &id).unwrap().expect("the note reached the laptop");
+        assert_eq!((on_laptop.text.as_str(), on_laptop.size.as_str(), on_laptop.rotation), ("Call the vet", "small", -1.0));
+
+        crate::sticky_db::delete(&laptop.lock().unwrap(), &id).unwrap();
+        assert!(sync(&laptop).await.is_ok());
+        assert!(sync(&desk).await.is_ok());
+        for db in [&desk, &laptop] {
+            assert!(crate::sticky_db::get(&db.lock().unwrap(), &id).unwrap().is_none());
+            assert_eq!(sync_store::pending(&db.lock().unwrap(), STICKY_TABLES).unwrap(), 0);
         }
         let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
     }

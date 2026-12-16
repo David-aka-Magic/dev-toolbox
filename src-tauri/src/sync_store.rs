@@ -266,6 +266,20 @@ pub const PLANNER_TABLES: &[Table] = &[
     },
 ];
 
+/// Sticky notes, in sticky_notes.db: personal, between your own computers. Where a
+/// note sits on the board or on screen stays on each computer (see sticky_db::SYNCED).
+pub const STICKY_TABLES: &[Table] = &[Table {
+    kind: "sticky_notes",
+    name: "sticky_notes",
+    scope: None,
+    columns: crate::sticky_db::SYNCED,
+    json: &[],
+    parents: &[],
+    unique: &[],
+    root: None,
+    text: &[],
+}];
+
 /// Separates the parts of a key in `sync_tombstones`, as sync_track joins them.
 const KEY_JOIN: char = '\u{1f}';
 
@@ -2172,6 +2186,77 @@ pub(crate) mod tests {
         assert_eq!(desk.tasks(), ["Build"]);
         assert_eq!(desk.count("gantt_dependencies"), 0);
         laptop.sync(&mut server);
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    // ---------- sticky_notes.db ----------
+
+    struct Sticky(Connection);
+
+    impl Sticky {
+        fn new() -> Self {
+            let conn = crate::sticky_db::initialize(std::path::Path::new(":memory:")).unwrap();
+            bind(&conn, STICKY_TABLES, "http://server:8787 me").unwrap();
+            Sticky(conn)
+        }
+
+        fn sync(&self, server: &mut Server) -> usize {
+            let (changes, sent) = collect(&self.0, STICKY_TABLES, PERSONAL).unwrap();
+            let results = server.push(&changes);
+            settle(&self.0, STICKY_TABLES, PERSONAL, &sent, &results).unwrap();
+            let (items, next) = server.pull(cursor(&self.0, PERSONAL).unwrap());
+            absorb(&self.0, STICKY_TABLES, PERSONAL, &items, next).unwrap()
+        }
+
+        fn note(&self, id: &str) -> Option<crate::sticky_db::StickyNote> {
+            crate::sticky_db::get(&self.0, id).unwrap()
+        }
+
+        fn update(&self, id: &str, patch: crate::sticky_db::StickyNotePatch) {
+            crate::sticky_db::update(&self.0, id, &patch).unwrap();
+        }
+
+        fn pending(&self) -> i64 {
+            pending(&self.0, STICKY_TABLES).unwrap()
+        }
+    }
+
+    #[test]
+    fn sticky_notes_sync_what_they_say_but_each_computer_keeps_where_they_sit() {
+        use crate::sticky_db::{self, StickyNotePatch};
+        let mut server = Server::default();
+        let (desk, laptop) = (Sticky::new(), Sticky::new());
+        sticky_db::insert(&desk.0, "n1", "Buy milk", "#ffe97f", (500.0, 400.0), "large", 1.5).unwrap();
+        desk.update("n1", StickyNotePatch { stack: Some("s1".into()), stack_pos: Some(0), ..Default::default() });
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        let on_laptop = laptop.note("n1").unwrap();
+        assert_eq!((on_laptop.text.as_str(), on_laptop.color.as_str(), on_laptop.size.as_str()), ("Buy milk", "#ffe97f", "large"));
+        assert_eq!((on_laptop.rotation, on_laptop.stack.as_deref()), (1.5, Some("s1")));
+        assert!(!on_laptop.popped_out);
+        let laptop_spot = (on_laptop.x, on_laptop.y);
+
+        // Moving it, or floating it, isn't sent; writing on it is.
+        laptop.update("n1", StickyNotePatch { x: Some(20.0), y: Some(30.0), ..Default::default() });
+        sticky_db::set_popped_out(&laptop.0, "n1").unwrap();
+        assert_eq!(laptop.pending(), 0);
+        desk.update("n1", StickyNotePatch { text: Some("Buy oat milk".into()), color: Some("#a6dcf7".into()), ..Default::default() });
+        assert_eq!(desk.sync(&mut server), 0);
+        assert_eq!(laptop.sync(&mut server), 1);
+
+        let on_laptop = laptop.note("n1").unwrap();
+        assert_eq!((on_laptop.text.as_str(), on_laptop.color.as_str()), ("Buy oat milk", "#a6dcf7"));
+        assert_eq!((on_laptop.x, on_laptop.y, on_laptop.popped_out), (20.0, 30.0, true));
+        assert_ne!((20.0, 30.0), laptop_spot);
+        let on_desk = desk.note("n1").unwrap();
+        assert_eq!((on_desk.x, on_desk.y, on_desk.popped_out), (500.0, 400.0, false));
+
+        // Deleting it deletes it everywhere.
+        sticky_db::delete(&laptop.0, "n1").unwrap();
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        assert!(desk.note("n1").is_none());
         assert_eq!((desk.pending(), laptop.pending()), (0, 0));
     }
 

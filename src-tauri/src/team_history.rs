@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 use toolkit_sync::api::{HistoryQuery, HistoryResponse};
 use toolkit_sync::{Fields, HistoryEntry};
 
@@ -67,11 +67,7 @@ pub fn team_put_back(app: AppHandle, sync: State<'_, TeamSync>, kind: String, id
         }
         sync_store::put_back(&conn, table, &space, &id, &fields)?;
     }
-    if event == "saved-data-changed" {
-        let _ = app.emit(event, ["command"]);
-    } else {
-        let _ = app.emit(event, ());
-    }
+    team_sync::announce(&app, event, std::slice::from_ref(table));
     sync.wake();
     Ok(())
 }

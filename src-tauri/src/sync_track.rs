@@ -19,6 +19,13 @@ const KEY_JOIN: &str = " || char(31) || ";
 
 /// Tracks `table`, whose rows are told apart by the `key` columns.
 pub fn track(conn: &Connection, table: &str, key: &[&str]) -> Result<()> {
+    track_columns(conn, table, key, &[])
+}
+
+/// Tracks `table` like [`track`], but only changes to `counted` columns count as
+/// changes. Others, like where a sticky note sits on this screen, stay on this
+/// computer and change the row without it needing to be sent. Empty counts them all.
+pub fn track_columns(conn: &Connection, table: &str, key: &[&str], counted: &[&str]) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_tombstones (
             tbl        TEXT NOT NULL,
@@ -44,6 +51,15 @@ pub fn track(conn: &Connection, table: &str, key: &[&str]) -> Result<()> {
     // Rows from before tracking count as changed, so they're sent the first time.
     conn.execute(&format!("UPDATE {table} SET sync_updated_at = {NOW} WHERE sync_updated_at IS NULL"), [])?;
 
+    let any_counted = if counted.is_empty() {
+        String::new()
+    } else {
+        let differs = counted.iter().map(|c| format!("NEW.{c} IS NOT OLD.{c}")).collect::<Vec<_>>().join(" OR ");
+        format!("\n         AND ({differs})")
+    };
+    // Made again each time, in case what counts has changed since it was made.
+    conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {table}_sync_update;"))?;
+
     conn.execute_batch(&format!(
         "
         CREATE TRIGGER IF NOT EXISTS {table}_sync_insert AFTER INSERT ON {table}
@@ -54,10 +70,10 @@ pub fn track(conn: &Connection, table: &str, key: &[&str]) -> Result<()> {
 
         -- Only changes made by the app count. When syncing sets these columns itself,
         -- the row is left as it is.
-        CREATE TRIGGER IF NOT EXISTS {table}_sync_update AFTER UPDATE ON {table}
+        CREATE TRIGGER {table}_sync_update AFTER UPDATE ON {table}
         WHEN NEW.sync_version IS OLD.sync_version
          AND NEW.sync_dirty IS OLD.sync_dirty
-         AND NEW.sync_updated_at IS OLD.sync_updated_at
+         AND NEW.sync_updated_at IS OLD.sync_updated_at{any_counted}
         BEGIN
             UPDATE {table}
                SET sync_version = OLD.sync_version + 1, sync_updated_at = {NOW}, sync_dirty = 1
@@ -162,5 +178,21 @@ mod tests {
             stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
         };
         assert_eq!(keys, ["snippet\u{1f}1"]);
+    }
+
+    #[test]
+    fn changes_to_columns_that_dont_count_leave_the_row_as_it_was() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE things (id TEXT PRIMARY KEY, name TEXT, x REAL);").unwrap();
+        // Tracked once counting everything, as an older version did.
+        track(&conn, "things", &["id"]).unwrap();
+        track_columns(&conn, "things", &["id"], &["name"]).unwrap();
+        conn.execute("INSERT INTO things (id, name, x) VALUES ('a', 'first', 0)", []).unwrap();
+        conn.execute("UPDATE things SET sync_dirty = 0", []).unwrap();
+
+        conn.execute("UPDATE things SET x = 10 WHERE id = 'a'", []).unwrap();
+        assert_eq!((row(&conn, "a").0, row(&conn, "a").2), (0, 0));
+        conn.execute("UPDATE things SET name = 'second', x = 20 WHERE id = 'a'", []).unwrap();
+        assert_eq!((row(&conn, "a").0, row(&conn, "a").2), (1, 1));
     }
 }
