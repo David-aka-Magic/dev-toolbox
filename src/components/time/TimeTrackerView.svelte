@@ -31,6 +31,7 @@
   import { showNotice } from '$lib/stores/noticeStore';
   import { projectColor } from './projectColor';
   import ProjectPicker from './ProjectPicker.svelte';
+  import WeekView from './WeekView.svelte';
 
   let { active = false }: { active?: boolean } = $props();
 
@@ -44,6 +45,9 @@
   let daysShown = $state(DAYS_AT_A_TIME);
   let entries = $state<TimeEntry[]>([]);
   let loadedOnce = $state(false);
+  /** The day list or the week, as you last left it. */
+  let view = $state<'days' | 'week'>(localStorage.getItem('time-tracker-view') === 'week' ? 'week' : 'days');
+  $effect(() => localStorage.setItem('time-tracker-view', view));
 
   // A new timer is for the project you're in, until you type another. Only switching
   // projects or stopping a timer sets it again, not the list of projects changing.
@@ -73,7 +77,7 @@
     // Again whenever an entry changes, the tool is opened, or more days are asked for.
     void $entriesVersion;
     void daysShown;
-    if (active) reload();
+    if (active && view === 'days') reload();
   });
 
   type Split = { key: string | null; name: string; ms: number };
@@ -233,10 +237,17 @@
 
   <div class="days">
     <div class="tools">
+      <div class="switch" role="tablist" aria-label="Show">
+        <button role="tab" aria-selected={view === 'days'} class:on={view === 'days'} onclick={() => (view = 'days')}>Days</button>
+        <button role="tab" aria-selected={view === 'week'} class:on={view === 'week'} onclick={() => (view = 'week')}>Week</button>
+      </div>
       <button class="btn small" onclick={exportToExcel} disabled={exporting} title="Save every entry you've timed, with each day's and each project's totals">
         {exporting ? 'Exporting…' : 'Export to Excel…'}
       </button>
     </div>
+    {#if view === 'week'}
+      <WeekView {active} />
+    {:else}
     {#if loadedOnce && days.length === 0}
       <p class="empty">Nothing timed in the last {daysShown} days. Type what you're working on and press Start.</p>
     {/if}
@@ -308,6 +319,7 @@
 
     {#if loadedOnce}
       <button class="btn more" onclick={() => (daysShown += DAYS_AT_A_TIME)}>Show the {DAYS_AT_A_TIME} days before</button>
+    {/if}
     {/if}
   </div>
 </div>
@@ -382,7 +394,21 @@
   .btn.stop:hover { background: #dc2626; }
   .btn.small { height: 28px; padding: 0 12px; font-weight: 500; font-size: 0.82rem; }
   .btn:disabled { opacity: 0.6; cursor: default; }
-  .tools { display: flex; justify-content: flex-end; margin-bottom: -6px; }
+  .tools { display: flex; justify-content: space-between; align-items: center; margin-bottom: -6px; }
+  .switch { display: flex; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
+  .switch button {
+    height: 28px;
+    padding: 0 14px;
+    background: var(--bg-input);
+    border: none;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.82rem;
+    cursor: pointer;
+  }
+  .switch button + button { border-left: 1px solid var(--border); }
+  .switch button:hover { color: var(--text-main); }
+  .switch button.on { background: #3b82f6; color: white; }
   .btn.more { align-self: center; margin: 4px 0 24px; font-weight: 500; }
 
   .days {
