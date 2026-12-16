@@ -8,6 +8,7 @@
 <script lang="ts">
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import NoteEditor from './NoteEditor.svelte';
+  import { notePresence, presenceText } from '$lib/stores/teamServerStore';
   import GraphView from './GraphView.svelte';
   import FileIcon from '../ui/FileIcon.svelte';
   import {
@@ -298,6 +299,12 @@
     {/if}
   {/if}
 
+  {#if notePath && $notePresence[notePath]?.length}
+    <div class="presence" title="Their edits come in a moment after they make them, and yours go to them. Changes to different lines are combined; the same lines changed by both at once are kept in a conflict copy beside the note.">
+      <span class="presence-dot" aria-hidden="true"></span>{presenceText($notePresence[notePath])}
+    </div>
+  {/if}
+
   <div class="editor-area" style:display={notePath ? 'block' : 'none'}>
     <NoteEditor
       bind:this={noteEditor}
@@ -326,6 +333,8 @@
 </div>
 
 <style>
+  .presence { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 0 2px; font-size: 12px; color: var(--text-muted); }
+  .presence-dot { width: 7px; height: 7px; border-radius: 50%; background: #3fb950; flex: none; }
   .pane { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; }
   button { color: var(--text-main); cursor: pointer; font-size: 12px; }
   .strip {

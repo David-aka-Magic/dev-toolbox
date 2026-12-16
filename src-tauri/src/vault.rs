@@ -269,8 +269,11 @@ pub async fn vault_load(root: String) -> Result<VaultContents, String> {
 /// the same lines, the page's text is saved and the file's is kept beside it as
 /// "Note (conflict from a sync).md". Gives back the text saved.
 #[tauri::command]
-pub async fn vault_write_note(root: String, path: String, content: String, expected: Option<String>) -> Result<String, String> {
-    blocking(move || save_merging(&root, &path, content, expected)).await
+pub async fn vault_write_note(app: tauri::AppHandle, root: String, path: String, content: String, expected: Option<String>) -> Result<String, String> {
+    let saved_path = path.clone();
+    let saved = blocking(move || save_merging(&root, &path, content, expected)).await?;
+    crate::team_sync::note_saved(&app, &saved_path);
+    Ok(saved)
 }
 
 fn save_merging(root: &str, path: &str, content: String, expected: Option<String>) -> Result<String, String> {

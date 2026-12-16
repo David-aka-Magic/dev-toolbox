@@ -343,6 +343,25 @@ export async function forgetServer(): Promise<void> {
 /** Sync states in which the sign-in may have changed, so `teamStatus` is checked again. */
 const RECHECK: SyncState[] = ['signedOut', 'offline', 'problem'];
 
+/**
+ * Who else has each note of a shared Vault node open, by its path in the vault,
+ * as the team server's live connection says. Empty while it isn't connected.
+ */
+export const notePresence = writable<Record<string, string[]>>({});
+
+/** "Sam has this note open too", "Sam and Alex have…", for the top of a note. Empty for nobody. */
+export function presenceText(names: string[]): string {
+  const unique = [...new Set(names)];
+  if (!unique.length) return '';
+  const who =
+    unique.length === 1
+      ? unique[0]
+      : unique.length <= 3
+        ? `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`
+        : `${unique.slice(0, 2).join(', ')} and ${unique.length - 2} others`;
+  return `${who} ${unique.length === 1 ? 'has' : 'have'} this note open too`;
+}
+
 /** A Gantt task someone else assigned to this account, as team_notify.rs finds them in a sync. */
 export interface AssignedTask {
   project: string;
@@ -458,6 +477,8 @@ export function watchTeamServer(): () => void {
     }),
     // Someone assigned a task in a shared Gantt chart to this account.
     listen<AssignedTask[]>('team-task-assigned', ({ payload }) => tellAssigned(payload)),
+    // Who else has which note of a shared Vault node open (team_live.rs).
+    listen<Record<string, string[]>>('vault-presence', ({ payload }) => notePresence.set(payload)),
     // Notes of linked Vault nodes that came from the server were written to their files.
     listen('vault-synced', () => {
       if (get(vaultRoot)) loadVault().catch((e) => console.error('Could not reload the vault after a sync:', e));

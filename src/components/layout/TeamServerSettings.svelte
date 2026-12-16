@@ -203,7 +203,7 @@
     {#if syncText}<p class="hint" class:error={$syncStatus.state === 'problem'}>{syncText}</p>{/if}
     <p class="hint">
       Projects, saved commands and Gantt charts sync between your computers: changes go to the server a few seconds after you make them, and changes
-      from your other computers come in every half minute and when this window comes back into focus.
+      from your other computers come in a moment after they're sent (or every half minute, if the server's live connection can't be made).
       Snippets, API collections, SQL connections, the Planner and sticky notes stay on this computer for now.
       A project can be shared from its window, with its Gantt charts.
     </p>

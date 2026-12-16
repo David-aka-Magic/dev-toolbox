@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use sqlx::PgPool;
 
 use crate::auth::{new_readable_code, LoginLimiter};
+use crate::live::Live;
 use crate::mail::Mailer;
 
 /// What every request handler can reach. Cheap to clone.
@@ -14,6 +15,8 @@ pub struct AppState {
     pub login_limiter: Arc<LoginLimiter>,
     /// Sends invite emails, when the host gave mail settings (mail.rs).
     pub mailer: Option<Arc<Mailer>>,
+    /// The apps connected for live updates (live.rs).
+    pub live: Arc<Live>,
 }
 
 impl AppState {
@@ -34,6 +37,7 @@ impl AppState {
             setup_code: Arc::new(Mutex::new(setup_code)),
             login_limiter: Arc::new(LoginLimiter::new()),
             mailer: mailer.map(Arc::new),
+            live: Arc::default(),
         })
     }
 
@@ -44,6 +48,7 @@ impl AppState {
             setup_code: Arc::new(Mutex::new(None)),
             login_limiter: Arc::new(LoginLimiter::new()),
             mailer: mailer.map(Arc::new),
+            live: Arc::default(),
         }
     }
 }

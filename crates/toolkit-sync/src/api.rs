@@ -360,3 +360,43 @@ pub struct ExportedItem {
     #[serde(flatten)]
     pub item: crate::Item,
 }
+
+// ---------- Live updates ----------
+
+/// What the server says over the WebSocket at `GET /api/live`. Each is a JSON
+/// text message, like `{"type":"changed","project_id":"..."}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LiveMessage {
+    /// Someone else's changes to the project were saved: pull it. The changes
+    /// themselves come by `GET /api/sync/pull`, as always.
+    Changed { project_id: String },
+    /// Who has which of the project's Vault notes open now, sent when that
+    /// changes and when connecting. The whole list for the project each time.
+    Presence { project_id: String, notes: Vec<NoteViewers> },
+}
+
+/// The people who have one note open, by username, each once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoteViewers {
+    /// The note's row ID in `vault_notes`, which is the same on every computer.
+    pub note_id: String,
+    pub usernames: Vec<String>,
+}
+
+/// What the app says over the WebSocket.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LiveRequest {
+    /// The notes open on this computer now, replacing what it said before.
+    Open { notes: Vec<OpenNote> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct OpenNote {
+    pub project_id: String,
+    pub note_id: String,
+}
+
+/// The most open notes one connection is listened to about.
+pub const MAX_OPEN_NOTES: usize = 50;

@@ -18,6 +18,7 @@
 //! `vault-sync-pictures` with the notes newly left out for a picture in their text.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -45,6 +46,8 @@ const PULL_EVERY: Duration = Duration::from_secs(30);
 /// How often while a note in a shared Vault node is open, so two people
 /// editing it see each other's changes within seconds.
 const PULL_EVERY_LIVE: Duration = Duration::from_secs(5);
+// While the live connection is up (team_live), the server says when there's
+// something to pull, so PULL_EVERY is only a safety net.
 /// About how many bytes of changes to send in one push. Vault notes make
 /// changes big; the server takes up to 16 MB.
 const PUSH_BYTES: usize = 4 * 1024 * 1024;
@@ -105,6 +108,20 @@ struct Shared {
     me: Mutex<Option<String>>,
     /// The notes last said to be left out for having a picture in their text.
     with_pictures: Mutex<Vec<String>>,
+    /// The next round should pull too, not only send.
+    pull_wanted: AtomicBool,
+    /// The live connection to the server is up (team_live).
+    live_connected: AtomicBool,
+    /// Rings when the open notes change, for team_live to tell the server.
+    opened: Notify,
+}
+
+impl Shared {
+    /// A round now, sending and pulling.
+    fn wake_pull(&self) {
+        self.pull_wanted.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+    }
 }
 
 /// The sync loop's state, managed by Tauri.
@@ -125,7 +142,43 @@ impl TeamSync {
     }
 
     pub(crate) fn wake(&self) {
+        self.0.wake_pull();
+    }
+
+    /// Sends what changed here now, without pulling, such as a note just saved.
+    pub(crate) fn push_soon(&self) {
         self.0.wake.notify_one();
+    }
+
+    /// The server's URL, as the page set it.
+    pub(crate) fn url(&self) -> Option<String> {
+        self.0.url.lock().unwrap().clone()
+    }
+
+    /// The notes open in the Vault, by path in the vault.
+    pub(crate) fn open_notes(&self) -> Vec<String> {
+        self.0.open_notes.lock().unwrap().clone()
+    }
+
+    /// Rings when the open notes change.
+    pub(crate) fn opened(&self) -> &Notify {
+        &self.0.opened
+    }
+
+    pub(crate) fn set_live(&self, up: bool) {
+        self.0.live_connected.store(up, Ordering::SeqCst);
+    }
+}
+
+/// A note was saved in the Vault: if it's in a node that syncs with a shared
+/// project, it's sent now instead of at the next look.
+pub(crate) fn note_saved(app: &AppHandle, path: &str) {
+    let shared = {
+        let conn = app.state::<ProjectDb>().inner().0.lock().unwrap();
+        vault_sync::open_in_shared(&conn, &[path.to_string()]).unwrap_or(false)
+    };
+    if shared {
+        app.state::<TeamSync>().push_soon();
     }
 }
 
@@ -144,7 +197,7 @@ pub fn team_sync_set_server(sync: tauri::State<'_, TeamSync>, url: Option<String
     let mut current = sync.0.url.lock().unwrap();
     if *current != url {
         *current = url;
-        sync.0.wake.notify_one();
+        sync.0.wake_pull();
     }
     Ok(())
 }
@@ -154,7 +207,7 @@ pub fn team_sync_set_server(sync: tauri::State<'_, TeamSync>, url: Option<String
 #[tauri::command]
 pub fn team_sync_set_vault(sync: tauri::State<'_, TeamSync>, root: Option<String>) {
     *sync.0.vault.lock().unwrap() = root.filter(|r| !r.trim().is_empty()).map(Into::into);
-    sync.0.wake.notify_one();
+    sync.0.wake_pull();
 }
 
 /// The notes open in the Vault. While one of them is in a shared node, changes
@@ -162,6 +215,7 @@ pub fn team_sync_set_vault(sync: tauri::State<'_, TeamSync>, root: Option<String
 #[tauri::command]
 pub fn team_sync_open_notes(sync: tauri::State<'_, TeamSync>, paths: Vec<String>) {
     *sync.0.open_notes.lock().unwrap() = paths;
+    sync.0.opened.notify_one();
 }
 
 /// The folders of the vault whose notes sync, and whether each is shared.
@@ -174,7 +228,7 @@ pub fn team_vault_folders(app: AppHandle) -> Result<Vec<vault_sync::SyncedFolder
 /// Sync now, such as when the window comes back into focus or after signing in.
 #[tauri::command]
 pub fn team_sync_now(sync: tauri::State<'_, TeamSync>) {
-    sync.0.wake.notify_one();
+    sync.0.wake_pull();
 }
 
 #[tauri::command]
@@ -235,10 +289,10 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
     // before trying again, instead of every few seconds.
     let mut stuck = false;
     loop {
-        let woken = tokio::select! {
-            _ = shared.wake.notified() => true,
-            _ = tokio::time::sleep(LOOK_EVERY) => false,
-        };
+        tokio::select! {
+            _ = shared.wake.notified() => {}
+            _ = tokio::time::sleep(LOOK_EVERY) => {}
+        }
         let Some(url) = shared.url.lock().unwrap().clone() else {
             update(&app, &shared, SyncStatus::default());
             continue;
@@ -248,7 +302,7 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
             let _turn = shared.turn.lock().await;
             reconcile_vault(&app, &shared);
         }
-        let pull = woken || Instant::now() >= next_pull;
+        let pull = shared.pull_wanted.swap(false, Ordering::SeqCst) || Instant::now() >= next_pull;
         let pending = count_pending(&app).unwrap_or(0);
         if !pull && (stuck || pending == 0) {
             // Nothing to do now, but the count of what's waiting can change.
@@ -258,7 +312,8 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
             continue;
         }
         if pull {
-            next_pull = Instant::now() + if live(&app, &shared) { PULL_EVERY_LIVE } else { PULL_EVERY };
+            let connected = shared.live_connected.load(Ordering::SeqCst);
+            next_pull = Instant::now() + if !connected && live(&app, &shared) { PULL_EVERY_LIVE } else { PULL_EVERY };
         }
 
         let last_synced = shared.status.lock().unwrap().last_synced;
@@ -575,7 +630,7 @@ fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Two computers' projects.db syncing through a real toolkit-server. Skipped
     //! unless TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD are set,
     //! such as `http://localhost:8787`, `test` and `dev-toolbox` for the Docker one.
@@ -585,7 +640,7 @@ mod tests {
     use crate::project_db;
     use toolkit_sync::api::{LoginRequest, SessionResponse};
 
-    async fn sign_in() -> Option<(String, SessionResponse)> {
+    pub(crate) async fn sign_in() -> Option<(String, SessionResponse)> {
         let url = std::env::var("TEAM_SERVER_URL").ok()?;
         let body = LoginRequest {
             username: std::env::var("TEAM_SERVER_USER").ok()?,

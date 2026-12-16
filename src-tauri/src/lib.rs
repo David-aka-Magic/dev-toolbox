@@ -12,6 +12,7 @@ mod project_db;
 mod local_data;
 mod sync_track;
 mod team_history;
+mod team_live;
 mod team_notify;
 mod team_share;
 mod sync_store;
@@ -136,6 +137,7 @@ pub fn run() {
             // Syncs projects.db with the team server once the page names one.
             let team_sync = team_sync::TeamSync::default();
             app.manage(team_sync.clone());
+            team_live::start(app.handle().clone(), team_sync.clone());
             team_sync::start(app.handle().clone(), team_sync);
 
             let data_path = data_dir.join("toolkit.db");

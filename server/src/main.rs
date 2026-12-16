@@ -9,6 +9,7 @@
 mod accounts;
 mod auth;
 mod error;
+mod live;
 mod mail;
 mod routes;
 mod sharing;

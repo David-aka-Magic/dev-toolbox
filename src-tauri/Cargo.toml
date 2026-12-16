@@ -36,6 +36,8 @@ tokio-postgres = "0.7"
 postgres-native-tls = "0.5"
 native-tls = "0.2"
 futures-util = "0.3"
+# The live connection to a team server (team_live.rs).
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 keyring = { version = "3", features = ["windows-native"] }
 chrono = "0.4"
 # Zips the Vault for its daily backups.

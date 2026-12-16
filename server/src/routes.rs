@@ -1,6 +1,8 @@
 //! The HTTP API. Every body is JSON; the shapes are in `toolkit_sync::api`.
 
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{DefaultBodyLimit, State};
+use axum::response::Response;
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -29,6 +31,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sync/push", post(push).layer(DefaultBodyLimit::max(PUSH_LIMIT)))
         .route("/api/sync/pull", get(pull))
         .route("/api/sync/history", get(history))
+        .route("/api/live", get(live))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/import", post(import_project).layer(DefaultBodyLimit::max(IMPORT_LIMIT)))
         .route("/api/projects/{id}", delete(delete_project))
@@ -140,7 +143,21 @@ const PUSH_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Sends changes to rows of a project. See `sync::push`.
 async fn push(State(state): State<AppState>, auth: AuthUser, Body(req): Body<PushRequest>) -> Result<Json<PushResponse>, AppError> {
-    Ok(Json(sync::push(&state.db, auth.user_id, req).await?))
+    let project_id = req.project_id.clone();
+    let changed = !req.changes.is_empty();
+    let answer = sync::push(&state.db, auth.user_id, req).await?;
+    if changed {
+        state.live.changed(&project_id, Some(auth.session_id));
+    }
+    Ok(Json(answer))
+}
+
+/// The WebSocket for live updates. See live.rs.
+async fn live(State(state): State<AppState>, auth: AuthUser, upgrade: WebSocketUpgrade) -> Result<Response, AppError> {
+    let username = get_user(&state.db, auth.user_id).await?.username;
+    Ok(upgrade.on_upgrade(move |socket| async move {
+        crate::live::serve(&state.live, state.db.clone(), auth.session_id, username, socket).await;
+    }))
 }
 
 /// Fetches the rows of a project changed since the last pull. See `sync::pull`.
@@ -239,6 +256,8 @@ async fn change_role(
     Body(req): Body<ChangeRoleRequest>,
 ) -> Result<StatusCode, AppError> {
     sharing::change_role(&state.db, auth.user_id, &id, user_id, req.role).await?;
+    // Their app hears sooner that it's a viewer now, or no longer one.
+    state.live.changed(&id, None);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -249,6 +268,7 @@ async fn remove_member(
     Path((id, user_id)): Path<(String, uuid::Uuid)>,
 ) -> Result<StatusCode, AppError> {
     sharing::remove_member(&state.db, auth.user_id, &id, user_id).await?;
+    state.live.changed(&id, None);
     Ok(StatusCode::NO_CONTENT)
 }
 

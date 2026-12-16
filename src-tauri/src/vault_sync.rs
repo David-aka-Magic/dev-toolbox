@@ -423,6 +423,48 @@ pub fn open_in_shared(conn: &Connection, open: &[String]) -> rusqlite::Result<bo
     Ok(false)
 }
 
+/// The notes among `open`, paths in the vault, that are in a node linked to a
+/// shared project, as (shared project, note ID): what the server is told is
+/// open, for "Sam has this note open".
+pub fn shared_note_ids(conn: &Connection, open: &[String]) -> rusqlite::Result<Vec<(String, String)>> {
+    let folders: Vec<(String, String, String)> = conn
+        .prepare(
+            "SELECT f.path, f.link_id, l.project_id FROM vault_folders f JOIN project_links l ON l.id = f.link_id
+              WHERE l.kind = 'vault-node'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut found = Vec::new();
+    for (folder, link, project) in folders {
+        let space = sync_store::space_of(conn, &project)?;
+        if space == PERSONAL {
+            continue;
+        }
+        let prefix = format!("{folder}/");
+        for path in open.iter().filter_map(|p| p.strip_prefix(&prefix)) {
+            found.push((space.clone(), note_id(&link, path)));
+        }
+    }
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// Where notes are in the vault on this computer, by note ID. Notes whose node
+/// has no folder here yet are left out.
+pub fn note_paths(conn: &Connection, ids: &[&str]) -> rusqlite::Result<HashMap<String, String>> {
+    let mut paths = HashMap::new();
+    let mut find = conn.prepare(
+        "SELECT f.path || '/' || n.path FROM vault_notes n JOIN vault_folders f ON f.link_id = n.link_id WHERE n.id = ?1",
+    )?;
+    for id in ids {
+        if let Some(path) = find.query_row([id], |r| r.get::<_, String>(0)).optional()? {
+            paths.insert(id.to_string(), path);
+        }
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     //! Computers with a projects.db and a vault folder each, syncing a linked
@@ -660,6 +702,32 @@ mod tests {
         owner.sync(&mut server);
         assert_eq!(owner.read("Team/my own.md"), None);
         assert_eq!(owner.read("Team (synced)/my own.md"), None);
+    }
+
+    #[test]
+    fn an_open_note_has_the_same_id_on_both_computers_wherever_its_folder_is() {
+        let mut server = Server::default();
+        let (mut owner, mut friend) = (Pc::new("sam"), Pc::new("alex"));
+        shared(&mut owner, &mut friend);
+        friend.write("Team/my own.md", "alex's private note\n");
+        owner.sync(&mut server);
+        friend.sync(&mut server);
+        friend.sync(&mut server);
+        let open = |pc: &Pc, path: &str| shared_note_ids(&pc.db, &[path.to_string(), "Elsewhere/private.md".into()]).unwrap();
+        let mine = open(&owner, "Team/ideas/later.md");
+        let theirs = open(&friend, "Team (synced)/ideas/later.md");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine, theirs);
+        assert_eq!(mine[0].0, "s1");
+        // And back to where it is on each computer.
+        let id = mine[0].1.as_str();
+        assert_eq!(note_paths(&friend.db, &[id]).unwrap()[id], "Team (synced)/ideas/later.md");
+        assert_eq!(note_paths(&owner.db, &[id]).unwrap()[id], "Team/ideas/later.md");
+        // A node that only syncs between your own computers says nothing.
+        let solo = Pc::new("me");
+        team(&solo);
+        reconcile(&solo.db, &solo.vault, &[], "me").unwrap();
+        assert!(shared_note_ids(&solo.db, &["Team/plan.md".into()]).unwrap().is_empty());
     }
 
     #[test]
