@@ -365,6 +365,7 @@ pub fn project_link(
         match kind.as_str() {
             "gantt" => crate::team_sync::share_chart(&app, &target, &space).map_err(|e| e.to_string())?,
             "command" => crate::team_sync::share_command(&app, &target, &space).map_err(|e| e.to_string())?,
+            "snippet" => crate::team_sync::share_snippet(&app, &target, &space).map_err(|e| e.to_string())?,
             _ => {}
         }
     }

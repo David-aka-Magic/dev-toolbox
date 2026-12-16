@@ -202,10 +202,10 @@
     </div>
     {#if syncText}<p class="hint" class:error={$syncStatus.state === 'problem'}>{syncText}</p>{/if}
     <p class="hint">
-      Projects, saved commands, Gantt charts and the Planner sync between your computers: changes go to the server a few seconds after you make them, and changes
+      Projects, saved commands, snippets, Gantt charts and the Planner sync between your computers: changes go to the server a few seconds after you make them, and changes
       from your other computers come in a moment after they're sent (or every half minute, if the server's live connection can't be made).
-      Snippets, API collections, SQL connections and sticky notes stay on this computer for now.
-      A project can be shared from its window, with its Gantt charts.
+      API collections, SQL connections and sticky notes stay on this computer for now.
+      A project can be shared from its window, with its Gantt charts, saved commands and snippets.
     </p>
     <Checkbox label="Windows notification when someone assigns me a task" bind:checked={$settings.teamAssignedNotifications} />
     <p class="hint">

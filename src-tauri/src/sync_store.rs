@@ -113,19 +113,33 @@ pub const PROJECT_TABLES: &[Table] = &[
     },
 ];
 
-/// What syncs of toolkit.db: the saved commands beside the terminal. Each is
-/// its own root, like a Gantt chart: linked to a shared project, it joins it.
-pub const TOOLKIT_TABLES: &[Table] = &[Table {
-    kind: "saved_commands",
-    name: "items",
-    scope: Some(("kind", "command")),
-    columns: &["position", "data"],
-    json: &["data"],
-    parents: &[],
-    unique: &[],
-    root: Some("id"),
-    text: &[],
-}];
+/// What syncs of toolkit.db: the saved commands beside the terminal, and the
+/// snippets. Each is its own root, like a Gantt chart: linked to a shared
+/// project, it joins it. The rest of toolkit.db's lists stay on the computer.
+pub const TOOLKIT_TABLES: &[Table] = &[
+    Table {
+        kind: "saved_commands",
+        name: "items",
+        scope: Some(("kind", "command")),
+        columns: &["position", "data"],
+        json: &["data"],
+        parents: &[],
+        unique: &[],
+        root: Some("id"),
+        text: &[],
+    },
+    Table {
+        kind: "snippets",
+        name: "items",
+        scope: Some(("kind", "snippet")),
+        columns: &["position", "data"],
+        json: &["data"],
+        parents: &[],
+        unique: &[],
+        root: Some("id"),
+        text: &[],
+    },
+];
 
 /// The tables of gantt.db, parents first.
 pub const GANTT_TABLES: &[Table] = &[
@@ -559,7 +573,7 @@ pub fn move_root(conn: &Connection, tables: &[Table], root: &str, space: &str) -
 
 /// Moves a project that was just shared on the server to sync with it there:
 /// the project and its links in projects.db, the Gantt charts linked to it in
-/// gantt.db and the saved commands linked to it in toolkit.db. The project's
+/// gantt.db and the saved commands and snippets linked to it in toolkit.db. The project's
 /// ID is the shared project's.
 pub fn share_project(projects: &Connection, gantt: &Connection, toolkit: &Connection, project_id: &str) -> Result<()> {
     prepare(projects)?;
@@ -575,6 +589,22 @@ pub fn share_project(projects: &Connection, gantt: &Connection, toolkit: &Connec
     }
     for command in linked("command")? {
         share_command(toolkit, &command, project_id)?;
+    }
+    for snippet in linked("snippet")? {
+        share_snippet(toolkit, &snippet, project_id)?;
+    }
+    Ok(())
+}
+
+/// Moves a snippet into a shared project, when it's here and still in the
+/// personal space, as for a saved command. A snippet is only text to copy, so
+/// there's nothing to approve.
+pub fn share_snippet(toolkit: &Connection, snippet: &str, space: &str) -> Result<()> {
+    prepare(toolkit)?;
+    let here: bool =
+        toolkit.query_row("SELECT EXISTS (SELECT 1 FROM items WHERE kind = 'snippet' AND id = ?1)", [snippet], |r| r.get(0))?;
+    if here && space_of(toolkit, snippet)? == PERSONAL {
+        move_root(toolkit, TOOLKIT_TABLES, snippet, space)?;
     }
     Ok(())
 }
@@ -607,7 +637,7 @@ pub fn share_chart(gantt: &Connection, chart: &str, space: &str) -> Result<()> {
 
 /// Moves everything in a shared project back to the personal space, after its
 /// owner deleted it from the server to stop sharing it: the project, its links,
-/// its Gantt charts and its saved commands, with what others added, stay here
+/// its Gantt charts, saved commands and snippets, with what others added, stay here
 /// and sync with the personal space again.
 pub fn unshare(projects: &Connection, gantt: &Connection, toolkit: &Connection, space: &str) -> Result<()> {
     for (conn, tables) in [(projects, PROJECT_TABLES), (gantt, GANTT_TABLES), (toolkit, TOOLKIT_TABLES)] {
@@ -1801,7 +1831,7 @@ pub(crate) mod tests {
 
     // ---------- toolkit.db ----------
 
-    /// A computer's toolkit.db, where only the saved commands sync.
+    /// A computer's toolkit.db, where the saved commands and snippets sync.
     struct Toolkit(Connection);
 
     impl Toolkit {
@@ -1858,38 +1888,44 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn saved_commands_sync_and_other_lists_dont() {
+    fn saved_commands_and_snippets_sync_and_other_lists_dont() {
         let mut server = Server::default();
         let (mut desk, laptop) = (Toolkit::new(), Toolkit::new());
         desk.save("command", &[command("c1", "Build", "cargo build"), command("c2", "Test", "cargo test")], &[]);
-        desk.save("snippet", &[serde_json::json!({ "id": "s1", "code": "fn main() {}" })], &[]);
-        assert_eq!(desk.pending(), 2);
+        desk.save("snippet", &[serde_json::json!({ "id": "s1", "title": "Main", "code": "fn main() {}", "tags": ["rust"] })], &[]);
+        desk.save("api-collection", &[serde_json::json!({ "id": "a1", "name": "With a token in it" })], &[]);
+        assert_eq!(desk.pending(), 3);
 
         desk.sync(&mut server);
         laptop.sync(&mut server);
         assert_eq!(laptop.list("command"), desk.list("command"));
-        assert!(laptop.list("snippet").is_empty());
-        assert_eq!(server.items.len(), 2);
-        // The command goes to the server as JSON, not as text.
+        assert_eq!(laptop.list("snippet"), desk.list("snippet"));
+        assert!(laptop.list("api-collection").is_empty());
+        assert_eq!(server.items.len(), 3);
+        // They go to the server as JSON, not as text.
         assert_eq!(server.items[&("saved_commands".into(), "c1".into())].0.fields["data"]["command"], "cargo build");
+        assert_eq!(server.items[&("snippets".into(), "s1".into())].0.fields["data"]["code"], "fn main() {}");
         assert_eq!((desk.pending(), laptop.pending()), (0, 0));
     }
 
     #[test]
-    fn a_deleted_saved_command_goes_everywhere_and_a_deleted_snippet_stays_here() {
+    fn deleted_commands_and_snippets_go_everywhere_and_other_lists_stay_here() {
         let mut server = Server::default();
         let (mut desk, laptop) = (Toolkit::new(), Toolkit::new());
         desk.save("command", &[command("c1", "Build", "cargo build"), command("c2", "Test", "cargo test")], &[]);
-        desk.save("snippet", &[serde_json::json!({ "id": "s1", "code": "x" })], &[]);
+        desk.save("snippet", &[serde_json::json!({ "id": "s1", "code": "x" }), serde_json::json!({ "id": "s2", "code": "y" })], &[]);
+        desk.save("api-collection", &[serde_json::json!({ "id": "a1", "name": "Local" })], &[]);
         desk.sync(&mut server);
         laptop.sync(&mut server);
 
         desk.save("command", &[command("c2", "Test", "cargo test")], &["c1"]);
-        desk.save("snippet", &[], &["s1"]);
-        assert_eq!(desk.pending(), 2, "one command changed place and one is gone; the snippet doesn't count");
+        desk.save("snippet", &[serde_json::json!({ "id": "s2", "code": "y" })], &["s1"]);
+        desk.save("api-collection", &[], &["a1"]);
+        assert_eq!(desk.pending(), 4, "a command and a snippet each changed place and one of each is gone; the collection doesn't count");
         desk.sync(&mut server);
         laptop.sync(&mut server);
         assert_eq!(laptop.list("command"), [command("c2", "Test", "cargo test")]);
+        assert_eq!(laptop.list("snippet"), [serde_json::json!({ "id": "s2", "code": "y" })]);
         assert_eq!((desk.pending(), laptop.pending()), (0, 0));
     }
 
@@ -2505,6 +2541,39 @@ pub(crate) mod tests {
         assert_eq!(desk.commands(), ["cargo build"]);
         assert_eq!(desk.asks("c1"), None);
         assert_eq!(desk.pending(), 0);
+    }
+
+    #[test]
+    fn a_snippet_linked_to_a_shared_project_goes_to_the_others_and_stays_after_unlinking() {
+        let mut cloud = Cloud::default();
+        let (mut desk, p) = launch(&mut cloud);
+        let snippet = |code: &str| crate::local_data::Placed { id: "s1".into(), position: 0, data: serde_json::json!({ "id": "s1", "code": code }) };
+        crate::local_data::write(&mut desk.toolkit, "snippet", &[snippet("docker compose up -d")], &[]).unwrap();
+        project_db::link(&desk.projects, &p, "snippet", "s1", "").unwrap();
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        assert_eq!(space_of(&desk.toolkit, "s1").unwrap(), p);
+        cloud.join(&p, "sam");
+        let mut friend = Desk::new("sam");
+        friend.sync(&mut cloud);
+        let codes = |d: &Desk| -> Vec<String> {
+            crate::local_data::list(&d.toolkit, "snippet").unwrap().into_iter().map(|i| i.data["code"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(codes(&friend), ["docker compose up -d"]);
+
+        // The friend's edit comes back to the owner.
+        crate::local_data::write(&mut friend.toolkit, "snippet", &[snippet("docker compose up -d --build")], &[]).unwrap();
+        friend.sync(&mut cloud);
+        desk.sync(&mut cloud);
+        assert_eq!(codes(&desk), ["docker compose up -d --build"]);
+
+        // Unlinked, it stays shared, like a chart or a command.
+        let link: String = desk.projects.query_row("SELECT id FROM project_links WHERE kind = 'snippet'", [], |r| r.get(0)).unwrap();
+        project_db::unlink(&desk.projects, &link).unwrap();
+        desk.sync(&mut cloud);
+        friend.sync(&mut cloud);
+        assert_eq!(codes(&friend), ["docker compose up -d --build"]);
+        assert_eq!((desk.pending(), friend.pending()), (0, 0));
     }
 
     #[test]

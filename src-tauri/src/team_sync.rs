@@ -259,6 +259,14 @@ pub(crate) fn share_command(app: &AppHandle, command: &str, space: &str) -> rusq
     sync_store::share_command(&app.state::<LocalData>().inner().0.lock().unwrap(), command, space)
 }
 
+/// Moves a snippet into a shared project: see `sync_store::share_snippet`.
+pub(crate) fn share_snippet(app: &AppHandle, snippet: &str, space: &str) -> rusqlite::Result<()> {
+    if viewer_in(app, space) {
+        return Ok(());
+    }
+    sync_store::share_snippet(&app.state::<LocalData>().inner().0.lock().unwrap(), snippet, space)
+}
+
 // ---------- The loop ----------
 
 /// Why a round stopped.
@@ -805,7 +813,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn saved_commands_sync_through_the_server() {
+    async fn saved_commands_and_snippets_sync_through_the_server() {
         let Some((url, session)) = sign_in().await else {
             eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
             return;
@@ -825,15 +833,24 @@ pub(crate) mod tests {
         let command = serde_json::json!({ "id": id, "name": "Test", "command": "echo synced", "run": false });
         let placed = crate::local_data::Placed { id: id.clone(), position: 0, data: command.clone() };
         crate::local_data::write(&mut desk.lock().unwrap(), "command", &[placed], &[]).unwrap();
+        let snippet = serde_json::json!({ "id": id, "title": "Test", "language": "bash", "code": "echo synced", "tags": [] });
+        let placed = crate::local_data::Placed { id: id.clone(), position: 0, data: snippet.clone() };
+        crate::local_data::write(&mut desk.lock().unwrap(), "snippet", &[placed], &[]).unwrap();
         assert!(sync(&desk).await.is_ok());
         assert!(sync(&laptop).await.is_ok());
         let on_laptop = crate::local_data::list(&laptop.lock().unwrap(), "command").unwrap();
         assert!(on_laptop.iter().any(|item| item.data == command));
+        let on_laptop = crate::local_data::list(&laptop.lock().unwrap(), "snippet").unwrap();
+        assert!(on_laptop.iter().any(|item| item.data == snippet));
 
-        crate::local_data::write(&mut laptop.lock().unwrap(), "command", &[], std::slice::from_ref(&id)).unwrap();
+        for kind in ["command", "snippet"] {
+            crate::local_data::write(&mut laptop.lock().unwrap(), kind, &[], std::slice::from_ref(&id)).unwrap();
+        }
         assert!(sync(&laptop).await.is_ok());
         assert!(sync(&desk).await.is_ok());
-        assert!(!crate::local_data::list(&desk.lock().unwrap(), "command").unwrap().iter().any(|item| item.id == id));
+        for kind in ["command", "snippet"] {
+            assert!(!crate::local_data::list(&desk.lock().unwrap(), kind).unwrap().iter().any(|item| item.id == id));
+        }
         for db in [&desk, &laptop] {
             assert_eq!(sync_store::pending(&db.lock().unwrap(), TOOLKIT_TABLES).unwrap(), 0);
         }

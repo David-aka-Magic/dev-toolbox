@@ -205,7 +205,7 @@ Ticked items are done.
 **Phase 4: syncing the rest.**
 Order decided December 2026: the Planner, then snippets, then sticky notes. SQL connections and API collections and environments wait for encrypted secrets, since they hold passwords and tokens.
 - [x] The Planner: events, task lists, tasks and time blocks (`PLANNER_TABLES` in sync_store), between the account's own computers only (`root: None`). Its tables were already tracked (Phase 0), so it joined `team_sync::databases` like Gantt, and the server needed nothing new. No table names another as a parent: a task's list, or a time block's event or task, can be gone, and the Planner already shows those without it (deleting a list clears its tasks' `list_id`, which syncs as a change to each task). The page reloads what it has loaded on `planner-changed`, and the Vault's day fetches again. Reminders fire on every computer that has the app open.
-- [ ] Snippets, between your own computers, and later with a shared project like saved commands.
+- [x] Snippets, between your own computers and with a shared project, like saved commands. A second `Table` over toolkit.db's `items`, scoped to `kind = 'snippet'` and its own root, so linking one to a shared project moves it there (`sync_store::share_snippet`, also when the project is shared, and from `project_link`), and an unlinked one stays shared. A snippet is one JSON field, so the later edit wins as a whole; there's nothing to approve, since a snippet isn't run. The page needed nothing: saved lists already reload on `saved-data-changed`.
 - [ ] Sticky notes: text, color, size and stacks. Where a note is on screen, popped-out windows and "always on top" stay per computer.
 - [ ] Settings that should follow you, if they're missed.
 
