@@ -388,8 +388,38 @@ pub fn spaces(conn: &Connection) -> Result<Vec<String>> {
 /// Notes that a root's rows sync with a shared project that already has them,
 /// or will send them: they aren't sent from here. For a project that's shared
 /// from another computer. A root already in a shared project stays there.
-pub fn assign(conn: &Connection, root: &str, space: &str) -> Result<()> {
-    conn.execute("INSERT INTO sync_space (root, space) VALUES (?1, ?2) ON CONFLICT (root) DO NOTHING", params![root, space])?;
+pub fn assign(conn: &Connection, tables: &[Table], root: &str, space: &str) -> Result<()> {
+    if space_of(conn, root)? != PERSONAL {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    claim(&tx, tables, root, space)?;
+    tx.commit()
+}
+
+/// Takes a root that's in the personal space here into a shared project,
+/// because the server has it there. Copies of its rows that this computer sent
+/// to the personal space are deleted there, as when a project is shared from
+/// here, or they'd stay behind for good, as after moving to another server and
+/// syncing before joining the project again. The rows aren't sent again: the
+/// shared project has them.
+fn claim(conn: &Connection, tables: &[Table], root: &str, space: &str) -> Result<()> {
+    for table in tables {
+        let Some(column) = table.root else { continue };
+        let ids: Vec<String> = conn
+            .prepare(&format!("SELECT id FROM {} WHERE {column} = ?1 AND {}", table.name, table.scope_sql()))?
+            .query_map([root], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        for id in &ids {
+            if shadow(conn, table, PERSONAL, id)?.is_some_and(|s| !s.deleted) {
+                conn.execute(
+                    "INSERT OR REPLACE INTO sync_moved (space, tbl, row_key, moved_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![PERSONAL, table.kind, id, now_ms()],
+                )?;
+            }
+        }
+    }
+    conn.execute("INSERT OR REPLACE INTO sync_space (root, space) VALUES (?1, ?2)", params![root, space])?;
     Ok(())
 }
 
@@ -997,7 +1027,7 @@ pub fn settle(conn: &Connection, tables: &[Table], space: &str, sent: &[Sent], r
 /// rows when its old copies in the personal space are deleted there. A root
 /// coming from a shared project that this computer has only in its personal
 /// space joins that project, which happens when it was shared from another computer.
-fn belongs(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> Result<bool> {
+fn belongs(conn: &Connection, tables: &[Table], table: &Table, space: &str, item: &SyncedItem) -> Result<bool> {
     if table.root.is_none() {
         return Ok(space == PERSONAL);
     }
@@ -1014,7 +1044,7 @@ fn belongs(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> 
         return Ok(true);
     }
     if current == PERSONAL && space != PERSONAL && table.root == Some("id") && !item.deleted {
-        conn.execute("INSERT OR REPLACE INTO sync_space (root, space) VALUES (?1, ?2)", params![root, space])?;
+        claim(conn, tables, &root, space)?;
         return Ok(true);
     }
     Ok(false)
@@ -1054,7 +1084,7 @@ pub fn absorb(conn: &Connection, tables: &[Table], space: &str, items: &[SyncedI
     let mut changed = 0;
     let mut waiting: Vec<(&Table, &SyncedItem)> = Vec::new();
     for (table, item) in known {
-        if !belongs(&tx, table, space, item)? {
+        if !belongs(&tx, tables, table, space, item)? {
             set_shadow(&tx, table, space, item)?;
             continue;
         }
@@ -1845,7 +1875,7 @@ mod tests {
             for (conn, tables) in [(&self.projects, PROJECT_TABLES), (&self.gantt, GANTT_TABLES), (&self.toolkit, TOOLKIT_TABLES)] {
                 if std::ptr::eq(tables, PROJECT_TABLES) {
                     for id in &shared {
-                        assign(conn, id, id).unwrap();
+                        assign(conn, tables, id, id).unwrap();
                     }
                 }
                 for space in spaces(conn).unwrap() {
@@ -1864,6 +1894,13 @@ mod tests {
                     absorb(conn, tables, space, &items, next).unwrap();
                 }
             }
+        }
+
+        /// Signs in to another server, or as another account there.
+        fn rebind(&self, account: &str) {
+            bind(&self.projects, PROJECT_TABLES, account).unwrap();
+            bind(&self.gantt, GANTT_TABLES, account).unwrap();
+            bind(&self.toolkit, TOOLKIT_TABLES, account).unwrap();
         }
 
         fn share(&self, cloud: &mut Cloud, project: &str) {
@@ -2246,6 +2283,58 @@ mod tests {
         laptop.sync(&mut cloud);
         assert_eq!(laptop.contents(), everything);
         assert_eq!(laptop.pending(), 0);
+    }
+
+    /// What importing an export does on the new server: the same rows at the
+    /// same versions, with the importer as the only member.
+    fn import(old: &Cloud, new: &mut Cloud, project: &str, owner: &'static str) {
+        let from = &old.spaces[project];
+        new.spaces.insert(project.into(), Server { items: from.items.clone(), seq: from.seq, ..Server::default() });
+        new.share(project, owner);
+    }
+
+    #[test]
+    fn a_project_moved_to_another_server_leaves_nothing_behind_in_personal_spaces() {
+        let mut old = Cloud::default();
+        let (desk, p) = launch(&mut old);
+        desk.share(&mut old, &p);
+        desk.sync(&mut old);
+        old.join(&p, "sam");
+        let friend = Desk::new("sam");
+        friend.sync(&mut old);
+        let (mine, theirs) = (desk.contents(), friend.contents());
+
+        // Both sign in to the new server and sync before the project is on it,
+        // so everything goes to their personal spaces there.
+        let mut new = Cloud::default();
+        desk.rebind("me@new");
+        friend.rebind("sam@new");
+        desk.sync(&mut new);
+        friend.sync(&mut new);
+        assert_eq!((new.rows("personal-me").len(), new.rows("personal-sam").len()), (10, 6));
+
+        // As team_import_project does it.
+        import(&old, &mut new, &p, "me");
+        share_project(&desk.projects, &desk.gantt, &desk.toolkit, &p).unwrap();
+        desk.sync(&mut new);
+        assert_eq!(desk.contents(), mine);
+        assert_eq!(desk.pending(), 0);
+        assert_eq!((new.rows(&p).len(), new.rows("personal-me").len()), (6, 4), "only Mine and My plan stay personal");
+
+        // Sam joins with a new invite: the copies sent to Sam's personal space go.
+        new.join(&p, "sam");
+        friend.sync(&mut new);
+        assert_eq!(friend.contents(), theirs);
+        assert_eq!(friend.pending(), 0);
+        assert_eq!(new.rows("personal-sam"), Vec::<String>::new());
+        assert_eq!(new.rows(&p).len(), 6);
+        assert_eq!(space_of(&friend.gantt, "g1").unwrap(), p);
+
+        // And edits carry on from there.
+        friend.gantt.execute("UPDATE gantt_tasks SET title = 'Wireframes' WHERE id = 'g1-t2'", []).unwrap();
+        friend.sync(&mut new);
+        desk.sync(&mut new);
+        assert_eq!(desk.contents().1[0], "Launch plan: Design, Wireframes");
     }
 
     #[test]

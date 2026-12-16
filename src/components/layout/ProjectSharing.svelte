@@ -5,10 +5,12 @@
   import {
     cancelInvite,
     createInvite,
+    exportProject,
     leaveSharedProject,
     listInvites,
     lastSeenText,
     listMembers,
+    peopleText,
     removeMember,
     setMemberRole,
     shareProject,
@@ -20,6 +22,7 @@
     type Role,
   } from '$lib/stores/teamServerStore';
   import { confirmAction } from '$lib/utils/confirmDialog';
+  import { save as saveDialog } from '@tauri-apps/plugin-dialog';
 
   interface Props {
     projectId: string;
@@ -41,6 +44,8 @@
   let copied = $state(false);
   let busy = $state(false);
   let error = $state('');
+  /** What the last export saved, shown under the buttons. */
+  let exported = $state('');
 
   async function load() {
     if (!shared) return;
@@ -146,6 +151,22 @@
     if (yes) await run(() => stopSharing(projectId));
   }
 
+  async function exportIt() {
+    const path = await saveDialog({
+      title: `Export "${projectName}"`,
+      filters: [{ name: 'Project export', extensions: ['json'] }],
+      defaultPath: `${projectName.replace(/[\\/:*?"<>|]/g, '-')}.json`,
+    });
+    if (!path) return;
+    exported = '';
+    await run(async () => {
+      const moved = await exportProject(projectId, path);
+      const rows = `${moved.rows} ${moved.rows === 1 ? 'row' : 'rows'}`;
+      const people = moved.people.length ? ` On the new server, invite ${peopleText(moved.people)} again.` : '';
+      exported = `Saved ${rows} to ${path}. Import it under Settings → Team Server on the other server.${people}`;
+    });
+  }
+
   const ROLE_TEXT: Record<Role, string> = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' };
   const until = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 </script>
@@ -220,8 +241,16 @@
 
   <div class="actions">
     <button disabled={busy} onclick={leave}>Leave…</button>
-    {#if owner}<button class="danger" disabled={busy} onclick={stop}>Stop sharing…</button>{/if}
+    {#if owner}
+      <button
+        disabled={busy}
+        onclick={exportIt}
+        title="Save it to a file, to import onto another team server"
+      >Export…</button>
+      <button class="danger" disabled={busy} onclick={stop}>Stop sharing…</button>
+    {/if}
   </div>
+  {#if exported}<p class="hint" role="status">{exported}</p>{/if}
 {:else if $teamStatus?.state === 'connected'}
   <p class="hint">
     Share it with people on your team server. It goes with its links and linked Gantt charts; everything else stays yours.

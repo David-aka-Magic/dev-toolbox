@@ -1,12 +1,12 @@
 //! The HTTP API. Every body is JSON; the shapes are in `toolkit_sync::api`.
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use toolkit_sync::api::{
     ChangeRoleRequest, CreateInviteRequest, CreateProjectRequest, HealthResponse, InviteCodeRequest, InviteCreated, InviteInfo,
-    InvitePreview, InviteSignupRequest, InviteSignupResponse, LoginRequest, MemberInfo, ProjectInfo, PullQuery, PullResponse,
+    InvitePreview, InviteSignupRequest, InviteSignupResponse, LoginRequest, MemberInfo, ProjectExport, ProjectInfo, PullQuery, PullResponse,
     PushRequest, PushResponse, SessionResponse, SetupRequest, UserInfo,
 };
 use toolkit_sync::API_VERSION;
@@ -29,7 +29,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sync/push", post(push))
         .route("/api/sync/pull", get(pull))
         .route("/api/projects", get(list_projects).post(create_project))
+        .route("/api/projects/import", post(import_project).layer(DefaultBodyLimit::max(IMPORT_LIMIT)))
         .route("/api/projects/{id}", delete(delete_project))
+        .route("/api/projects/{id}/export", get(export_project))
         .route("/api/projects/{id}/invites", get(list_invites).post(create_invite))
         .route("/api/projects/{id}/invites/{invite_id}", delete(cancel_invite))
         .route("/api/projects/{id}/members", get(list_members))
@@ -150,6 +152,17 @@ async fn create_project(
     Body(req): Body<CreateProjectRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
     Ok(Json(sharing::create_project(&state.db, auth.user_id, req).await?))
+}
+
+/// How big an export file can be: rows are small, and this leaves room for many.
+const IMPORT_LIMIT: usize = 64 * 1024 * 1024;
+
+async fn export_project(State(state): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> Result<Json<ProjectExport>, AppError> {
+    Ok(Json(sharing::export_project(&state.db, auth.user_id, &id).await?))
+}
+
+async fn import_project(State(state): State<AppState>, auth: AuthUser, Body(req): Body<ProjectExport>) -> Result<Json<ProjectInfo>, AppError> {
+    Ok(Json(sharing::import_project(&state.db, auth.user_id, req).await?))
 }
 
 async fn delete_project(State(state): State<AppState>, auth: AuthUser, Path(id): Path<String>) -> Result<StatusCode, AppError> {

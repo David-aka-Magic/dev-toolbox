@@ -107,6 +107,38 @@ export async function leaveSharedProject(projectId: string): Promise<void> {
   sharedProjects.update((list) => list.filter((p) => p.id !== projectId));
 }
 
+/** What exporting or importing a project moved (team_share.rs's `Moved`). */
+export interface MovedProject {
+  rows: number;
+  /** The people in it on the old server, apart from whoever moved it: they need inviting again. */
+  people: { username: string; role: Role }[];
+  /** The project on this server, after an import. */
+  project: SharedProject | null;
+}
+
+/** Saves everything in a shared project to a file, for its owners, to import onto another server. */
+export function exportProject(projectId: string, path: string): Promise<MovedProject> {
+  return invoke('team_export_project', { projectId, path });
+}
+
+/**
+ * Puts a project from an export file on the signed-in server, with this account
+ * as its owner. If the project is on this computer too, it syncs with the new
+ * shared project from now on; if not, the next sync brings it.
+ */
+export async function importProject(path: string): Promise<MovedProject> {
+  const moved = await invoke<MovedProject>('team_import_project', { path });
+  const shared = moved.project;
+  if (shared) sharedProjects.update((list) => [...list.filter((p) => p.id !== shared.id), shared]);
+  return moved;
+}
+
+/** "Sam (editor) and Alex (viewer)", for saying who to invite again. */
+export function peopleText(people: MovedProject['people']): string {
+  const names = people.map((p) => `${p.username} (${p.role})`);
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
 /** An invite code that hasn't been used and hasn't run out (toolkit-sync's `InviteInfo`). */
 export interface Invite {
   id: string;

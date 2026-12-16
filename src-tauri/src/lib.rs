@@ -249,6 +249,8 @@ pub fn run() {
             team_share::team_share_project,
             team_share::team_stop_sharing,
             team_share::team_leave_project,
+            team_share::team_export_project,
+            team_share::team_import_project,
             team_share::team_create_invite,
             team_share::team_invites,
             team_share::team_cancel_invite,

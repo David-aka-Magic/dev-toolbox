@@ -2,13 +2,17 @@
 //! and who's in it with which role. Syncing a shared project's rows is the same
 //! as syncing a personal space (`sync.rs`), which checks the role on every change.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
+use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use toolkit_sync::api::{
-    CreateProjectRequest, InviteCreated, InviteInfo, InvitePreview, InviteSignupResponse, MemberInfo, ProjectInfo,
-    SessionResponse, INVITE_DAYS, ONLINE_WITHIN_SECS,
+    CreateProjectRequest, ExportedItem, ExportedMember, ExportedProject, InviteCreated, InviteInfo, InvitePreview,
+    InviteSignupResponse, MemberInfo, ProjectExport, ProjectInfo, SessionResponse, EXPORT_FORMAT, EXPORT_VERSION,
+    INVITE_DAYS, MAX_EXPORT_ITEMS, ONLINE_WITHIN_SECS,
 };
-use toolkit_sync::Role;
+use toolkit_sync::{Fields, Item, Role, Stamp};
 use uuid::Uuid;
 
 use crate::accounts::{create_user, PERSONAL_PREFIX};
@@ -105,18 +109,24 @@ async fn project_info(db: &mut PgConnection, project_id: &str, user: Uuid) -> Re
 
 /// Puts a project on the server, with `user` as its owner. Sending the same
 /// project again (say, after the answer got lost) gives back the one already made.
-pub async fn create_project(db: &PgPool, user: Uuid, request: CreateProjectRequest) -> Result<ProjectInfo, AppError> {
-    let id = request.id.as_str();
+/// Checks a new shared project's ID and name, and gives back the name trimmed.
+fn check_new_project<'a>(id: &str, name: &'a str) -> Result<&'a str, AppError> {
     if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
         return Err(AppError::bad_request("A project's ID needs 1 to 200 characters."));
     }
     if id.starts_with(PERSONAL_PREFIX) {
         return Err(AppError::bad_request(format!("A shared project's ID can't start with \"{PERSONAL_PREFIX}\".")));
     }
-    let name = request.name.trim();
+    let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(AppError::bad_request("A project's name needs 1 to 100 characters."));
     }
+    Ok(name)
+}
+
+pub async fn create_project(db: &PgPool, user: Uuid, request: CreateProjectRequest) -> Result<ProjectInfo, AppError> {
+    let id = request.id.as_str();
+    let name = check_new_project(id, &request.name)?;
 
     let mut tx = db.begin().await?;
     let made = sqlx::query("INSERT INTO projects (id, name, created_by) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING")
@@ -166,6 +176,131 @@ pub async fn delete_project(db: &PgPool, user: Uuid, project_id: &str) -> Result
     tx.commit().await?;
     tracing::info!("Project {project_id} was deleted from the server.");
     Ok(())
+}
+
+// ---------- Moving a project to another server ----------
+
+type ExportRow = (String, String, Json<Fields>, i64, Json<BTreeMap<String, Stamp>>, Option<Json<Stamp>>);
+
+/// Everything in a shared project, for its owners, to import onto another server.
+pub async fn export_project(db: &PgPool, user: Uuid, project_id: &str) -> Result<ProjectExport, AppError> {
+    let mut tx = db.begin().await?;
+    owner_of(&mut tx, project_id, user, "export it").await?;
+    let (id, name, created_at): (String, String, DateTime<Utc>) =
+        sqlx::query_as("SELECT id, name, created_at FROM projects WHERE id = $1").bind(project_id).fetch_one(&mut *tx).await?;
+    let members: Vec<(String, String)> = sqlx::query_as(
+        "SELECT u.username, m.role FROM members m JOIN users u ON u.id = m.user_id
+          WHERE m.project_id = $1 ORDER BY u.username",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let rows: Vec<ExportRow> =
+        sqlx::query_as("SELECT kind, id, fields, version, stamps, deleted_stamp FROM items WHERE project_id = $1 ORDER BY seq")
+            .bind(project_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    if rows.len() > MAX_EXPORT_ITEMS {
+        return Err(AppError::Conflict(format!(
+            "This project has more than {MAX_EXPORT_ITEMS} rows, too many to export in one file."
+        )));
+    }
+    let members = members
+        .into_iter()
+        .map(|(username, role)| {
+            let role = role.parse().map_err(|e| AppError::Internal(format!("members.role: {e}")))?;
+            Ok(ExportedMember { username, role })
+        })
+        .collect::<Result<_, AppError>>()?;
+    let items = rows
+        .into_iter()
+        .map(|(kind, id, fields, version, stamps, deleted)| ExportedItem {
+            kind,
+            id,
+            item: Item { version, fields: fields.0, stamps: stamps.0, deleted: deleted.map(|d| d.0) },
+        })
+        .collect();
+    tracing::info!("Project {project_id} was exported.");
+    Ok(ProjectExport {
+        format: EXPORT_FORMAT.into(),
+        version: EXPORT_VERSION,
+        exported_at: Utc::now(),
+        project: ExportedProject { id, name, created_at },
+        members,
+        items,
+    })
+}
+
+/// Puts an exported project on this server, with `user` as its owner. Its rows
+/// keep their versions and stamps; each gets a place in this server's order of
+/// changes, logged as made by the importer. A project with the same ID that's
+/// already here is left alone.
+pub async fn import_project(db: &PgPool, user: Uuid, export: ProjectExport) -> Result<ProjectInfo, AppError> {
+    if export.format != EXPORT_FORMAT {
+        return Err(AppError::bad_request("That isn't a Dev Toolkit project export."));
+    }
+    if export.version > EXPORT_VERSION {
+        return Err(AppError::bad_request("That export was made by a newer server. Update this one first."));
+    }
+    let id = export.project.id.as_str();
+    let name = check_new_project(id, &export.project.name)?;
+    if export.items.len() > MAX_EXPORT_ITEMS {
+        return Err(AppError::bad_request(format!("An export can hold at most {MAX_EXPORT_ITEMS} rows.")));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for row in &export.items {
+        crate::sync::check_row(&row.kind, &row.id)?;
+        if row.item.version < 1 {
+            return Err(AppError::bad_request("Every row in an export has a version of 1 or more."));
+        }
+        if !seen.insert((row.kind.as_str(), row.id.as_str())) {
+            return Err(AppError::bad_request(format!("The export has {} {} twice.", row.kind, row.id)));
+        }
+    }
+
+    let mut tx = db.begin().await?;
+    // It keeps the day it was first made, on the old server.
+    let made = sqlx::query("INSERT INTO projects (id, name, created_by, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING")
+        .bind(id)
+        .bind(name)
+        .bind(user)
+        .bind(export.project.created_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 1;
+    if !made {
+        return Err(AppError::Conflict(format!(
+            "A project with that ID is already on this server, so \"{name}\" wasn't imported. Delete it here first to import it again."
+        )));
+    }
+    sqlx::query("INSERT INTO members (project_id, user_id, role) VALUES ($1, $2, 'owner')")
+        .bind(id)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    for row in &export.items {
+        let seq: i64 = sqlx::query_scalar(
+            "INSERT INTO changes (project_id, kind, item_id, fields, base_version, new_version, deleted, made_by, applied, overruled)
+             VALUES ($1, $2, $3, $4, 0, $5, $6, $7, TRUE, '[]')
+             RETURNING seq",
+        )
+        .bind(id)
+        .bind(&row.kind)
+        .bind(&row.id)
+        .bind(Json(&row.item.fields))
+        .bind(row.item.version)
+        .bind(row.item.deleted.is_some())
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+        crate::sync::save(&mut tx, id, &row.kind, &row.id, &row.item, user, seq).await?;
+    }
+    let info = project_info(&mut tx, id, user).await?;
+    tx.commit().await?;
+    tracing::info!("Project {id} was imported with {} rows.", export.items.len());
+    Ok(info)
 }
 
 // ---------- Invites ----------
@@ -731,5 +866,89 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn an_exported_project_imports_with_its_rows_as_they_were() {
+        let Some(db) = database().await else { return };
+        let (me, friend) = (new_user(&db).await, new_user(&db).await);
+        let project = shared(&db, &me).await;
+        accept_invite(&db, friend.id, &invite(&db, &me, &project, Role::Viewer).await).await.unwrap();
+        push(&db, me.id, PushRequest { project_id: project.clone(), changes: vec![change("t1", "Design"), change("t2", "Build")] })
+            .await
+            .unwrap();
+        let mut renamed = change("t1", "Design it");
+        renamed.base_version = 1;
+        let gone = Change { kind: "gantt_tasks".into(), id: "t2".into(), base_version: 1, made_at: Utc::now(), op: Op::Delete };
+        push(&db, me.id, PushRequest { project_id: project.clone(), changes: vec![renamed, gone] }).await.unwrap();
+
+        // Only owners can take a copy.
+        assert!(matches!(export_project(&db, friend.id, &project).await, Err(AppError::Forbidden(_))));
+        let export = export_project(&db, me.id, &project).await.unwrap();
+        assert_eq!((export.format.as_str(), export.project.name.as_str(), export.items.len()), (EXPORT_FORMAT, "Launch", 2));
+        let people: Vec<_> = export.members.iter().map(|m| (m.username.as_str(), m.role)).collect();
+        let mut want = vec![(me.username.as_str(), Role::Owner), (friend.username.as_str(), Role::Viewer)];
+        want.sort_by_key(|w| w.0);
+        assert_eq!(people, want);
+        // It survives being written to a file and read back.
+        let export: ProjectExport = serde_json::from_str(&serde_json::to_string(&export).unwrap()).unwrap();
+
+        // The same database stands in for the new server: the old copy has to go first.
+        let before = pull(&db, me.id, PullQuery { project_id: project.clone(), after: 0, limit: None }).await.unwrap();
+        delete_project(&db, me.id, &project).await.unwrap();
+        let newcomer = new_user(&db).await;
+        let made = import_project(&db, newcomer.id, export.clone()).await.unwrap();
+        assert_eq!((made.id.as_str(), made.name.as_str(), made.role, made.member_count), (project.as_str(), "Launch", Role::Owner, 1));
+        assert_eq!(made.created_at, export.project.created_at);
+
+        let after = pull(&db, newcomer.id, PullQuery { project_id: project.clone(), after: 0, limit: None }).await.unwrap();
+        let rows = |items: &[toolkit_sync::api::SyncedItem]| {
+            let mut rows: Vec<_> = items.iter().map(|i| (i.id.clone(), i.version, i.deleted, i.fields.clone())).collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            rows
+        };
+        assert_eq!(rows(&after.items), rows(&before.items));
+        assert_eq!(export_project(&db, newcomer.id, &project).await.unwrap().items, export.items);
+
+        // An app that had the rows from the old server carries on from the same versions.
+        let mut next = change("t1", "Design it well");
+        next.base_version = 2;
+        let pushed = push(&db, newcomer.id, PushRequest { project_id: project.clone(), changes: vec![next] }).await.unwrap();
+        let item = pushed.results[0].item.as_ref().unwrap();
+        assert_eq!((item.version, item.fields["name"].as_str()), (3, Some("Design it well")));
+        assert!(pushed.results[0].overruled.is_empty());
+
+        // Importing again while it's here is refused, and changes nothing.
+        assert!(matches!(import_project(&db, newcomer.id, export).await, Err(AppError::Conflict(_))));
+    }
+
+    #[tokio::test]
+    async fn broken_exports_are_refused_whole() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let project = shared(&db, &me).await;
+        push(&db, me.id, PushRequest { project_id: project.clone(), changes: vec![change("t1", "Design")] }).await.unwrap();
+        let good = export_project(&db, me.id, &project).await.unwrap();
+        delete_project(&db, me.id, &project).await.unwrap();
+
+        let mut wrong_format = good.clone();
+        wrong_format.format = "something-else".into();
+        let mut newer = good.clone();
+        newer.version = EXPORT_VERSION + 1;
+        let mut personal = good.clone();
+        personal.project.id = format!("{PERSONAL_PREFIX}x");
+        let mut twice = good.clone();
+        twice.items.push(twice.items[0].clone());
+        let mut bad_kind = good.clone();
+        bad_kind.items[0].kind = "Gantt Tasks".into();
+        let mut no_version = good.clone();
+        no_version.items[0].item.version = 0;
+        for (what, export) in
+            [("format", wrong_format), ("newer", newer), ("personal", personal), ("twice", twice), ("kind", bad_kind), ("version", no_version)]
+        {
+            assert!(matches!(import_project(&db, me.id, export).await, Err(AppError::BadRequest(_))), "{what}");
+        }
+        assert!(list_projects(&db, me.id).await.unwrap().is_empty());
+        import_project(&db, me.id, good).await.unwrap();
     }
 }

@@ -1,14 +1,17 @@
 <script lang="ts">
   // Settings → Team Server: connecting to a toolkit-server, making its admin
   // account the first time, signing in or out, joining shared projects with an
-  // invite code (with a new account, if need be), and how syncing is going.
+  // invite code (with a new account, if need be), importing a project exported
+  // from another server, and how syncing is going.
   import { settings } from '$lib/stores/settingsStore';
   import {
     checkInvite,
     checkServer,
     forgetServer,
+    importProject,
     joinAsNewAccount,
     joinWithCode,
+    peopleText,
     refreshTeamStatus,
     setUpAdmin,
     signIn,
@@ -19,6 +22,7 @@
     type InvitePreview,
     type ServerInfo,
   } from '$lib/stores/teamServerStore';
+  import { open as openDialog } from '@tauri-apps/plugin-dialog';
 
   let address = $state($settings.teamServerUrl);
   /** The server the form is talking to, once it answered. */
@@ -131,6 +135,23 @@
     });
   }
 
+  async function importFile() {
+    const path = await openDialog({
+      title: 'Import a project',
+      filters: [{ name: 'Project export', extensions: ['json'] }],
+      multiple: false,
+      directory: false,
+    });
+    if (typeof path !== 'string') return;
+    joined = '';
+    run(async () => {
+      const moved = await importProject(path);
+      const name = moved.project?.name ?? 'The project';
+      const people = moved.people.length ? ` Invite ${peopleText(moved.people)} again from its window.` : '';
+      joined = `${name} is on this server now, with you as its owner (${moved.rows} ${moved.rows === 1 ? 'row' : 'rows'}).${people}`;
+    });
+  }
+
   function changeServer() {
     server = null;
     error = '';
@@ -190,6 +211,17 @@
         <p class="hint">The code comes from someone who owns a shared project on this server: they make it in the project's window.</p>
       {/if}
     </form>
+
+    <div class="form">
+      <label for="team-import">Move a project here from another server</label>
+      <div class="inline">
+        <button id="team-import" class="btn-plain" disabled={busy} onclick={importFile}>Import a project…</button>
+      </div>
+      <p class="hint">
+        Its owner saves it with Export… in the project's window while signed in to the old server. Everything in it comes along, but not the
+        people: you become its owner here, and invite the others again. Their copies of it join the project here when they do.
+      </p>
+    </div>
   {:else}
     {#if $teamStatus?.message}
       <p class="hint error">{$teamStatus.message}</p>

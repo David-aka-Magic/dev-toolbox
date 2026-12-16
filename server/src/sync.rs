@@ -29,19 +29,23 @@ pub async fn member_role(db: &PgPool, project_id: &str, user: Uuid) -> Result<Ro
 }
 
 /// A row kind names a table or a list, such as `gantt_tasks`.
-fn check_change(change: &Change) -> Result<(), AppError> {
-    let kind_ok = !change.kind.is_empty()
-        && change.kind.len() <= 64
-        && change.kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+pub(crate) fn check_row(kind: &str, id: &str) -> Result<(), AppError> {
+    let kind_ok = !kind.is_empty()
+        && kind.len() <= 64
+        && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     if !kind_ok {
         return Err(AppError::bad_request(format!(
-            "\"{}\" isn't a row kind: use 1 to 64 lowercase letters, numbers, dashes and underscores.",
-            change.kind
+            "\"{kind}\" isn't a row kind: use 1 to 64 lowercase letters, numbers, dashes and underscores."
         )));
     }
-    if change.id.is_empty() || change.id.len() > 200 {
+    if id.is_empty() || id.len() > 200 {
         return Err(AppError::bad_request("A row's ID needs 1 to 200 characters."));
     }
+    Ok(())
+}
+
+fn check_change(change: &Change) -> Result<(), AppError> {
+    check_row(&change.kind, &change.id)?;
     if change.base_version < 0 {
         return Err(AppError::bad_request("A change can't be based on a version below 0."));
     }
@@ -214,7 +218,7 @@ async fn load(
     }))
 }
 
-async fn save(
+pub(crate) async fn save(
     tx: &mut Transaction<'_, Postgres>,
     project: &str,
     kind: &str,

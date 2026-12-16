@@ -254,3 +254,51 @@ pub struct ChangeRoleRequest {
 pub struct ErrorResponse {
     pub error: String,
 }
+
+/// What an export file says it is, so a file of another kind is refused.
+pub const EXPORT_FORMAT: &str = "dev-toolkit-project";
+/// The export file's layout. A newer one is refused by an older server.
+pub const EXPORT_VERSION: u32 = 1;
+/// The most rows one export can hold.
+pub const MAX_EXPORT_ITEMS: usize = 200_000;
+
+/// `GET /api/projects/{id}/export`, for owners: everything in a shared project,
+/// to put it on another server with `POST /api/projects/import`. Its rows go as
+/// the server has them, with their versions, conflict stamps and deletions, so
+/// apps that move to the new server keep syncing them as before. People can't
+/// be moved: accounts belong to a server, so the importer becomes the owner and
+/// invites the others again. `members` says who they were.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectExport {
+    /// Always [`EXPORT_FORMAT`].
+    pub format: String,
+    /// [`EXPORT_VERSION`] when it was written.
+    pub version: u32,
+    pub exported_at: DateTime<Utc>,
+    pub project: ExportedProject,
+    pub members: Vec<ExportedMember>,
+    pub items: Vec<ExportedItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportedProject {
+    pub id: String,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Someone who was in the project on the server it came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportedMember {
+    pub username: String,
+    pub role: crate::Role,
+}
+
+/// A row as the server had it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportedItem {
+    pub kind: String,
+    pub id: String,
+    #[serde(flatten)]
+    pub item: crate::Item,
+}

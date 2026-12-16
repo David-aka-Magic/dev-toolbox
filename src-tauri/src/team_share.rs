@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use toolkit_sync::api::{
-    ChangeRoleRequest, CreateInviteRequest, CreateProjectRequest, InviteCodeRequest, InviteCreated, InviteInfo, MemberInfo,
-    ProjectInfo,
+    ChangeRoleRequest, CreateInviteRequest, CreateProjectRequest, ExportedMember, InviteCodeRequest, InviteCreated, InviteInfo,
+    MemberInfo, ProjectExport, ProjectInfo, EXPORT_FORMAT,
 };
 use toolkit_sync::Role;
 
@@ -126,6 +126,80 @@ pub async fn team_leave_project(app: AppHandle, sync: State<'_, TeamSync>, proje
     changed(&app);
     sync.wake();
     Ok(())
+}
+
+// ---------- Moving a project to another server ----------
+
+/// The biggest export file this reads, the same as the server takes.
+const MAX_EXPORT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What an export or import moved, to tell whoever did it.
+#[derive(Serialize)]
+pub struct Moved {
+    rows: usize,
+    /// The people who were in it on the old server, apart from whoever moved it:
+    /// they need inviting again on the new one.
+    people: Vec<ExportedMember>,
+    /// The project on the new server, after an import.
+    project: Option<ProjectInfo>,
+}
+
+fn others(export: &ProjectExport, me: &str) -> Vec<ExportedMember> {
+    export.members.iter().filter(|m| m.username != me).cloned().collect()
+}
+
+/// Saves everything in a shared project to a file, for its owners, to import
+/// onto another server.
+#[tauri::command]
+pub async fn team_export_project(sync: State<'_, TeamSync>, project_id: String, path: String) -> Result<Moved, String> {
+    let (_, saved) = sync.signed_in()?;
+    let export: ProjectExport = call(&sync, Method::GET, &["api", "projects", &project_id, "export"], NO_BODY).await?;
+    let json = serde_json::to_vec_pretty(&export).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("Couldn't save {path}: {e}"))?;
+    Ok(Moved { rows: export.items.len(), people: others(&export, &saved.user.username), project: None })
+}
+
+/// Puts a project from an export file on the signed-in server, with this
+/// account as its owner. When it's on this computer too, as when moving it
+/// from the old server, it syncs with the new shared project from now on, the
+/// same as sharing it from here; otherwise the next sync brings it.
+#[tauri::command]
+pub async fn team_import_project(app: AppHandle, sync: State<'_, TeamSync>, path: String) -> Result<Moved, String> {
+    let (_, saved) = sync.signed_in()?;
+    let size = std::fs::metadata(&path).map_err(|e| format!("Couldn't open {path}: {e}"))?.len();
+    if size > MAX_EXPORT_BYTES {
+        return Err(format!("{path} is too big to be a project export ({} MB).", size / (1024 * 1024)));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read {path}: {e}"))?;
+    let export: ProjectExport = match serde_json::from_str(&text) {
+        Ok(export) => export,
+        Err(e) => {
+            let format = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["format"].as_str().map(String::from));
+            return Err(if format.as_deref() == Some(EXPORT_FORMAT) {
+                format!("That project export can't be read: {e}")
+            } else {
+                "That file isn't a project exported from a team server.".into()
+            });
+        }
+    };
+    let project_id = export.project.id.clone();
+    // Held until the rows here have moved into the project, so a round in
+    // between doesn't take it for a project shared from another computer.
+    let _turn = sync.hold().await;
+    let info: ProjectInfo = call(&sync, Method::POST, &["api", "projects", "import"], Some(&export)).await?;
+    {
+        let projects = app.state::<ProjectDb>().inner().0.lock().unwrap();
+        let here: bool = projects
+            .query_row("SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)", [&project_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if here {
+            let gantt = app.state::<GanttDb>().inner().0.lock().unwrap();
+            let toolkit = app.state::<LocalData>().inner().0.lock().unwrap();
+            sync_store::share_project(&projects, &gantt, &toolkit, &project_id).map_err(|e| e.to_string())?;
+        }
+    }
+    sync.wake();
+    Ok(Moved { rows: export.items.len(), people: others(&export, &saved.user.username), project: Some(info) })
 }
 
 // ---------- Invites ----------

@@ -333,7 +333,7 @@ async fn sync_db(
             // A shared project is its own root. Shared from another computer, its
             // rows here wait to hear from it rather than being sent again.
             for id in shared {
-                sync_store::assign(&conn, id, id)?;
+                sync_store::assign(&conn, tables, id, id)?;
             }
         }
         let mut dropped = 0;
