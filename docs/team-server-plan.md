@@ -80,7 +80,7 @@ The server enforces roles on every change. The app hiding buttons is only a conv
 
 ## 6. Passwords and tokens inside projects (secrets)
 
-This is the area to keep simple and leave to well-tested libraries. **We don't invent any encryption ourselves.**
+This is the area to keep simple and leave to well-tested libraries. **We don't invent any encryption ourselves.** The design is worked out in depth, against the code as it is now, in [encrypted-secrets.md](encrypted-secrets.md), which explains each building block from the ground up. The summary below still holds, with two refinements from that write-up: sealed boxes from the `crypto_box` crate are the better fit than `age` for sealing 32-byte keys, and a second computer is added by typing a short code into it (a PAKE, the `spake2` crate) rather than comparing codes on two screens, which a server in the middle could fake.
 
 What counts as a secret: SQL connection passwords, API environment values marked secret, and tokens.
 
@@ -190,7 +190,7 @@ Ticked items are done.
 - [x] A viewer's changes: the server refuses them, so at the next sync the app puts a viewer's changes in that project back as the server has it, removes what they added, and shows a notice, instead of leaving them waiting to be sent forever (`sync_store::revert`). Charts and commands a viewer links to it stay in their personal space.
 - [ ] Exporting a project from one server and importing it onto another.
 - [x] Saved commands with the "check before running" rule. A command joins a project as a `command` link and is its own root, like a Gantt chart. The server sends who changed each row last (`changed_by`). `toolkit.db`'s `command_ok` keeps the text approved on this computer: written here, shared from here, or run after asking. A command in a shared project whose text isn't approved asks first; the personal space never does.
-- [ ] Encrypted secrets.
+- [ ] Encrypted secrets. Designed in [encrypted-secrets.md](encrypted-secrets.md), with an order to build it in (its section 7); SQL connections and API environments syncing comes first.
 - [x] Who's online, as a simple dot on each project: green next to **Shared** on the project page, and next to each person in the project's window. It comes from `sessions.last_used_at`: online means their app used the server in the last two minutes (`ONLINE_WITHIN_SECS`). The project list carries who's online, and the app passes it to the page every sync round.
 
 **Phase 3: nicer teamwork.**
