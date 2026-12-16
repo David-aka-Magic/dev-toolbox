@@ -1,6 +1,12 @@
 //! Keeps this computer's Projects, saved commands and Gantt charts in step with the
 //! team server, in the background.
 //!
+//! Each round first asks the server which shared projects this account is in.
+//! A shared project's rows (the project, its links, and the Gantt charts linked
+//! to it when it was shared or since) sync with that project on the server; the
+//! rest sync with the account's personal space. A shared project the server no
+//! longer lists, because this account left it or it was deleted, is removed here.
+//!
 //! Every few seconds it looks for changes made here and sends them; every half
 //! minute, and when the window comes back into focus, it also pulls what changed
 //! elsewhere. What goes into SQLite and out of it is sync_store's business; the
@@ -18,12 +24,12 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 use tokio::time::Instant;
-use toolkit_sync::api::{PullQuery, PullResponse, PushRequest, PushResponse, UserInfo, MAX_PUSH};
+use toolkit_sync::api::{CreateProjectRequest, ProjectInfo, PullQuery, PullResponse, PushRequest, PushResponse, UserInfo, MAX_PUSH};
 
 use crate::gantt_db::GanttDb;
 use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
-use crate::sync_store::{self, Table, GANTT_TABLES, PROJECT_TABLES, TOOLKIT_TABLES};
+use crate::sync_store::{self, Table, GANTT_TABLES, PERSONAL, PROJECT_TABLES, TOOLKIT_TABLES};
 use crate::team_server::{self, CallError};
 
 /// How often to look for changes made here.
@@ -111,6 +117,48 @@ pub fn team_sync_status(sync: tauri::State<'_, TeamSync>) -> SyncStatus {
     sync.0.status.lock().unwrap().clone()
 }
 
+/// The server and sign-in that sharing works with, or why there isn't one.
+fn signed_in(sync: &TeamSync) -> Result<(String, team_server::Saved), String> {
+    let url = sync.0.url.lock().unwrap().clone().ok_or("Set up a team server in Settings → Team Server first.")?;
+    let saved = team_server::load(&url).ok_or("Sign in to the team server in Settings → Team Server first.")?;
+    Ok((url, saved))
+}
+
+/// The shared projects the signed-in account is in, with its role in each.
+#[tauri::command]
+pub async fn team_shared_projects(sync: tauri::State<'_, TeamSync>) -> Result<Vec<ProjectInfo>, String> {
+    let (url, saved) = signed_in(&sync)?;
+    let request = team_server::client().get(format!("{url}/api/projects")).bearer_auth(&saved.token);
+    team_server::send(request).await.map_err(|e| e.explain(&url))
+}
+
+/// Shares a project: puts it on the team server with this account as its
+/// owner, and moves it, its links and its linked Gantt charts out of the
+/// personal space to sync with it there instead.
+#[tauri::command]
+pub async fn team_share_project(app: AppHandle, sync: tauri::State<'_, TeamSync>, project_id: String) -> Result<ProjectInfo, String> {
+    let (url, saved) = signed_in(&sync)?;
+    let name: String = {
+        let conn = app.state::<ProjectDb>().inner().0.lock().unwrap();
+        conn.query_row("SELECT name FROM projects WHERE id = ?1", [&project_id], |r| r.get(0)).map_err(|e| e.to_string())?
+    };
+    let body = CreateProjectRequest { id: project_id.clone(), name };
+    let request = team_server::client().post(format!("{url}/api/projects")).bearer_auth(&saved.token).json(&body);
+    let info: ProjectInfo = team_server::send(request).await.map_err(|e| e.explain(&url))?;
+    {
+        let projects = app.state::<ProjectDb>().inner().0.lock().unwrap();
+        let gantt = app.state::<GanttDb>().inner().0.lock().unwrap();
+        sync_store::share_project(&projects, &gantt, &project_id).map_err(|e| e.to_string())?;
+    }
+    sync.0.wake.notify_one();
+    Ok(info)
+}
+
+/// Moves a Gantt chart into a shared project: see `sync_store::share_chart`.
+pub(crate) fn share_chart(app: &AppHandle, chart: &str, space: &str) -> rusqlite::Result<()> {
+    sync_store::share_chart(&app.state::<GanttDb>().inner().0.lock().unwrap(), chart, space)
+}
+
 // ---------- The loop ----------
 
 /// Why a round stopped.
@@ -181,7 +229,8 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
 }
 
 /// The databases that sync: each one's connection, its tables, and the event that
-/// tells the page when rows from the server changed it.
+/// tells the page when rows from the server changed it. projects.db comes first:
+/// it says which projects are shared before the others sync.
 fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 3] {
     [
         (&app.state::<ProjectDb>().inner().0, PROJECT_TABLES, "projects-changed"),
@@ -194,6 +243,10 @@ fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'stati
 /// the status and events for the page.
 async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Result<(), Stop> {
     let saved = team_server::load(url).ok_or(Stop::SignedOut(None))?;
+    // Asked every round, so that leaving a project, or its deletion, is noticed.
+    let request = team_server::client().get(format!("{url}/api/projects")).bearer_auth(&saved.token);
+    let projects: Vec<ProjectInfo> = team_server::send(request).await.map_err(|e| Stop::from_call(e, url))?;
+    let in_projects: Vec<String> = projects.into_iter().map(|p| p.id).collect();
     let sending = |count: usize| {
         let mut status = shared.status.lock().unwrap().clone();
         status.state = SyncState::Syncing;
@@ -201,7 +254,7 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
         update(app, shared, status);
     };
     for (db, tables, event) in databases(app) {
-        let rewritten = sync_db(db, tables, url, &saved.token, &saved.user, pull, &sending).await?;
+        let rewritten = sync_db(db, tables, url, &saved.token, &saved.user, &in_projects, pull, &sending).await?;
         if rewritten > 0 {
             if event == "saved-data-changed" {
                 let lists: Vec<&str> = tables.iter().filter_map(|t| t.scope.map(|(_, list)| list)).collect();
@@ -214,60 +267,105 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
     Ok(())
 }
 
-/// Sends what changed in `db`'s `tables`, then, if `pull`, takes in what changed
-/// elsewhere. `sending` hears how many changes are about to go, when there are
-/// any. Gives back how many rows here were changed to match the server.
+/// Syncs `db`'s `tables` with each shared project in `shared`, then with the
+/// personal space: sends what changed here, then, if `pull`, takes in what
+/// changed elsewhere. `sending` hears how many changes are about to go, when
+/// there are any. Gives back how many rows here were changed to match the server.
+#[allow(clippy::too_many_arguments)]
 async fn sync_db(
     db: &Mutex<Connection>,
     tables: &[Table],
     url: &str,
     token: &str,
     user: &UserInfo,
+    shared: &[String],
     pull: bool,
     sending: &(dyn Fn(usize) + Sync),
 ) -> Result<usize, Stop> {
     let account = format!("{url} {}", user.id);
-    let project_id = &user.personal_project_id;
+    let can_share = tables.iter().any(|t| t.root.is_some());
 
-    let (rebound, changes, sent) = {
+    let (rebound, mut rewritten) = {
         let conn = db.lock().unwrap();
         let rebound = sync_store::bind(&conn, tables, &account)?;
-        let (changes, sent) = sync_store::collect(&conn, tables)?;
-        (rebound, changes, sent)
+        if std::ptr::eq(tables, PROJECT_TABLES) {
+            // A shared project is its own root. Shared from another computer, its
+            // rows here wait to hear from it rather than being sent again.
+            for id in shared {
+                sync_store::assign(&conn, id, id)?;
+            }
+        }
+        let mut dropped = 0;
+        for space in sync_store::spaces(&conn)? {
+            if !shared.contains(&space) {
+                let rows = sync_store::drop_space(&conn, tables, &space)?;
+                log::info!("team sync: no longer in shared project {space}; removed its {rows} rows here");
+                dropped += rows;
+            }
+        }
+        (rebound, dropped)
     };
     if rebound {
         let kinds: Vec<&str> = tables.iter().map(|t| t.kind).collect();
         log::info!("team sync: {} now synced with {account}", kinds.join(", "));
     }
 
+    // Shared projects first: a project shared from another computer joins its
+    // shared project before its old copies are deleted from the personal space.
+    let spaces: Vec<&str> = if can_share { shared.iter().map(String::as_str).collect() } else { Vec::new() };
+    for space in spaces.into_iter().chain([PERSONAL]) {
+        let project_id = if space == PERSONAL { user.personal_project_id.as_str() } else { space };
+        match sync_space(db, tables, url, token, space, project_id, pull || rebound, sending).await {
+            Ok(n) => rewritten += n,
+            // Left or removed since the list was fetched: it goes next round.
+            Err(CallError::Rejected { status: StatusCode::FORBIDDEN, .. }) if space != PERSONAL => {}
+            Err(e) => return Err(Stop::from_call(e, url)),
+        }
+    }
+    Ok(rewritten)
+}
+
+/// Syncs `db`'s rows that belong to `space` with the server's project `project_id`.
+#[allow(clippy::too_many_arguments)]
+async fn sync_space(
+    db: &Mutex<Connection>,
+    tables: &[Table],
+    url: &str,
+    token: &str,
+    space: &str,
+    project_id: &str,
+    pull: bool,
+    sending: &(dyn Fn(usize) + Sync),
+) -> Result<usize, CallError> {
+    let (changes, sent) = sync_store::collect(&db.lock().unwrap(), tables, space)?;
     let mut rewritten = 0;
     if !changes.is_empty() {
         sending(changes.len());
     }
     for (chunk, chunk_sent) in changes.chunks(MAX_PUSH).zip(sent.chunks(MAX_PUSH)) {
-        let body = PushRequest { project_id: project_id.clone(), changes: chunk.to_vec() };
+        let body = PushRequest { project_id: project_id.to_string(), changes: chunk.to_vec() };
         let request = team_server::client().post(format!("{url}/api/sync/push")).bearer_auth(token).json(&body);
-        let answer: PushResponse = team_server::send(request).await.map_err(|e| Stop::from_call(e, url))?;
+        let answer: PushResponse = team_server::send(request).await?;
         if answer.results.len() != chunk.len() {
-            return Err(Stop::Problem(format!(
+            return Err(CallError::Local(format!(
                 "The server answered {} of the {} changes sent.",
                 answer.results.len(),
                 chunk.len()
             )));
         }
         let conn = db.lock().unwrap();
-        rewritten += sync_store::settle(&conn, tables, chunk_sent, &answer.results)?;
+        rewritten += sync_store::settle(&conn, tables, space, chunk_sent, &answer.results)?;
     }
 
-    if pull || rebound {
+    if pull {
         // All the pages first, then into SQLite in one go, so that a link whose
         // project comes on a later page still finds it there.
-        let mut after = sync_store::cursor(&db.lock().unwrap())?;
+        let mut after = sync_store::cursor(&db.lock().unwrap(), space)?;
         let mut items = Vec::new();
         loop {
-            let query = PullQuery { project_id: project_id.clone(), after, limit: Some(PULL_PAGE) };
+            let query = PullQuery { project_id: project_id.to_string(), after, limit: Some(PULL_PAGE) };
             let request = team_server::client().get(format!("{url}/api/sync/pull")).bearer_auth(token).query(&query);
-            let page: PullResponse = team_server::send(request).await.map_err(|e| Stop::from_call(e, url))?;
+            let page: PullResponse = team_server::send(request).await?;
             items.extend(page.items);
             after = page.next_after;
             if !page.more {
@@ -275,7 +373,7 @@ async fn sync_db(
             }
         }
         let conn = db.lock().unwrap();
-        rewritten += sync_store::absorb(&conn, tables, &items, after)?;
+        rewritten += sync_store::absorb(&conn, tables, space, &items, after)?;
     }
     Ok(rewritten)
 }
@@ -331,7 +429,7 @@ mod tests {
     }
 
     async fn sync(db: &Mutex<Connection>, url: &str, session: &SessionResponse) -> usize {
-        match sync_db(db, PROJECT_TABLES, url, &session.token, &session.user, true, &|_| {}).await {
+        match sync_db(db, PROJECT_TABLES, url, &session.token, &session.user, &[], true, &|_| {}).await {
             Ok(n) => n,
             Err(Stop::Offline(e) | Stop::Problem(e)) => panic!("{e}"),
             Err(Stop::SignedOut(e)) => panic!("signed out: {e:?}"),
@@ -393,7 +491,7 @@ mod tests {
             crate::local_data::create_tables(&conn).unwrap();
             Mutex::new(conn)
         };
-        let sync = |db| sync_db(db, TOOLKIT_TABLES, &url, &session.token, &session.user, true, &|_| {});
+        let sync = |db| sync_db(db, TOOLKIT_TABLES, &url, &session.token, &session.user, &[], true, &|_| {});
         let (desk, laptop) = (toolkit(), toolkit());
         assert!(sync(&desk).await.is_ok());
         assert!(sync(&laptop).await.is_ok());
@@ -424,7 +522,7 @@ mod tests {
             return;
         };
         let gantt = || Mutex::new(crate::gantt_db::initialize(std::path::Path::new(":memory:")).unwrap());
-        let sync = |db| sync_db(db, GANTT_TABLES, &url, &session.token, &session.user, true, &|_| {});
+        let sync = |db| sync_db(db, GANTT_TABLES, &url, &session.token, &session.user, &[], true, &|_| {});
         let (desk, laptop) = (gantt(), gantt());
         assert!(sync(&desk).await.is_ok());
         assert!(sync(&laptop).await.is_ok());

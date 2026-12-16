@@ -182,6 +182,14 @@ pub(crate) enum CallError {
     Rejected { status: StatusCode, message: String },
     /// Something answered, but not the way toolkit-server does.
     Unexpected(String),
+    /// Something went wrong on this computer, such as in a database.
+    Local(String),
+}
+
+impl From<rusqlite::Error> for CallError {
+    fn from(e: rusqlite::Error) -> Self {
+        CallError::Local(e.to_string())
+    }
 }
 
 impl CallError {
@@ -192,6 +200,7 @@ impl CallError {
             ),
             CallError::Rejected { message, .. } => message,
             CallError::Unexpected(detail) => format!("{url} answered, but it doesn't look like a Dev Toolkit team server. ({detail})"),
+            CallError::Local(detail) => detail,
         }
     }
 }

@@ -24,6 +24,7 @@
   import { confirmAction } from '$lib/utils/confirmDialog';
   import { isSamePath } from '../filesystem/hooks/fileUtils';
   import { linkSections, readLinkables, type LinkSection as Section } from '$lib/projects/projectItems';
+  import { shareProject, sharedProjects, teamStatus } from '$lib/stores/teamServerStore';
 
   const wanted = $derived($projectEditor);
   const editing = $derived(wanted?.mode === 'edit' ? ($projects.find((p) => p.id === wanted.id) ?? null) : null);
@@ -138,11 +139,30 @@
     }
   }
 
+  // ── Sharing on the team server ──────────────────────────────────────────
+  const shared = $derived(editing ? $sharedProjects.find((p) => p.id === editing.id) : undefined);
+
+  async function share() {
+    if (!editing) return;
+    const project = editing;
+    const charts = linksOf(project, 'gantt').length;
+    const what = charts ? `It and its ${charts === 1 ? 'Gantt chart' : `${charts} Gantt charts`}` : 'It';
+    const yes = await confirmAction(
+      `Share "${project.name}" on the team server? ${what} will sync with everyone you invite to it. Its other links go along as links: the folders, notes and the rest stay on this computer.`,
+      { confirm: 'Share' },
+    );
+    if (!yes) return;
+    busy = true;
+    await run(() => shareProject(project.id));
+    busy = false;
+  }
+
   async function remove() {
     if (!editing) return;
     const project = editing;
     const yes = await confirmAction(
-      `Delete the project "${project.name}"? Only the project and its links go: the folders and everything else it links to stay as they are.`,
+      `Delete the project "${project.name}"? Only the project and its links go: the folders and everything else it links to stay as they are.` +
+        (shared ? ' It\'s shared, so it goes for everyone in it too.' : ''),
       { confirm: 'Delete', danger: true },
     );
     if (!yes) return;
@@ -256,6 +276,27 @@
             {/if}
           </section>
         {/each}
+      {/if}
+
+      {#if editing && $teamStatus}
+        <section>
+          <h3>Sharing</h3>
+          {#if shared}
+            <p class="hint">
+              Shared on the team server. You're {shared.role === 'owner' ? 'its owner' : `an ${shared.role}`}, and
+              {shared.member_count === 1 ? 'nobody else is in it yet' : `${shared.member_count} people are in it`}. It
+              and its Gantt charts sync with everyone in it.
+            </p>
+          {:else if $teamStatus.state === 'connected'}
+            <p class="hint">
+              Share it with people on your team server. It goes with its links and linked Gantt charts; everything else
+              stays yours.
+            </p>
+            <button onclick={share} disabled={busy}>Share on the team server…</button>
+          {:else}
+            <p class="hint">To share it, sign in to the team server in Settings → Team Server.</p>
+          {/if}
+        </section>
       {/if}
 
       {#if error}<p class="error" role="alert">{error}</p>{/if}

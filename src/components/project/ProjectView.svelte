@@ -29,6 +29,7 @@
     type TileId,
   } from '$lib/projects/projectLayout';
   import { tagHue } from '$lib/stores/snippetStore';
+  import { sharedProjects } from '$lib/stores/teamServerStore';
   import FolderTile from './tiles/FolderTile.svelte';
   import GanttTile from './tiles/GanttTile.svelte';
   import VaultTile from './tiles/VaultTile.svelte';
@@ -332,7 +333,19 @@
     <header style:--hue={tagHue(project.name)}>
       <span class="avatar" aria-hidden="true">{initials(project.name)}</span>
       <div class="title">
-        <h1>{project.name}</h1>
+        <h1>
+          {project.name}
+          {#if $sharedProjects.find((p) => p.id === project.id)}
+            {@const shared = $sharedProjects.find((p) => p.id === project.id)!}
+            <button
+              class="shared"
+              onclick={() => edit(project.id)}
+              title="Shared on the team server: it and its Gantt charts sync with everyone in it. Click for more."
+            >
+              Shared{shared.member_count > 1 ? ` · ${shared.member_count} people` : ''}
+            </button>
+          {/if}
+        </h1>
         <span class="sub" class:missing={$mainFolderMissing || mainLink?.missing}>
           {mainFolder(project) ?? 'No folder linked'}{mainLink?.missing ? ' — not on this computer' : $mainFolderMissing ? " — can't be found" : ''}
           {#if mainLink?.missing}
@@ -514,6 +527,19 @@
     margin: 0;
     font-size: 21px;
     font-weight: 650;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .shared {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 45%, transparent);
+    background: color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent);
+    color: var(--accent, #3b82f6);
+    cursor: pointer;
   }
   .sub {
     font-size: 12px;

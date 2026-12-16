@@ -307,9 +307,26 @@ pub fn project_delete(db: State<ProjectDb>, id: String) -> Result<(), String> {
     with_db(&db, |c| delete(c, &id))
 }
 
+/// Links something to a project. A Gantt chart linked to a shared project
+/// joins it (see team_sync), and stays shared if it's unlinked later.
 #[tauri::command]
-pub fn project_link(db: State<ProjectDb>, project_id: String, kind: String, target: String, label: Option<String>) -> Result<String, String> {
-    with_db(&db, |c| link(c, &project_id, &kind, &target, label.as_deref().unwrap_or("")))
+pub fn project_link(
+    app: tauri::AppHandle,
+    db: State<ProjectDb>,
+    project_id: String,
+    kind: String,
+    target: String,
+    label: Option<String>,
+) -> Result<String, String> {
+    let (id, space) = with_db(&db, |c| {
+        let id = link(c, &project_id, &kind, &target, label.as_deref().unwrap_or(""))?;
+        crate::sync_store::prepare(c)?;
+        Ok((id, crate::sync_store::space_of(c, &project_id)?))
+    })?;
+    if kind == "gantt" && space != crate::sync_store::PERSONAL {
+        crate::team_sync::share_chart(&app, &target, &space).map_err(|e| e.to_string())?;
+    }
+    Ok(id)
 }
 
 #[tauri::command]

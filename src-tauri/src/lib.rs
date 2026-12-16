@@ -242,6 +242,8 @@ pub fn run() {
             team_sync::team_sync_set_server,
             team_sync::team_sync_now,
             team_sync::team_sync_status,
+            team_sync::team_shared_projects,
+            team_sync::team_share_project,
             sql_client::sql_test_connection,
             sql_client::sql_connect,
             sql_client::sql_disconnect,

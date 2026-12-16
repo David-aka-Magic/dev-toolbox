@@ -53,6 +53,45 @@ export interface SyncStatus {
 
 export const syncStatus = writable<SyncStatus>({ state: 'off', pending: 0, lastSynced: null, message: null });
 
+export type Role = 'owner' | 'editor' | 'viewer';
+
+/** A shared project on the server (toolkit-sync's `ProjectInfo`). Its ID is the app's project ID. */
+export interface SharedProject {
+  id: string;
+  name: string;
+  /** The signed-in account's role in it. */
+  role: Role;
+  member_count: number;
+  created_at: string;
+}
+
+/** The shared projects the signed-in account is in. Empty when signed out or offline. */
+export const sharedProjects = writable<SharedProject[]>([]);
+
+/** Asks the server which projects are shared with this account. Keeps the last answer when it can't be reached. */
+export async function refreshSharedProjects(): Promise<void> {
+  if (get(teamStatus)?.state !== 'connected') {
+    if (!get(teamStatus) || get(teamStatus)?.state === 'signedOut') sharedProjects.set([]);
+    return;
+  }
+  try {
+    sharedProjects.set(await invoke<SharedProject[]>('team_shared_projects'));
+  } catch (e) {
+    console.error('Could not list shared projects:', e);
+  }
+}
+
+/**
+ * Shares a project on the team server, with this account as its owner. It, its
+ * links and its linked Gantt charts then sync with the shared project instead of
+ * the personal space; Gantt charts linked to it later join it too.
+ */
+export async function shareProject(projectId: string): Promise<SharedProject> {
+  const shared = await invoke<SharedProject>('team_share_project', { projectId });
+  sharedProjects.update((list) => [...list.filter((p) => p.id !== shared.id), shared]);
+  return shared;
+}
+
 /** Tells the sync loop which server to sync with, and to start now. */
 function syncWith(url: string | null) {
   invoke('team_sync_set_server', { url }).catch((e) => console.error('Could not set the sync server:', e));
@@ -78,6 +117,7 @@ export async function refreshTeamStatus(): Promise<void> {
   } catch (e) {
     teamStatus.set({ url, state: 'problem', user: null, message: String(e) });
   }
+  await refreshSharedProjects();
 }
 
 /** Checks the address someone typed, and says whether the server needs its admin made first. */
@@ -89,6 +129,7 @@ function remember(status: TeamStatus) {
   settings.update((s) => ({ ...s, teamServerUrl: status.url }));
   teamStatus.set(status);
   syncWith(status.url);
+  void refreshSharedProjects();
 }
 
 export async function setUpAdmin(url: string, setupCode: string, username: string, password: string): Promise<void> {
@@ -105,6 +146,7 @@ export async function signOut(): Promise<void> {
   if (!url) return;
   await invoke('team_server_sign_out', { url });
   teamStatus.set({ url, state: 'signedOut', user: null, message: null });
+  sharedProjects.set([]);
   syncNow();
 }
 
@@ -147,6 +189,8 @@ export function watchTeamServer(): () => void {
     }),
     listen('projects-changed', () => {
       refreshProjects().catch((e) => console.error('Could not reload projects after a sync:', e));
+      // A project may have been shared with this account, or it may have left one.
+      void refreshSharedProjects();
     }),
     listen('gantt-changed', () => {
       reloadGantt().catch((e) => console.error('Could not reload Gantt charts after a sync:', e));

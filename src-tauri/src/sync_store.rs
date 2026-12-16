@@ -2,12 +2,21 @@
 //! into changes for the server, and writes in what the server answers or sends.
 //! The network side is team_sync.rs; the conflict rules are toolkit-sync's.
 //!
-//! Each synced database gets two tables of its own:
-//! - `sync_shadow`: each row as the server last confirmed it, with the server's
-//!   version of it. Comparing a row with it gives the fields to send, and its
-//!   version is what the change is based on.
+//! Rows sync with a *space*: a project on the server. Most go to the account's
+//! hidden personal space, called `PERSONAL` here; a shared project's rows go to
+//! that project instead. A row's space comes from its root, the row its `root`
+//! column names (a link's project, a task's chart): roots listed in `sync_space`
+//! belong to that shared project, and the rest to the personal space.
+//!
+//! Each synced database gets these tables of its own:
+//! - `sync_shadow`: each row as the server last confirmed it in each space, with
+//!   the server's version of it. Comparing a row with it gives the fields to send,
+//!   and its version is what the change is based on.
 //! - `sync_meta`: which server and account the shadows belong to, and how far
-//!   this computer has pulled (the highest `seq` seen).
+//!   this computer has pulled in each space (the highest `seq` seen).
+//! - `sync_space`: which roots belong to which shared project.
+//! - `sync_moved`: rows moved into another space, whose deletion the space they
+//!   left still needs to hear about.
 //!
 //! Rows are written from the server so that sync_track's triggers don't count it
 //! as a change made here: an UPDATE that changes one of the sync columns itself is
@@ -44,11 +53,28 @@ pub struct Table {
     /// Columns that are unique together. A row from the server replaces a row
     /// made here with the same values in them, as both mean the same thing.
     pub unique: &'static [&'static str],
+    /// The column naming the row's root, which says which space it syncs with:
+    /// `id` for a root itself, like a project, or its parent's id column, like a
+    /// link's `project_id`. `None` for rows that only ever sync with the personal space.
+    pub root: Option<&'static str>,
 }
+
+/// The account's own hidden space on the server, as sync_store calls it.
+/// team_sync swaps it for the real project ID (`personal-<user id>`).
+pub const PERSONAL: &str = "";
 
 /// The tables of projects.db, parents first.
 pub const PROJECT_TABLES: &[Table] = &[
-    Table { kind: "projects", name: "projects", scope: None, columns: &["name", "created"], json: &[], parents: &[], unique: &[] },
+    Table {
+        kind: "projects",
+        name: "projects",
+        scope: None,
+        columns: &["name", "created"],
+        json: &[],
+        parents: &[],
+        unique: &[],
+        root: Some("id"),
+    },
     Table {
         kind: "project_links",
         name: "project_links",
@@ -57,6 +83,7 @@ pub const PROJECT_TABLES: &[Table] = &[
         json: &[],
         parents: &[("project_id", "projects")],
         unique: &["project_id", "kind", "target"],
+        root: Some("project_id"),
     },
 ];
 
@@ -69,6 +96,7 @@ pub const TOOLKIT_TABLES: &[Table] = &[Table {
     json: &["data"],
     parents: &[],
     unique: &[],
+    root: None,
 }];
 
 /// The tables of gantt.db, parents first.
@@ -81,6 +109,7 @@ pub const GANTT_TABLES: &[Table] = &[
         json: &[],
         parents: &[],
         unique: &[],
+        root: Some("id"),
     },
     Table {
         kind: "gantt_tasks",
@@ -105,6 +134,7 @@ pub const GANTT_TABLES: &[Table] = &[
         json: &[],
         parents: &[("project_id", "gantt_projects"), ("parent_task_id", "gantt_tasks")],
         unique: &[],
+        root: Some("project_id"),
     },
     Table {
         kind: "gantt_dependencies",
@@ -114,6 +144,7 @@ pub const GANTT_TABLES: &[Table] = &[
         json: &[],
         parents: &[("project_id", "gantt_projects"), ("from_task_id", "gantt_tasks"), ("to_task_id", "gantt_tasks")],
         unique: &["from_task_id", "to_task_id"],
+        root: Some("project_id"),
     },
     Table {
         kind: "gantt_milestones",
@@ -123,6 +154,7 @@ pub const GANTT_TABLES: &[Table] = &[
         json: &[],
         parents: &[("project_id", "gantt_projects")],
         unique: &[],
+        root: Some("project_id"),
     },
 ];
 
@@ -177,23 +209,76 @@ impl Table {
     fn is_json(&self, column: &str) -> bool {
         self.json.contains(&column)
     }
+
+    /// The condition that picks the rows syncing with the space bound to `?{n}`.
+    fn space_sql(&self, n: usize) -> String {
+        match self.root {
+            None => format!("?{n} = ''"),
+            Some(column) => format!("COALESCE((SELECT space FROM sync_space WHERE root = {}.{column}), '') = ?{n}", self.name),
+        }
+    }
+
+    /// The root of a row that's here.
+    fn root_of(&self, conn: &Connection, id: &str) -> Result<Option<String>> {
+        let Some(column) = self.root else { return Ok(None) };
+        conn.query_row(&format!("SELECT {column} FROM {} WHERE {}", self.name, self.row_sql()), [id], |r| r.get(0)).optional()
+    }
+
+    /// The root a row from the server names.
+    fn root_in(&self, item: &SyncedItem) -> Option<String> {
+        match self.root? {
+            "id" => Some(item.id.clone()),
+            column => item.fields.get(column)?.as_str().map(String::from),
+        }
+    }
 }
 
 pub fn prepare(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
+    // Shadows from before spaces all belong to the personal space.
+    let old: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_shadow')
+            AND NOT EXISTS (SELECT 1 FROM pragma_table_info('sync_shadow') WHERE name = 'space')",
+        [],
+        |r| r.get(0),
+    )?;
+    let tx = conn.unchecked_transaction()?;
+    if old {
+        tx.execute_batch("ALTER TABLE sync_shadow RENAME TO sync_shadow_old")?;
+    }
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_shadow (
+            space   TEXT NOT NULL DEFAULT '',
             tbl     TEXT NOT NULL,
             row_key TEXT NOT NULL,
             version INTEGER NOT NULL,
             fields  TEXT NOT NULL,
             deleted INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (tbl, row_key)
+            PRIMARY KEY (space, tbl, row_key)
         );
         CREATE TABLE IF NOT EXISTS sync_meta (
             key   TEXT PRIMARY KEY,
             value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS sync_space (
+            root  TEXT PRIMARY KEY,
+            space TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS sync_moved (
+            space    TEXT NOT NULL,
+            tbl      TEXT NOT NULL,
+            row_key  TEXT NOT NULL,
+            moved_at INTEGER NOT NULL,
+            PRIMARY KEY (space, tbl, row_key)
         );",
-    )
+    )?;
+    if old {
+        tx.execute_batch(
+            "INSERT INTO sync_shadow (space, tbl, row_key, version, fields, deleted)
+                 SELECT '', tbl, row_key, version, fields, deleted FROM sync_shadow_old;
+             DROP TABLE sync_shadow_old;",
+        )?;
+    }
+    tx.commit()
 }
 
 // ---------- Which server ----------
@@ -219,7 +304,12 @@ pub fn bind(conn: &Connection, tables: &[Table], account: &str) -> Result<bool> 
         return Ok(false);
     }
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM sync_shadow", [])?;
+    // Shared projects belong to the old account: with the new one, everything
+    // starts in its personal space.
+    tx.execute_batch(
+        "DELETE FROM sync_shadow; DELETE FROM sync_space; DELETE FROM sync_moved;
+         DELETE FROM sync_meta WHERE key LIKE 'cursor%';",
+    )?;
     for table in tables {
         // Changing sync_dirty itself is left alone by the triggers.
         tx.execute(&format!("UPDATE {} SET sync_dirty = 1 WHERE sync_dirty = 0 AND {}", table.name, table.scope_sql()), [])?;
@@ -233,9 +323,17 @@ pub fn bind(conn: &Connection, tables: &[Table], account: &str) -> Result<bool> 
     Ok(true)
 }
 
-/// The highest `seq` pulled so far.
-pub fn cursor(conn: &Connection) -> Result<i64> {
-    Ok(meta(conn, "cursor")?.and_then(|v| v.parse().ok()).unwrap_or(0))
+fn cursor_key(space: &str) -> String {
+    if space == PERSONAL {
+        "cursor".into()
+    } else {
+        format!("cursor:{space}")
+    }
+}
+
+/// The highest `seq` pulled so far from a space.
+pub fn cursor(conn: &Connection, space: &str) -> Result<i64> {
+    Ok(meta(conn, &cursor_key(space))?.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
 /// How many rows and deletions haven't been sent yet.
@@ -248,8 +346,126 @@ pub fn pending(conn: &Connection, tables: &[Table]) -> Result<i64> {
             |r| r.get::<_, i64>(0),
         )?;
         count += table.tombstones(conn)?.len() as i64;
+        count += conn.query_row("SELECT COUNT(*) FROM sync_moved WHERE tbl = ?1", [table.kind], |r| r.get::<_, i64>(0))?;
     }
     Ok(count)
+}
+
+// ---------- Spaces ----------
+
+/// The space a root's rows sync with.
+pub fn space_of(conn: &Connection, root: &str) -> Result<String> {
+    Ok(conn
+        .query_row("SELECT space FROM sync_space WHERE root = ?1", [root], |r| r.get(0))
+        .optional()?
+        .unwrap_or_else(|| PERSONAL.into()))
+}
+
+/// The shared projects that rows here sync with.
+pub fn spaces(conn: &Connection) -> Result<Vec<String>> {
+    conn.prepare("SELECT DISTINCT space FROM sync_space ORDER BY space")?.query_map([], |r| r.get(0))?.collect()
+}
+
+/// Notes that a root's rows sync with a shared project that already has them,
+/// or will send them: they aren't sent from here. For a project that's shared
+/// from another computer. A root already in a shared project stays there.
+pub fn assign(conn: &Connection, root: &str, space: &str) -> Result<()> {
+    conn.execute("INSERT INTO sync_space (root, space) VALUES (?1, ?2) ON CONFLICT (root) DO NOTHING", params![root, space])?;
+    Ok(())
+}
+
+/// Moves a root and the rows under it to another space, as when a project is
+/// shared on this computer: they're sent to the new space as new, and deleted
+/// from the one they were in.
+pub fn move_root(conn: &Connection, tables: &[Table], root: &str, space: &str) -> Result<()> {
+    let old = space_of(conn, root)?;
+    if old == space {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    for table in tables {
+        let Some(column) = table.root else { continue };
+        let ids: Vec<String> = tx
+            .prepare(&format!("SELECT id FROM {} WHERE {column} = ?1 AND {}", table.name, table.scope_sql()))?
+            .query_map([root], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        for id in &ids {
+            if shadow(&tx, table, &old, id)?.is_some_and(|s| !s.deleted) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO sync_moved (space, tbl, row_key, moved_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![old, table.kind, id, now_ms()],
+                )?;
+            }
+            // Moved back before the move away was sent: nothing to delete there now.
+            tx.execute("DELETE FROM sync_moved WHERE space = ?1 AND tbl = ?2 AND row_key = ?3", params![space, table.kind, id])?;
+        }
+        // Changing sync_dirty itself is left alone by the triggers.
+        tx.execute(&format!("UPDATE {} SET sync_dirty = 1 WHERE {column} = ?1 AND {}", table.name, table.scope_sql()), [root])?;
+    }
+    if space == PERSONAL {
+        tx.execute("DELETE FROM sync_space WHERE root = ?1", [root])?;
+    } else {
+        tx.execute("INSERT OR REPLACE INTO sync_space (root, space) VALUES (?1, ?2)", params![root, space])?;
+    }
+    tx.commit()
+}
+
+/// Moves a project that was just shared on the server to sync with it there:
+/// the project and its links in projects.db, and the Gantt charts linked to it
+/// in gantt.db. The project's ID is the shared project's.
+pub fn share_project(projects: &Connection, gantt: &Connection, project_id: &str) -> Result<()> {
+    prepare(projects)?;
+    move_root(projects, PROJECT_TABLES, project_id, project_id)?;
+    let charts: Vec<String> = projects
+        .prepare("SELECT target FROM project_links WHERE project_id = ?1 AND kind = 'gantt'")?
+        .query_map([project_id], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    for chart in charts {
+        share_chart(gantt, &chart, project_id)?;
+    }
+    Ok(())
+}
+
+/// Moves a Gantt chart into a shared project, when it's here and still in the
+/// personal space. A chart already in a shared project stays in that one, also
+/// after it's unlinked.
+pub fn share_chart(gantt: &Connection, chart: &str, space: &str) -> Result<()> {
+    prepare(gantt)?;
+    let here: bool = gantt.query_row("SELECT EXISTS (SELECT 1 FROM gantt_projects WHERE id = ?1)", [chart], |r| r.get(0))?;
+    if here && space_of(gantt, chart)? == PERSONAL {
+        move_root(gantt, GANTT_TABLES, chart, space)?;
+    }
+    Ok(())
+}
+
+/// Forgets a shared project this computer no longer syncs with, as after
+/// leaving it: its rows are deleted here without counting as deletions to
+/// send, and what was known about it on the server goes. Gives back how many
+/// rows were deleted.
+pub fn drop_space(conn: &Connection, tables: &[Table], space: &str) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+    let mut deleted = 0;
+    // Children first, so deleting a parent doesn't take rows with it unseen.
+    for table in tables.iter().rev() {
+        let Some(column) = table.root else { continue };
+        let in_space = format!("{column} IN (SELECT root FROM sync_space WHERE space = ?1) AND {}", table.scope_sql());
+        let ids: Vec<String> = tx
+            .prepare(&format!("SELECT id FROM {} WHERE {in_space}", table.name))?
+            .query_map([space], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        tx.execute(&format!("DELETE FROM {} WHERE {in_space}", table.name), [space])?;
+        for id in &ids {
+            table.forget_tombstone(&tx, id)?;
+        }
+        deleted += ids.len();
+    }
+    tx.execute("DELETE FROM sync_shadow WHERE space = ?1", [space])?;
+    tx.execute("DELETE FROM sync_moved WHERE space = ?1", [space])?;
+    tx.execute("DELETE FROM sync_space WHERE space = ?1", [space])?;
+    tx.execute("DELETE FROM sync_meta WHERE key = ?1", [cursor_key(space)])?;
+    tx.commit()?;
+    Ok(deleted)
 }
 
 // ---------- Shadows and rows ----------
@@ -260,10 +476,10 @@ struct Shadow {
     deleted: bool,
 }
 
-fn shadow(conn: &Connection, table: &Table, id: &str) -> Result<Option<Shadow>> {
+fn shadow(conn: &Connection, table: &Table, space: &str, id: &str) -> Result<Option<Shadow>> {
     conn.query_row(
-        "SELECT version, fields, deleted FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2",
-        params![table.kind, id],
+        "SELECT version, fields, deleted FROM sync_shadow WHERE space = ?1 AND tbl = ?2 AND row_key = ?3",
+        params![space, table.kind, id],
         |r| {
             let fields: String = r.get(1)?;
             Ok(Shadow { version: r.get(0)?, fields: serde_json::from_str(&fields).unwrap_or_default(), deleted: r.get::<_, i64>(2)? != 0 })
@@ -272,12 +488,25 @@ fn shadow(conn: &Connection, table: &Table, id: &str) -> Result<Option<Shadow>> 
     .optional()
 }
 
-fn set_shadow(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<()> {
+fn set_shadow(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> Result<()> {
     conn.execute(
-        "INSERT INTO sync_shadow (tbl, row_key, version, fields, deleted) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(tbl, row_key) DO UPDATE SET version = excluded.version, fields = excluded.fields, deleted = excluded.deleted",
-        params![table.kind, item.id, item.version, Value::Object(item.fields.clone()).to_string(), item.deleted as i64],
+        "INSERT INTO sync_shadow (space, tbl, row_key, version, fields, deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(space, tbl, row_key) DO UPDATE SET version = excluded.version, fields = excluded.fields, deleted = excluded.deleted",
+        params![space, table.kind, item.id, item.version, Value::Object(item.fields.clone()).to_string(), item.deleted as i64],
     )?;
+    Ok(())
+}
+
+/// Forgets a row's tombstone once no space still has it to delete.
+fn finish_tombstone(conn: &Connection, table: &Table, id: &str) -> Result<()> {
+    let waiting: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2 AND deleted = 0)",
+        params![table.kind, id],
+        |r| r.get(0),
+    )?;
+    if !waiting {
+        table.forget_tombstone(conn, id)?;
+    }
     Ok(())
 }
 
@@ -337,7 +566,7 @@ fn parents_here(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<b
 
 /// Writes a row as the server has it, without it counting as a change made here.
 /// Gives back false when it was left out because a parent of it isn't here.
-fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool> {
+fn write_row(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> Result<bool> {
     let columns: Vec<&str> = table.columns.iter().copied().filter(|c| item.fields.contains_key(*c)).collect();
     if !parents_here(conn, table, item)? {
         return Ok(false);
@@ -356,7 +585,7 @@ fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool
         if others.iter().any(|other| *other < item.id) {
             // The server's copy is the one to go: remember it as deleted here, so
             // the next push deletes it on the server too.
-            set_shadow(conn, table, item)?;
+            set_shadow(conn, table, space, item)?;
             conn.execute(
                 "INSERT OR REPLACE INTO sync_tombstones (tbl, row_key, deleted_at) VALUES (?1, ?2, ?3)",
                 params![table.name, table.tombstone_key(&item.id), now_ms()],
@@ -397,15 +626,18 @@ fn write_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<bool
             params![item.id, item.version],
         )?;
     }
-    set_shadow(conn, table, item)?;
+    set_shadow(conn, table, space, item)?;
     Ok(true)
 }
 
 /// Deletes a row the server says is deleted, without it counting as a deletion made here.
-fn remove_row(conn: &Connection, table: &Table, item: &SyncedItem) -> Result<()> {
+fn remove_row(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> Result<()> {
     conn.execute(&format!("DELETE FROM {} WHERE {}", table.name, table.row_sql()), [&item.id])?;
     table.forget_tombstone(conn, &item.id)?;
-    set_shadow(conn, table, item)
+    if table.root == Some("id") {
+        conn.execute("DELETE FROM sync_space WHERE root = ?1 AND space = ?2", params![item.id, space])?;
+    }
+    set_shadow(conn, table, space, item)
 }
 
 // ---------- Push ----------
@@ -417,23 +649,31 @@ pub struct Sent {
     id: String,
     /// The row's local `sync_version` when it was read, or `None` for a deletion.
     version: Option<i64>,
+    /// A deletion because the row moved to another space, not because it was deleted.
+    moved: bool,
 }
 
 fn made_at(ms: Option<i64>) -> DateTime<Utc> {
     ms.and_then(DateTime::from_timestamp_millis).unwrap_or_else(Utc::now)
 }
 
-/// The changes to send: rows changed here and rows deleted here, parents first.
-pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<Sent>)> {
+/// The changes to send to a space: rows changed here and rows deleted here,
+/// parents first, and deletions of rows that moved away from it.
+pub fn collect(conn: &Connection, tables: &[Table], space: &str) -> Result<(Vec<Change>, Vec<Sent>)> {
     let mut changes = Vec::new();
     let mut sent = Vec::new();
     for (index, table) in tables.iter().enumerate() {
-        let sql = format!("SELECT id, sync_version, sync_updated_at FROM {} WHERE sync_dirty = 1 AND {}", table.name, table.scope_sql());
+        let sql = format!(
+            "SELECT id, sync_version, sync_updated_at FROM {} WHERE sync_dirty = 1 AND {} AND {}",
+            table.name,
+            table.scope_sql(),
+            table.space_sql(1)
+        );
         let dirty: Vec<(String, i64, Option<i64>)> =
-            conn.prepare(&sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_>>()?;
+            conn.prepare(&sql)?.query_map([space], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_>>()?;
         for (id, version, updated_at) in dirty {
             let Some((fields, _)) = row(conn, table, &id)? else { continue };
-            let last = shadow(conn, table, &id)?;
+            let last = shadow(conn, table, space, &id)?;
             // A row whose deletion this computer saw and that was made again is new.
             let (base, last_fields) = match &last {
                 Some(s) if !s.deleted => (s.version, Some(&s.fields)),
@@ -456,11 +696,36 @@ pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<
                 made_at: made_at(updated_at),
                 op: Op::Upsert { fields: changed },
             });
-            sent.push(Sent { table: index, id, version: Some(version) });
+            sent.push(Sent { table: index, id, version: Some(version), moved: false });
+        }
+
+        let moved: Vec<(String, i64)> = conn
+            .prepare("SELECT row_key, moved_at FROM sync_moved WHERE space = ?1 AND tbl = ?2")?
+            .query_map(params![space, table.kind], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        for (id, moved_at) in &moved {
+            match shadow(conn, table, space, id)? {
+                Some(s) if !s.deleted => {
+                    changes.push(Change {
+                        kind: table.kind.into(),
+                        id: id.clone(),
+                        base_version: s.version,
+                        made_at: made_at(Some(*moved_at)),
+                        op: Op::Delete,
+                    });
+                    sent.push(Sent { table: index, id: id.clone(), version: None, moved: true });
+                }
+                _ => {
+                    conn.execute("DELETE FROM sync_moved WHERE space = ?1 AND tbl = ?2 AND row_key = ?3", params![space, table.kind, id])?;
+                }
+            }
         }
 
         for (id, deleted_at) in table.tombstones(conn)? {
-            match shadow(conn, table, &id)? {
+            if moved.iter().any(|(m, _)| *m == id) {
+                continue;
+            }
+            match shadow(conn, table, space, &id)? {
                 Some(s) if !s.deleted => {
                     changes.push(Change {
                         kind: table.kind.into(),
@@ -469,10 +734,11 @@ pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<
                         made_at: made_at(Some(deleted_at)),
                         op: Op::Delete,
                     });
-                    sent.push(Sent { table: index, id, version: None });
+                    sent.push(Sent { table: index, id, version: None, moved: false });
                 }
-                // Never on the server, or already deleted there: nobody needs telling.
-                _ => table.forget_tombstone(conn, &id)?,
+                // Never on the server, or already deleted there: nobody needs telling,
+                // unless another space still has it.
+                _ => finish_tombstone(conn, table, &id)?,
             }
         }
     }
@@ -482,52 +748,66 @@ pub fn collect(conn: &Connection, tables: &[Table]) -> Result<(Vec<Change>, Vec<
 /// Takes in the server's answer to a push. Each row becomes what the server has,
 /// unless it was changed here again while the push was on its way, in which case
 /// that newer change goes in the next push. Gives back how many rows changed here.
-pub fn settle(conn: &Connection, tables: &[Table], sent: &[Sent], results: &[PushResult]) -> Result<usize> {
+pub fn settle(conn: &Connection, tables: &[Table], space: &str, sent: &[Sent], results: &[PushResult]) -> Result<usize> {
     let tx = conn.unchecked_transaction()?;
     // A row may be written before a row it names; they're checked at the end.
     tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut rewritten = 0;
     for (sent, result) in sent.iter().zip(results) {
         let table = &tables[sent.table];
+        if sent.moved {
+            // Gone from the space it left. Whatever the server says, the row lives on in its new one.
+            tx.execute("DELETE FROM sync_moved WHERE space = ?1 AND tbl = ?2 AND row_key = ?3", params![space, table.kind, sent.id])?;
+            match &result.item {
+                Some(item) => set_shadow(&tx, table, space, item)?,
+                None => {
+                    tx.execute("DELETE FROM sync_shadow WHERE space = ?1 AND tbl = ?2 AND row_key = ?3", params![space, table.kind, sent.id])?;
+                }
+            }
+            continue;
+        }
         let Some(item) = &result.item else {
             // A deletion of something the server never had.
-            table.forget_tombstone(&tx, &sent.id)?;
-            tx.execute("DELETE FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2", params![table.kind, sent.id])?;
+            tx.execute("DELETE FROM sync_shadow WHERE space = ?1 AND tbl = ?2 AND row_key = ?3", params![space, table.kind, sent.id])?;
+            finish_tombstone(&tx, table, &sent.id)?;
             continue;
         };
         match sent.version {
             None => {
-                table.forget_tombstone(&tx, &sent.id)?;
                 if item.deleted {
-                    set_shadow(&tx, table, item)?;
-                } else if row(&tx, table, &sent.id)?.is_none() {
-                    // The deletion lost to an edit made elsewhere: the row comes back.
-                    rewritten += write_row(&tx, table, item)? as usize;
+                    set_shadow(&tx, table, space, item)?;
+                    finish_tombstone(&tx, table, &sent.id)?;
+                } else {
+                    table.forget_tombstone(&tx, &sent.id)?;
+                    if row(&tx, table, &sent.id)?.is_none() {
+                        // The deletion lost to an edit made elsewhere: the row comes back.
+                        rewritten += write_row(&tx, table, space, item)? as usize;
+                    }
                 }
             }
             Some(version) => match row(&tx, table, &sent.id)? {
                 Some((_, now)) if now != version => {
                     // Changed again here meanwhile: keep that, and base it on the server's answer.
-                    set_shadow(&tx, table, item)?;
+                    set_shadow(&tx, table, space, item)?;
                 }
                 Some((fields, _)) => {
                     if item.deleted {
                         // The edit lost to a deletion made elsewhere.
-                        remove_row(&tx, table, item)?;
+                        remove_row(&tx, table, space, item)?;
                         rewritten += 1;
                     } else if fields != item.fields {
                         // Part of it lost a conflict, or the server has more: take the server's.
-                        rewritten += write_row(&tx, table, item)? as usize;
+                        rewritten += write_row(&tx, table, space, item)? as usize;
                     } else {
                         tx.execute(
                             &format!("UPDATE {} SET sync_dirty = 0, sync_version = ?2 WHERE {}", table.name, table.row_sql()),
                             params![sent.id, item.version],
                         )?;
-                        set_shadow(&tx, table, item)?;
+                        set_shadow(&tx, table, space, item)?;
                     }
                 }
                 // Deleted here meanwhile: its tombstone goes in the next push.
-                None => set_shadow(&tx, table, item)?,
+                None => set_shadow(&tx, table, space, item)?,
             },
         }
     }
@@ -537,10 +817,38 @@ pub fn settle(conn: &Connection, tables: &[Table], sent: &[Sent], results: &[Pus
 
 // ---------- Pull ----------
 
+/// Whether a row from `space` is one this computer keeps in step with it. A
+/// row here that syncs with another space is left alone, like a shared project's
+/// rows when its old copies in the personal space are deleted there. A root
+/// coming from a shared project that this computer has only in its personal
+/// space joins that project, which happens when it was shared from another computer.
+fn belongs(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> Result<bool> {
+    if table.root.is_none() {
+        return Ok(space == PERSONAL);
+    }
+    let root = match table.root_of(conn, &item.id)? {
+        Some(root) => root,
+        None if item.deleted => return Ok(true),
+        None => match table.root_in(item) {
+            Some(root) => root,
+            None => return Ok(space == PERSONAL),
+        },
+    };
+    let current = space_of(conn, &root)?;
+    if current == space {
+        return Ok(true);
+    }
+    if current == PERSONAL && space != PERSONAL && table.root == Some("id") && !item.deleted {
+        conn.execute("INSERT OR REPLACE INTO sync_space (root, space) VALUES (?1, ?2)", params![root, space])?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Writes in rows changed elsewhere, parents first. A row with a change made
 /// here that hasn't been sent yet is left as it is: that change is sent next,
 /// and the server settles the two. Gives back how many rows changed here.
-pub fn absorb(conn: &Connection, tables: &[Table], items: &[SyncedItem], cursor: i64) -> Result<usize> {
+pub fn absorb(conn: &Connection, tables: &[Table], space: &str, items: &[SyncedItem], cursor: i64) -> Result<usize> {
     let order: HashMap<&str, usize> = tables.iter().enumerate().map(|(i, t)| (t.kind, i)).collect();
     let mut known: Vec<(&Table, &SyncedItem)> =
         items.iter().filter_map(|item| order.get(item.kind.as_str()).map(|&i| (&tables[i], item))).collect();
@@ -560,6 +868,10 @@ pub fn absorb(conn: &Connection, tables: &[Table], items: &[SyncedItem], cursor:
     let mut changed = 0;
     let mut waiting: Vec<(&Table, &SyncedItem)> = Vec::new();
     for (table, item) in known {
+        if !belongs(&tx, table, space, item)? {
+            set_shadow(&tx, table, space, item)?;
+            continue;
+        }
         let dirty: bool = tx
             .query_row(&format!("SELECT sync_dirty FROM {} WHERE {}", table.name, table.row_sql()), [&item.id], |r| r.get::<_, i64>(0))
             .optional()?
@@ -574,38 +886,38 @@ pub fn absorb(conn: &Connection, tables: &[Table], items: &[SyncedItem], cursor:
         }
         if item.deleted {
             // Rows still waiting for a parent get their last try before deletions start.
-            changed += write_waiting(&tx, &mut waiting)?;
+            changed += write_waiting(&tx, space, &mut waiting)?;
             if row(&tx, table, &item.id)?.is_some() {
                 changed += 1;
             }
-            remove_row(&tx, table, item)?;
+            remove_row(&tx, table, space, item)?;
         } else if row(&tx, table, &item.id)?.map(|(fields, _)| fields) != Some(item.fields.clone()) {
             if parents_here(&tx, table, item)? {
-                changed += write_row(&tx, table, item)? as usize;
+                changed += write_row(&tx, table, space, item)? as usize;
             } else {
                 // Its parent may come later in this pull, like a parent task changed after its subtask.
                 waiting.push((table, item));
             }
         } else {
-            set_shadow(&tx, table, item)?;
+            set_shadow(&tx, table, space, item)?;
         }
     }
-    changed += write_waiting(&tx, &mut waiting)?;
-    set_meta(&tx, "cursor", &cursor.to_string())?;
+    changed += write_waiting(&tx, space, &mut waiting)?;
+    set_meta(&tx, &cursor_key(space), &cursor.to_string())?;
     tx.commit()?;
     Ok(changed)
 }
 
 /// Writes the rows that were waiting for a parent, again and again while that
 /// lets more of them in. Those whose parent never came are left out.
-fn write_waiting(conn: &Connection, waiting: &mut Vec<(&Table, &SyncedItem)>) -> Result<usize> {
+fn write_waiting(conn: &Connection, space: &str, waiting: &mut Vec<(&Table, &SyncedItem)>) -> Result<usize> {
     let mut changed = 0;
     loop {
         let before = waiting.len();
         let mut still = Vec::new();
         for (table, item) in waiting.drain(..) {
             if parents_here(conn, table, item)? {
-                changed += write_row(conn, table, item)? as usize;
+                changed += write_row(conn, table, space, item)? as usize;
             } else {
                 still.push((table, item));
             }
@@ -686,11 +998,11 @@ mod tests {
 
         /// One round, as team_sync does it: push, then pull.
         fn sync(&self, server: &mut Server) {
-            let (changes, sent) = collect(&self.0, PROJECT_TABLES).unwrap();
+            let (changes, sent) = collect(&self.0, PROJECT_TABLES, PERSONAL).unwrap();
             let results = server.push(&changes);
-            settle(&self.0, PROJECT_TABLES, &sent, &results).unwrap();
-            let (items, next) = server.pull(cursor(&self.0).unwrap());
-            absorb(&self.0, PROJECT_TABLES, &items, next).unwrap();
+            settle(&self.0, PROJECT_TABLES, PERSONAL, &sent, &results).unwrap();
+            let (items, next) = server.pull(cursor(&self.0, PERSONAL).unwrap());
+            absorb(&self.0, PROJECT_TABLES, PERSONAL, &items, next).unwrap();
         }
 
         fn projects(&self) -> Vec<(String, Vec<String>)> {
@@ -788,8 +1100,8 @@ mod tests {
         later();
         project_db::rename(&laptop.0, &p, "Newer").unwrap();
         // The laptop pulls "Older" before sending "Newer": its own stays until the server settles it.
-        let (items, next) = server.pull(cursor(&laptop.0).unwrap());
-        absorb(&laptop.0, PROJECT_TABLES, &items, next).unwrap();
+        let (items, next) = server.pull(cursor(&laptop.0, PERSONAL).unwrap());
+        absorb(&laptop.0, PROJECT_TABLES, PERSONAL, &items, next).unwrap();
         assert_eq!(laptop.projects()[0].0, "Newer");
 
         laptop.sync(&mut server);
@@ -810,9 +1122,9 @@ mod tests {
         project_db::rename(&desk.0, &p, "Later").unwrap();
         desk.sync(&mut server);
         // The laptop sends its earlier rename, loses, and takes the server's.
-        let (changes, sent) = collect(&laptop.0, PROJECT_TABLES).unwrap();
+        let (changes, sent) = collect(&laptop.0, PROJECT_TABLES, PERSONAL).unwrap();
         let results = server.push(&changes);
-        assert_eq!(settle(&laptop.0, PROJECT_TABLES, &sent, &results).unwrap(), 1);
+        assert_eq!(settle(&laptop.0, PROJECT_TABLES, PERSONAL, &sent, &results).unwrap(), 1);
         assert_eq!(laptop.projects()[0].0, "Later");
         assert_eq!(laptop.pending(), 0);
     }
@@ -908,7 +1220,7 @@ mod tests {
         assert!(bind(&desk.0, PROJECT_TABLES, "http://other:8787 me").unwrap());
         assert!(!bind(&desk.0, PROJECT_TABLES, "http://other:8787 me").unwrap());
         assert_eq!(desk.pending(), 1);
-        assert_eq!(cursor(&desk.0).unwrap(), 0);
+        assert_eq!(cursor(&desk.0, PERSONAL).unwrap(), 0);
 
         let mut second = Server::default();
         desk.sync(&mut second);
@@ -930,11 +1242,11 @@ mod tests {
         }
 
         fn sync(&self, server: &mut Server) {
-            let (changes, sent) = collect(&self.0, TOOLKIT_TABLES).unwrap();
+            let (changes, sent) = collect(&self.0, TOOLKIT_TABLES, PERSONAL).unwrap();
             let results = server.push(&changes);
-            settle(&self.0, TOOLKIT_TABLES, &sent, &results).unwrap();
-            let (items, next) = server.pull(cursor(&self.0).unwrap());
-            absorb(&self.0, TOOLKIT_TABLES, &items, next).unwrap();
+            settle(&self.0, TOOLKIT_TABLES, PERSONAL, &sent, &results).unwrap();
+            let (items, next) = server.pull(cursor(&self.0, PERSONAL).unwrap());
+            absorb(&self.0, TOOLKIT_TABLES, PERSONAL, &items, next).unwrap();
         }
 
         /// Saves a list as the page does: each thing at its place, and the ones in `remove` gone.
@@ -965,7 +1277,7 @@ mod tests {
         desk.sync(&mut server);
         project_db::rename(&desk.0, &p, "Other").unwrap();
         project_db::rename(&desk.0, &p, "Toolkit").unwrap();
-        let (changes, _) = collect(&desk.0, PROJECT_TABLES).unwrap();
+        let (changes, _) = collect(&desk.0, PROJECT_TABLES, PERSONAL).unwrap();
         assert!(changes.is_empty());
         assert_eq!(desk.pending(), 0);
     }
@@ -1043,7 +1355,7 @@ mod tests {
                 [r#"{"run":true,"command":"cargo build","name":"Build","id":"c1"}"#],
             )
             .unwrap();
-        let (changes, _) = collect(&desk.0, TOOLKIT_TABLES).unwrap();
+        let (changes, _) = collect(&desk.0, TOOLKIT_TABLES, PERSONAL).unwrap();
         assert!(changes.is_empty());
         assert_eq!(desk.pending(), 0);
     }
@@ -1060,11 +1372,11 @@ mod tests {
         }
 
         fn sync(&self, server: &mut Server) {
-            let (changes, sent) = collect(&self.0, GANTT_TABLES).unwrap();
+            let (changes, sent) = collect(&self.0, GANTT_TABLES, PERSONAL).unwrap();
             let results = server.push(&changes);
-            settle(&self.0, GANTT_TABLES, &sent, &results).unwrap();
-            let (items, next) = server.pull(cursor(&self.0).unwrap());
-            absorb(&self.0, GANTT_TABLES, &items, next).unwrap();
+            settle(&self.0, GANTT_TABLES, PERSONAL, &sent, &results).unwrap();
+            let (items, next) = server.pull(cursor(&self.0, PERSONAL).unwrap());
+            absorb(&self.0, GANTT_TABLES, PERSONAL, &items, next).unwrap();
         }
 
         fn run(&self, sql: &str) {
@@ -1227,5 +1539,299 @@ mod tests {
         assert_eq!(desk.count("gantt_dependencies"), 0);
         laptop.sync(&mut server);
         assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
+
+    // ---------- Shared projects ----------
+
+    /// A pretend server with a personal space for each person and the shared projects they're in.
+    #[derive(Default)]
+    struct Cloud {
+        spaces: HashMap<String, Server>,
+        members: HashMap<String, Vec<&'static str>>,
+    }
+
+    impl Cloud {
+        fn share(&mut self, project: &str, owner: &'static str) {
+            self.members.insert(project.into(), vec![owner]);
+        }
+
+        fn join(&mut self, project: &str, who: &'static str) {
+            self.members.get_mut(project).unwrap().push(who);
+        }
+
+        fn leave(&mut self, project: &str, who: &'static str) {
+            self.members.get_mut(project).unwrap().retain(|m| *m != who);
+        }
+
+        fn shared_with(&self, who: &str) -> Vec<String> {
+            let mut list: Vec<String> = self.members.iter().filter(|(_, m)| m.contains(&who)).map(|(p, _)| p.clone()).collect();
+            list.sort();
+            list
+        }
+
+        /// The kinds and ids of the rows a space has that aren't deleted.
+        fn rows(&self, space: &str) -> Vec<String> {
+            self.spaces
+                .get(space)
+                .map(|s| s.items.iter().filter(|(_, (i, _))| i.deleted.is_none()).map(|((k, id), _)| format!("{k} {id}")).collect())
+                .unwrap_or_default()
+        }
+    }
+
+    /// A computer with projects.db and gantt.db, signed in as `who`.
+    struct Desk {
+        who: &'static str,
+        projects: Connection,
+        gantt: Connection,
+    }
+
+    impl Desk {
+        fn new(who: &'static str) -> Self {
+            let projects = Connection::open_in_memory().unwrap();
+            project_db::create_tables(&projects).unwrap();
+            bind(&projects, PROJECT_TABLES, who).unwrap();
+            let gantt = crate::gantt_db::initialize(std::path::Path::new(":memory:")).unwrap();
+            bind(&gantt, GANTT_TABLES, who).unwrap();
+            Desk { who, projects, gantt }
+        }
+
+        /// One round, as team_sync does it.
+        fn sync(&self, cloud: &mut Cloud) {
+            let shared = cloud.shared_with(self.who);
+            for (conn, tables) in [(&self.projects, PROJECT_TABLES), (&self.gantt, GANTT_TABLES)] {
+                if std::ptr::eq(tables, PROJECT_TABLES) {
+                    for id in &shared {
+                        assign(conn, id, id).unwrap();
+                    }
+                }
+                for space in spaces(conn).unwrap() {
+                    if !shared.contains(&space) {
+                        drop_space(conn, tables, &space).unwrap();
+                    }
+                }
+                for space in shared.iter().map(String::as_str).chain([PERSONAL]) {
+                    let on_server = if space == PERSONAL { format!("personal-{}", self.who) } else { space.to_string() };
+                    let server = cloud.spaces.entry(on_server).or_default();
+                    let (changes, sent) = collect(conn, tables, space).unwrap();
+                    let results = server.push(&changes);
+                    settle(conn, tables, space, &sent, &results).unwrap();
+                    let (items, next) = server.pull(cursor(conn, space).unwrap());
+                    absorb(conn, tables, space, &items, next).unwrap();
+                }
+            }
+        }
+
+        fn share(&self, cloud: &mut Cloud, project: &str) {
+            cloud.share(project, self.who);
+            share_project(&self.projects, &self.gantt, project).unwrap();
+        }
+
+        fn project(&self, name: &str) -> String {
+            project_db::create(&self.projects, name).unwrap()
+        }
+
+        fn chart(&self, id: &str, name: &str) {
+            self.gantt
+                .execute_batch(&format!(
+                    "INSERT INTO gantt_projects (id, name, start_date) VALUES ('{id}', '{name}', '2026-12-01');
+                     INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date) VALUES ('{id}-t1', '{id}', 'Design', '2026-12-01', '2026-12-05');
+                     INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, parent_task_id)
+                         VALUES ('{id}-t2', '{id}', 'Mockups', '2026-12-01', '2026-12-02', '{id}-t1');"
+                ))
+                .unwrap();
+        }
+
+        /// What's here: each project with its links, then each chart with its tasks.
+        fn contents(&self) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+            let projects = project_db::list(&self.projects)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.name, p.links.into_iter().map(|l| format!("{} {}", l.kind, l.target)).collect()))
+                .collect();
+            let charts = self
+                .gantt
+                .prepare(
+                    "SELECT p.name || ': ' || COALESCE((SELECT group_concat(title, ', ') FROM
+                        (SELECT title FROM gantt_tasks WHERE project_id = p.id ORDER BY title)), '')
+                     FROM gantt_projects p ORDER BY p.name",
+                )
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            (projects, charts)
+        }
+
+        fn pending(&self) -> i64 {
+            pending(&self.projects, PROJECT_TABLES).unwrap() + pending(&self.gantt, GANTT_TABLES).unwrap()
+        }
+    }
+
+    /// Me with a project "Launch" that has a folder and the chart "g1" linked,
+    /// and a project and chart of my own besides, synced from my desk.
+    fn launch(cloud: &mut Cloud) -> (Desk, String) {
+        let desk = Desk::new("me");
+        let p = desk.project("Launch");
+        project_db::link(&desk.projects, &p, "folder", "C:\\code\\launch", "").unwrap();
+        desk.chart("g1", "Launch plan");
+        project_db::link(&desk.projects, &p, "gantt", "g1", "").unwrap();
+        desk.project("Mine");
+        desk.chart("g2", "My plan");
+        desk.sync(cloud);
+        (desk, p)
+    }
+
+    #[test]
+    fn sharing_a_project_moves_it_and_its_charts_to_the_shared_project() {
+        let mut cloud = Cloud::default();
+        let (desk, p) = launch(&mut cloud);
+        let before = desk.contents();
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+
+        assert_eq!(desk.contents(), before, "nothing changes on the computer that shared it");
+        assert_eq!(desk.pending(), 0);
+        let shared = cloud.rows(&p);
+        assert_eq!(shared.len(), 6, "{shared:?}");
+        assert!(shared.contains(&format!("projects {p}")) && shared.contains(&"gantt_projects g1".to_string()));
+        let personal = cloud.rows("personal-me");
+        assert_eq!(personal.len(), 4, "only Mine and My plan stay: {personal:?}");
+        assert!(!personal.iter().any(|r| r.contains(&p) || r.contains("g1")));
+    }
+
+    #[test]
+    fn a_friend_who_joins_gets_only_the_shared_project() {
+        let mut cloud = Cloud::default();
+        let (desk, p) = launch(&mut cloud);
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+
+        let friend = Desk::new("sam");
+        friend.sync(&mut cloud);
+        assert_eq!(friend.contents(), (vec![], vec![]));
+        cloud.join(&p, "sam");
+        friend.sync(&mut cloud);
+        let (projects, charts) = friend.contents();
+        assert_eq!(projects, [("Launch".to_string(), vec!["folder C:\\code\\launch".to_string(), "gantt g1".to_string()])]);
+        assert_eq!(charts, ["Launch plan: Design, Mockups"]);
+        assert_eq!(friend.pending(), 0);
+    }
+
+    #[test]
+    fn my_other_computer_keeps_a_project_shared_from_this_one() {
+        let mut cloud = Cloud::default();
+        let (desk, p) = launch(&mut cloud);
+        let laptop = Desk::new("me");
+        laptop.sync(&mut cloud);
+        let before = laptop.contents();
+
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        laptop.sync(&mut cloud);
+        assert_eq!(laptop.contents(), before, "its old copies being deleted from the personal space leave it alone");
+        assert_eq!(laptop.pending(), 0);
+        assert_eq!(space_of(&laptop.gantt, "g1").unwrap(), p);
+
+        // And it now syncs with the shared project, not the personal space.
+        laptop.gantt.execute("UPDATE gantt_tasks SET title = 'Wireframes' WHERE id = 'g1-t2'", []).unwrap();
+        laptop.sync(&mut cloud);
+        desk.sync(&mut cloud);
+        assert_eq!(desk.contents().1[0], "Launch plan: Design, Wireframes");
+        assert_eq!(cloud.rows("personal-me").len(), 4);
+    }
+
+    #[test]
+    fn edits_in_a_shared_project_reach_every_member() {
+        let mut cloud = Cloud::default();
+        let (desk, p) = launch(&mut cloud);
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        cloud.join(&p, "sam");
+        let friend = Desk::new("sam");
+        friend.sync(&mut cloud);
+
+        project_db::rename(&friend.projects, &p, "Launch v2").unwrap();
+        friend.gantt.execute("UPDATE gantt_tasks SET title = 'Research' WHERE id = 'g1-t1'", []).unwrap();
+        friend.sync(&mut cloud);
+        desk.sync(&mut cloud);
+        let (projects, charts) = desk.contents();
+        assert!(projects.iter().any(|(name, _)| name == "Launch v2"));
+        assert!(charts.contains(&"Launch plan: Mockups, Research".to_string()));
+        assert_eq!((desk.pending(), friend.pending()), (0, 0));
+    }
+
+    #[test]
+    fn a_chart_linked_after_sharing_joins_and_stays_when_unlinked() {
+        let mut cloud = Cloud::default();
+        let (desk, p) = launch(&mut cloud);
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        cloud.join(&p, "sam");
+        let friend = Desk::new("sam");
+
+        // As project_link does it.
+        let link = project_db::link(&desk.projects, &p, "gantt", "g2", "").unwrap();
+        share_chart(&desk.gantt, "g2", &space_of(&desk.projects, &p).unwrap()).unwrap();
+        desk.sync(&mut cloud);
+        friend.sync(&mut cloud);
+        assert_eq!(friend.contents().1, ["Launch plan: Design, Mockups", "My plan: Design, Mockups"]);
+
+        project_db::unlink(&desk.projects, &link).unwrap();
+        desk.sync(&mut cloud);
+        friend.sync(&mut cloud);
+        assert_eq!(friend.contents().1.len(), 2, "unlinked, it's still shared");
+        assert_eq!(space_of(&desk.gantt, "g2").unwrap(), p);
+    }
+
+    #[test]
+    fn leaving_a_shared_project_removes_it_here_and_nowhere_else() {
+        let mut cloud = Cloud::default();
+        let (desk, p) = launch(&mut cloud);
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        cloud.join(&p, "sam");
+        let friend = Desk::new("sam");
+        friend.sync(&mut cloud);
+        assert_eq!(friend.contents().1.len(), 1);
+
+        cloud.leave(&p, "sam");
+        friend.sync(&mut cloud);
+        assert_eq!(friend.contents(), (vec![], vec![]));
+        assert_eq!(friend.pending(), 0, "nothing to send: removing it here isn't deleting it");
+        desk.sync(&mut cloud);
+        assert_eq!(cloud.rows(&p).len(), 6);
+        assert_eq!(desk.contents().1.len(), 2);
+    }
+
+    #[test]
+    fn another_account_takes_shared_projects_back_to_its_personal_space() {
+        let mut cloud = Cloud::default();
+        let (desk, p) = launch(&mut cloud);
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        let before = desk.contents();
+
+        let other = Desk { who: "other", projects: desk.projects, gantt: desk.gantt };
+        bind(&other.projects, PROJECT_TABLES, "other").unwrap();
+        bind(&other.gantt, GANTT_TABLES, "other").unwrap();
+        other.sync(&mut cloud);
+        assert_eq!(other.contents(), before);
+        assert_eq!(cloud.rows("personal-other").len(), 10);
+    }
+
+    #[test]
+    fn shadows_from_before_spaces_belong_to_the_personal_space() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sync_shadow (tbl TEXT NOT NULL, row_key TEXT NOT NULL, version INTEGER NOT NULL,
+                 fields TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (tbl, row_key));
+             INSERT INTO sync_shadow VALUES ('projects', 'p1', 3, '{}', 0);",
+        )
+        .unwrap();
+        prepare(&conn).unwrap();
+        prepare(&conn).unwrap();
+        let row: (String, i64) = conn.query_row("SELECT space, version FROM sync_shadow WHERE row_key = 'p1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(row, (PERSONAL.to_string(), 3));
     }
 }
