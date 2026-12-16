@@ -15,6 +15,7 @@
 //! server changed what's in projects.db, `saved-data-changed` with the lists of
 //! toolkit.db that changed, like `["command"]`, and `gantt-changed` for gantt.db.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use toolkit_sync::api::{ProjectInfo, PullQuery, PullResponse, PushRequest, PushResponse, UserInfo, MAX_PUSH};
+use toolkit_sync::Role;
 
 use crate::gantt_db::GanttDb;
 use crate::local_data::LocalData;
@@ -83,6 +85,8 @@ struct Shared {
     /// Held through each round, and while a project is shared, left or stops
     /// being shared, so a round never sees that half done.
     turn: tokio::sync::Mutex<()>,
+    /// The shared projects this account is only a viewer in, as of the last round.
+    viewing: Mutex<Vec<String>>,
 }
 
 /// The sync loop's state, managed by Tauri.
@@ -138,13 +142,25 @@ pub fn team_sync_status(sync: tauri::State<'_, TeamSync>) -> SyncStatus {
     sync.0.status.lock().unwrap().clone()
 }
 
+/// Whether this account can only look at a shared project. Moving a chart or a
+/// command into one would only have it put back, so it stays where it is.
+fn viewer_in(app: &AppHandle, space: &str) -> bool {
+    app.state::<TeamSync>().0.viewing.lock().unwrap().iter().any(|s| s == space)
+}
+
 /// Moves a Gantt chart into a shared project: see `sync_store::share_chart`.
 pub(crate) fn share_chart(app: &AppHandle, chart: &str, space: &str) -> rusqlite::Result<()> {
+    if viewer_in(app, space) {
+        return Ok(());
+    }
     sync_store::share_chart(&app.state::<GanttDb>().inner().0.lock().unwrap(), chart, space)
 }
 
 /// Moves a saved command into a shared project: see `sync_store::share_command`.
 pub(crate) fn share_command(app: &AppHandle, command: &str, space: &str) -> rusqlite::Result<()> {
+    if viewer_in(app, space) {
+        return Ok(());
+    }
     sync_store::share_command(&app.state::<LocalData>().inner().0.lock().unwrap(), command, space)
 }
 
@@ -238,7 +254,10 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
     // Asked every round, so that leaving a project, or its deletion, is noticed.
     let request = team_server::client().get(format!("{url}/api/projects")).bearer_auth(&saved.token);
     let projects: Vec<ProjectInfo> = team_server::send(request).await.map_err(|e| Stop::from_call(e, url))?;
-    let in_projects: Vec<String> = projects.into_iter().map(|p| p.id).collect();
+    let in_projects: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
+    let viewing: Vec<String> = projects.iter().filter(|p| p.role == Role::Viewer).map(|p| p.id.clone()).collect();
+    *shared.viewing.lock().unwrap() = viewing.clone();
+    let mut undone: HashMap<String, usize> = HashMap::new();
     let sending = |count: usize| {
         let mut status = shared.status.lock().unwrap().clone();
         status.state = SyncState::Syncing;
@@ -246,7 +265,21 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
         update(app, shared, status);
     };
     for (db, tables, event) in databases(app) {
-        let rewritten = sync_db(db, tables, url, &saved.token, &saved.user, &in_projects, pull, &sending).await?;
+        // A viewer's changes would be refused, and wait to be sent forever.
+        let mut put_back = 0;
+        {
+            let conn = db.lock().unwrap();
+            sync_store::prepare(&conn)?;
+            for space in &viewing {
+                let rows = sync_store::revert(&conn, tables, space)?;
+                if rows > 0 {
+                    log::info!("team sync: viewer in shared project {space}; put back {rows} rows changed here");
+                    *undone.entry(space.clone()).or_default() += rows;
+                    put_back += rows;
+                }
+            }
+        }
+        let rewritten = put_back + sync_db(db, tables, url, &saved.token, &saved.user, &in_projects, pull, &sending).await?;
         if rewritten > 0 {
             if event == "saved-data-changed" {
                 let lists: Vec<&str> = tables.iter().filter_map(|t| t.scope.map(|(_, list)| list)).collect();
@@ -256,7 +289,21 @@ async fn round(app: &AppHandle, shared: &Shared, url: &str, pull: bool) -> Resul
             }
         }
     }
+    let put_back: Vec<PutBack> = projects
+        .iter()
+        .filter_map(|p| undone.get(&p.id).map(|&count| PutBack { project: p.name.clone(), count }))
+        .collect();
+    if !put_back.is_empty() {
+        let _ = app.emit("team-sync-put-back", put_back);
+    }
     Ok(())
+}
+
+/// Changes made here in a project this account is a viewer in, put back, to tell the page.
+#[derive(Debug, Clone, Serialize)]
+struct PutBack {
+    project: String,
+    count: usize,
 }
 
 /// Syncs `db`'s `tables` with each shared project in `shared`, then with the

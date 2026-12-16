@@ -144,7 +144,7 @@
 {#if shared}
   <p class="hint">
     Shared on the team server. You're {owner ? 'its owner' : `an ${shared.role}`}. It and its Gantt charts sync with everyone
-    in it{shared.role === 'viewer' ? '. As a viewer you can look; changes you make stay on this computer' : ''}.
+    in it{shared.role === 'viewer' ? '. As a viewer you can look and run its saved commands. Changes you make to it here are put back at the next sync' : ''}.
   </p>
 
   <ul class="people" aria-label="Who's in it">
@@ -176,7 +176,7 @@
     <div class="invite">
       <select bind:value={inviteRole} aria-label="Role for the invite">
         <option value="editor">Editor: can change things</option>
-        <option value="viewer">Viewer: can only look</option>
+        <option value="viewer">Viewer: can look and run commands</option>
       </select>
       <button onclick={makeInvite} disabled={busy}>Make an invite code</button>
     </div>

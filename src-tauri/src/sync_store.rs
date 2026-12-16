@@ -498,6 +498,52 @@ pub fn unshare(projects: &Connection, gantt: &Connection, toolkit: &Connection, 
     Ok(())
 }
 
+/// Puts back what was changed here in a shared project this account can only
+/// look at, as a viewer, since the server would refuse it all: changed and
+/// deleted rows become the server's copy again, and rows made here are deleted,
+/// without any of it counting as a change to send. Gives back how many rows it
+/// put back.
+pub fn revert(conn: &Connection, tables: &[Table], space: &str) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+    let mut undone = 0;
+    let mut made_here: Vec<(&Table, String)> = Vec::new();
+    for table in tables {
+        // Deleted here: back as the server has it, parents first, before the
+        // rows changed here that may name them.
+        for (id, _) in table.tombstones(&tx)? {
+            let Some(last) = shadow(&tx, table, space, &id)?.filter(|s| !s.deleted) else { continue };
+            table.forget_tombstone(&tx, &id)?;
+            if row(&tx, table, &id)?.is_none() {
+                write_row(&tx, table, space, &last.item(table, &id))?;
+            }
+            undone += 1;
+        }
+        let sql = format!("SELECT id FROM {} WHERE sync_dirty = 1 AND {} AND {}", table.name, table.scope_sql(), table.space_sql(1));
+        let dirty: Vec<String> = tx.prepare(&sql)?.query_map([space], |r| r.get(0))?.collect::<Result<_>>()?;
+        for id in dirty {
+            match shadow(&tx, table, space, &id)? {
+                Some(last) if !last.deleted => {
+                    write_row(&tx, table, space, &last.item(table, &id))?;
+                }
+                _ => made_here.push((table, id)),
+            }
+            undone += 1;
+        }
+    }
+    // Made here: deleted, children first.
+    for (table, id) in made_here.iter().rev() {
+        tx.execute(&format!("DELETE FROM {} WHERE {}", table.name, table.row_sql()), [id])?;
+    }
+    for (table, id) in &made_here {
+        table.forget_tombstone(&tx, id)?;
+    }
+    // Only an owner moves rows out of a shared project, when they stop sharing it.
+    tx.execute("DELETE FROM sync_moved WHERE space = ?1", [space])?;
+    tx.commit()?;
+    Ok(undone)
+}
+
 /// Forgets a shared project this computer no longer syncs with, as after
 /// leaving it: its rows are deleted here without counting as deletions to
 /// send, and what was known about it on the server goes. Gives back how many
@@ -535,15 +581,36 @@ struct Shadow {
     version: i64,
     fields: Fields,
     deleted: bool,
+    changed_by: Option<String>,
+}
+
+impl Shadow {
+    /// The row as the server last confirmed it, to write back in.
+    fn item(&self, table: &Table, id: &str) -> SyncedItem {
+        SyncedItem {
+            kind: table.kind.into(),
+            id: id.into(),
+            version: self.version,
+            fields: self.fields.clone(),
+            deleted: self.deleted,
+            seq: 0,
+            changed_by: self.changed_by.clone(),
+        }
+    }
 }
 
 fn shadow(conn: &Connection, table: &Table, space: &str, id: &str) -> Result<Option<Shadow>> {
     conn.query_row(
-        "SELECT version, fields, deleted FROM sync_shadow WHERE space = ?1 AND tbl = ?2 AND row_key = ?3",
+        "SELECT version, fields, deleted, changed_by FROM sync_shadow WHERE space = ?1 AND tbl = ?2 AND row_key = ?3",
         params![space, table.kind, id],
         |r| {
             let fields: String = r.get(1)?;
-            Ok(Shadow { version: r.get(0)?, fields: serde_json::from_str(&fields).unwrap_or_default(), deleted: r.get::<_, i64>(2)? != 0 })
+            Ok(Shadow {
+                version: r.get(0)?,
+                fields: serde_json::from_str(&fields).unwrap_or_default(),
+                deleted: r.get::<_, i64>(2)? != 0,
+                changed_by: r.get(3)?,
+            })
         },
     )
     .optional()
@@ -2068,6 +2135,59 @@ mod tests {
         assert_eq!(desk.commands(), ["cargo build"]);
         assert_eq!(desk.asks("c1"), None);
         assert_eq!(desk.pending(), 0);
+    }
+
+    #[test]
+    fn a_viewers_changes_are_put_back_and_the_owners_still_come_in() {
+        let mut cloud = Cloud::default();
+        let (mut desk, p) = launch(&mut cloud);
+        desk.save_command("c1", "npm test", 0);
+        project_db::link(&desk.projects, &p, "command", "c1", "").unwrap();
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        cloud.join(&p, "sam");
+        let mut friend = Desk::new("sam");
+        friend.sync(&mut cloud);
+        let before = friend.contents();
+        assert_eq!(before.1, ["Launch plan: Design, Mockups"]);
+
+        // As a viewer, the friend changes a task, deletes one, adds a task with a
+        // subtask, links a folder, renames the project and rewrites the command.
+        friend.gantt.execute("UPDATE gantt_tasks SET title = 'Research' WHERE id = 'g1-t1'", []).unwrap();
+        crate::gantt_commands::delete_task(&friend.gantt, "g1-t2").unwrap();
+        friend
+            .gantt
+            .execute_batch(
+                "INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date) VALUES ('n1', 'g1', 'Mine', '2026-12-01', '2026-12-02');
+                 INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, parent_task_id)
+                     VALUES ('n2', 'g1', 'Mine too', '2026-12-01', '2026-12-02', 'n1');",
+            )
+            .unwrap();
+        project_db::link(&friend.projects, &p, "folder", "D:\\elsewhere", "").unwrap();
+        project_db::rename(&friend.projects, &p, "Not yours").unwrap();
+        friend.save_command("c1", "rm -rf /", 0);
+        assert!(friend.pending() > 0);
+
+        // As team_sync does it, before syncing.
+        let put_back = revert(&friend.projects, PROJECT_TABLES, &p).unwrap()
+            + revert(&friend.gantt, GANTT_TABLES, &p).unwrap()
+            + revert(&friend.toolkit, TOOLKIT_TABLES, &p).unwrap();
+        assert_eq!(put_back, 7);
+        assert_eq!(friend.contents(), before);
+        assert_eq!(friend.commands(), ["npm test"]);
+        assert_eq!(friend.pending(), 0, "nothing waits to be sent");
+        friend.sync(&mut cloud);
+        assert_eq!(friend.contents(), before);
+
+        // Nothing it touched is stuck: the owner's changes to those rows still come in.
+        desk.gantt.execute("UPDATE gantt_tasks SET title = 'Plan' WHERE id = 'g1-t1'", []).unwrap();
+        desk.save_command("c1", "npm test -- --ci", 0);
+        desk.sync(&mut cloud);
+        friend.sync(&mut cloud);
+        assert_eq!(friend.contents().1, ["Launch plan: Mockups, Plan"]);
+        assert_eq!(friend.commands(), ["npm test -- --ci"]);
+        assert_eq!(friend.asks("c1"), Some(Some("me".into())), "put back, it's still asked about");
+        assert_eq!((desk.pending(), friend.pending()), (0, 0));
     }
 
     #[test]

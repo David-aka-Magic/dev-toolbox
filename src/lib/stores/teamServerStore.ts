@@ -11,6 +11,7 @@ import { listen } from '@tauri-apps/api/event';
 import { settings } from './settingsStore';
 import { refreshProjects } from './projectStore';
 import { reloadAfterSync as reloadGantt } from './ganttStore';
+import { showNotice } from './noticeStore';
 
 export type ConnectionState = 'signedOut' | 'connected' | 'offline' | 'problem';
 
@@ -276,6 +277,13 @@ export function watchTeamServer(): () => void {
     }),
     listen('gantt-changed', () => {
       reloadGantt().catch((e) => console.error('Could not reload Gantt charts after a sync:', e));
+    }),
+    // A viewer's changes to a shared project, which the server would refuse, were put back.
+    listen<{ project: string; count: number }[]>('team-sync-put-back', ({ payload }) => {
+      for (const { project, count } of payload) {
+        const changes = count === 1 ? '1 change' : `${count} changes`;
+        showNotice({ text: `You're a viewer, so ${changes} made on this computer went back to how the team server has it in`, about: project });
+      }
     }),
   ];
   return () => {
