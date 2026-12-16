@@ -4,7 +4,7 @@
   import { settings } from '$lib/stores/settingsStore';
   import Modal from '../ui/Modal.svelte';
   import {
-    tasks, createTask, updateTask, deleteTask,
+    tasks, createTask, updateTask, deleteTask, deleteQuestion,
     type GanttTask, type GanttTaskInput,
   } from '$lib/stores/ganttStore';
 
@@ -143,7 +143,7 @@
 
   async function remove() {
     if (!task) return;
-    if (!(await confirmAction(`Delete "${task.title}"?`, { title: 'Delete', confirm: 'Delete', danger: true }))) return;
+    if (!(await confirmAction(deleteQuestion(task.id), { title: 'Delete', confirm: 'Delete', danger: true }))) return;
     saving = true;
     try {
       await deleteTask(task.id);

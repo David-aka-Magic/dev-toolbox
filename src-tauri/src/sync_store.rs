@@ -1210,4 +1210,22 @@ mod tests {
         }
         assert_eq!((desk.pending(), laptop.pending()), (0, 0));
     }
+
+    #[test]
+    fn deleting_a_parent_task_in_the_app_deletes_its_subtasks_on_the_other_computer() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Gantt::new(), Gantt::new());
+        desk.run(A_CHART);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+
+        // As the Gantt view does it: the task, its subtask and their dependency go together.
+        crate::gantt_commands::delete_task(&laptop.0, "t1").unwrap();
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        assert_eq!(desk.tasks(), ["Build"]);
+        assert_eq!(desk.count("gantt_dependencies"), 0);
+        laptop.sync(&mut server);
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+    }
 }

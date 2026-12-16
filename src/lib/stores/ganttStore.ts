@@ -249,10 +249,29 @@ export async function updateTask(id: string, input: GanttTaskInput): Promise<Gan
   return task;
 }
 
+/** Deletes a task with its subtasks, and the dependencies of all of them. */
 export async function deleteTask(id: string): Promise<void> {
-  await invoke('delete_gantt_task', { id });
-  tasks.update(prev => prev.filter(t => t.id !== id));
-  selectedTaskId.update(sel => (sel === id ? null : sel));
+  const gone = new Set(await invoke<string[]>('delete_gantt_task', { id }));
+  tasks.update(prev => prev.filter(t => !gone.has(t.id)));
+  dependencies.update(prev => prev.filter(d => !gone.has(d.from_task_id) && !gone.has(d.to_task_id)));
+  selectedTaskId.update(sel => (sel && gone.has(sel) ? null : sel));
+}
+
+/** What to ask before deleting a task, saying how many subtasks go with it. */
+export function deleteQuestion(id: string): string {
+  const all = get(tasks);
+  const title = all.find(t => t.id === id)?.title;
+  let count = 0;
+  const seen = new Set([id]);
+  for (let parents = [id]; parents.length; ) {
+    const children = all.filter(t => t.parent_task_id && parents.includes(t.parent_task_id) && !seen.has(t.id));
+    children.forEach(t => seen.add(t.id));
+    count += children.length;
+    parents = children.map(t => t.id);
+  }
+  const what = title ? `"${title}"` : 'this task';
+  if (!count) return `Delete ${what}?`;
+  return `Delete ${what} and its ${count === 1 ? 'subtask' : `${count} subtasks`}?`;
 }
 
 export async function batchUpdateTasks(updates: GanttTaskUpdate[]): Promise<GanttTask[]> {

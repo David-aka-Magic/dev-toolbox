@@ -638,11 +638,31 @@ pub fn update_gantt_task(
 pub fn delete_gantt_task(
     state: State<'_, GanttDb>,
     id: String,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM gantt_tasks WHERE id = ?1", params![id])
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    delete_task(&conn, &id).map_err(|e| e.to_string())
+}
+
+/// The task and its subtasks, at any depth. UNION rather than UNION ALL, so a
+/// loop of parents can't go on forever.
+const TASK_TREE: &str = "WITH RECURSIVE tree(id) AS (
+        SELECT ?1
+        UNION
+        SELECT t.id FROM gantt_tasks t JOIN tree ON t.parent_task_id = tree.id
+    )";
+
+/// Deletes a task with its subtasks, at any depth, and gives back the ids that
+/// went. A subtask points at its parent without ON DELETE, so SQLite refuses to
+/// delete a parent on its own; one statement deleting them all is allowed, as
+/// the links are checked when it ends. Their dependencies go with them (ON
+/// DELETE CASCADE), and each deleted row is a deletion to sync.
+pub(crate) fn delete_task(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<Vec<String>> {
+    let ids: Vec<String> = conn
+        .prepare(&format!("{TASK_TREE} SELECT gantt_tasks.id FROM gantt_tasks JOIN tree ON tree.id = gantt_tasks.id"))?
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    conn.execute(&format!("{TASK_TREE} DELETE FROM gantt_tasks WHERE id IN tree"), [id])?;
+    Ok(ids)
 }
 
 /// Assigns consecutive sort_order values (0, 1, 2 …) to the supplied task IDs.
@@ -1004,5 +1024,83 @@ mod calendar_tests {
         assert_eq!(items[0].progress, 50);
         let milestone = items.iter().find(|item| item.kind == "milestone").unwrap();
         assert_eq!((milestone.start_date.as_str(), milestone.end_date.as_str()), ("2026-03-31", "2026-03-31"));
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn db() -> rusqlite::Connection {
+        let conn = crate::gantt_db::initialize(Path::new(":memory:")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO gantt_projects (id, name, start_date) VALUES ('p', 'Launch', '2026-03-01');
+             INSERT INTO gantt_tasks (id, project_id, title, start_date, end_date, parent_task_id) VALUES
+                 ('parent', 'p', 'Parent', '2026-03-01', '2026-03-10', NULL),
+                 ('child', 'p', 'Child', '2026-03-01', '2026-03-05', 'parent'),
+                 ('grandchild', 'p', 'Grandchild', '2026-03-01', '2026-03-02', 'child'),
+                 ('other', 'p', 'Other', '2026-03-11', '2026-03-20', NULL);
+             INSERT INTO gantt_dependencies (id, project_id, from_task_id, to_task_id) VALUES ('d', 'p', 'child', 'other');",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn left(conn: &rusqlite::Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!("SELECT id FROM {table} ORDER BY id"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn deleting_a_parent_task_deletes_its_subtasks_at_any_depth() {
+        let conn = db();
+        let mut gone = delete_task(&conn, "parent").unwrap();
+        gone.sort();
+        assert_eq!(gone, ["child", "grandchild", "parent"]);
+        assert_eq!(left(&conn, "gantt_tasks"), ["other"]);
+        assert!(left(&conn, "gantt_dependencies").is_empty());
+    }
+
+    #[test]
+    fn a_parent_task_on_its_own_cant_be_deleted() {
+        // Why delete_task deletes the subtasks in the same statement.
+        let conn = db();
+        let error = conn.execute("DELETE FROM gantt_tasks WHERE id = 'parent'", []).unwrap_err();
+        assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
+    }
+
+    #[test]
+    fn deleting_a_subtask_leaves_its_parent() {
+        let conn = db();
+        assert_eq!(delete_task(&conn, "grandchild").unwrap(), ["grandchild"]);
+        assert_eq!(left(&conn, "gantt_tasks"), ["child", "other", "parent"]);
+    }
+
+    #[test]
+    fn each_deleted_task_is_a_deletion_to_sync() {
+        let conn = db();
+        delete_task(&conn, "child").unwrap();
+        let mut gone: Vec<(String, String)> = conn
+            .prepare("SELECT tbl, row_key FROM sync_tombstones ORDER BY tbl, row_key")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        gone.sort();
+        let expected = [("gantt_dependencies", "d"), ("gantt_tasks", "child"), ("gantt_tasks", "grandchild")];
+        assert_eq!(gone, expected.map(|(t, k)| (t.to_string(), k.to_string())));
+    }
+
+    #[test]
+    fn a_task_that_isnt_there_deletes_nothing() {
+        let conn = db();
+        assert!(delete_task(&conn, "nope").unwrap().is_empty());
+        assert_eq!(left(&conn, "gantt_tasks").len(), 4);
     }
 }

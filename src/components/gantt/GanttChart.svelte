@@ -3,7 +3,7 @@
     currentProject, tasks, milestones, dependencies,
     zoomLevel, selectedTaskId, viewportStartDate,
     loadProjects, loadProjectData, updateProject, updateTask, batchUpdateTasks,
-    createProject, createTask, deleteTask, createMilestone,
+    createProject, createTask, deleteTask, deleteQuestion, createMilestone,
     createDependency, deleteDependency, validateDependencies, reorderTasks,
     type GanttTask, type GanttMilestone, type GanttDependency, type GanttTaskInput,
   } from '$lib/stores/ganttStore';
@@ -591,7 +591,7 @@
   async function ctxDelete() {
     const taskId = contextMenu?.taskId; if (!taskId) return;
     contextMenu = null;
-    if (await confirmAction('Delete this task?', { title: 'Delete', confirm: 'Delete', danger: true })) await deleteTask(taskId);
+    if (await confirmAction(deleteQuestion(taskId), { title: 'Delete', confirm: 'Delete', danger: true })) await deleteTask(taskId);
   }
 
   function taskToInput(t: GanttTask, overrides: Partial<GanttTaskInput> = {}): GanttTaskInput {
@@ -921,7 +921,7 @@
           const t = $tasks.find(t => t.id === $selectedTaskId);
           const id = $selectedTaskId;
           if (t) {
-            void confirmAction(`Delete "${t.title}"?`, { title: 'Delete', confirm: 'Delete', danger: true })
+            void confirmAction(deleteQuestion(id), { title: 'Delete', confirm: 'Delete', danger: true })
               .then(ok => { if (ok) return deleteTask(id); });
           }
         }
