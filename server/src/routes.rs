@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use toolkit_sync::api::{
-    ChangeRoleRequest, CreateInviteRequest, CreateProjectRequest, HealthResponse, InviteCodeRequest, InviteCreated, InviteInfo,
+    ChangeRoleRequest, CreateInviteRequest, CreateProjectRequest, HealthResponse, HistoryQuery, HistoryResponse, InviteCodeRequest, InviteCreated, InviteInfo,
     InvitePreview, InviteSignupRequest, InviteSignupResponse, LoginRequest, MemberInfo, ProjectExport, ProjectInfo, PullQuery, PullResponse,
     PushRequest, PushResponse, SessionResponse, SetupRequest, UserInfo,
 };
@@ -28,6 +28,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me", get(me))
         .route("/api/sync/push", post(push))
         .route("/api/sync/pull", get(pull))
+        .route("/api/sync/history", get(history))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/import", post(import_project).layer(DefaultBodyLimit::max(IMPORT_LIMIT)))
         .route("/api/projects/{id}", delete(delete_project))
@@ -138,6 +139,15 @@ async fn push(State(state): State<AppState>, auth: AuthUser, Body(req): Body<Pus
 /// Fetches the rows of a project changed since the last pull. See `sync::pull`.
 async fn pull(State(state): State<AppState>, auth: AuthUser, Query(query): Query<PullQuery>) -> Result<Json<PullResponse>, AppError> {
     Ok(Json(sync::pull(&state.db, auth.user_id, query).await?))
+}
+
+/// One row's changes, with what it looked like after each. See `sync::history`.
+async fn history(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<HistoryResponse>, AppError> {
+    Ok(Json(sync::history(&state.db, auth.user_id, query).await?))
 }
 
 // ---------- Shared projects, invites and members (see `sharing`) ----------

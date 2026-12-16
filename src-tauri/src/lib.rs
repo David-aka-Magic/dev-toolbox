@@ -11,6 +11,7 @@ mod sticky_db;
 mod project_db;
 mod local_data;
 mod sync_track;
+mod team_history;
 mod team_share;
 mod sync_store;
 mod data_backup;
@@ -245,6 +246,8 @@ pub fn run() {
             team_sync::team_sync_set_server,
             team_sync::team_sync_now,
             team_sync::team_sync_status,
+            team_history::team_item_history,
+            team_history::team_put_back,
             team_share::team_shared_projects,
             team_share::team_share_project,
             team_share::team_stop_sharing,

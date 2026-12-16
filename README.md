@@ -176,7 +176,7 @@ docs/           Plans for bigger features, like the team server
 
 `toolkit-server` is a separate program that will let you sync your data between your own computers and share projects with a few friends. The app never needs it in order to work. The plan is in [docs/team-server-plan.md](docs/team-server-plan.md).
 
-So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers. A project can be shared from the app, with its Gantt charts and saved commands, invite codes, roles, leaving and stopping sharing. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
+So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers. A project can be shared from the app, with its Gantt charts and saved commands, invite codes, roles, leaving and stopping sharing. Tasks, saved commands and projects have a history, with **Put back**. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
 
 ```powershell
 docker compose -f server/docker-compose.yml up -d --build
@@ -204,6 +204,8 @@ While signed in, the app syncs in the background (`src-tauri/src/team_sync.rs`):
 
 **Shared saved commands.** A saved command joins a project from its right-click menu beside the terminal (**Add to** the project), from the project's window (**Saved commands**), or by being made while you're in the project. It's then listed first, under **In** the project, and in a shared project it's shared with everyone in it, like a Gantt chart; one that's taken out again stays shared. A shared command runs on each person's own computer, so the app asks before running one whose text someone else wrote or changed: it shows the command, which project it's in and who changed it last, and starts on **Cancel**. Once you've run it, it isn't asked about again until its text changes. Commands you write or change yourself, and those in your personal space, never ask. Viewers can run a project's commands too, with the same check.
 
+**History and putting things back.** While signed in, a Gantt task's window, a saved command's right-click menu and a project's window have **History**. It lists the changes the server has for that one thing, newest first: who made each, when, and what it changed (click one for the old and new values). A change that lost a conflict is listed too, dashed, with the value that lost, so nothing is lost silently. **Put back** on an older change makes it as it was then. That's an ordinary edit made on your computer, so it syncs to everyone and stays in the history; a put-back saved command still asks before running on each computer where its text wasn't approved. A task's chart stays as it is, and a parent task that has since been deleted isn't brought back. Viewers can look at the history but not put things back. History starts when the row reached the space it's in now, so a project's history starts when it was shared.
+
 The database password defaults to `dev-toolbox`, which is fine for trying it out. To change it, copy `server/.env.example` to `server/.env` and edit it before the first start.
 
 | Endpoint | What it does |
@@ -215,6 +217,7 @@ The database password defaults to `dev-toolbox`, which is fine for trying it out
 | `GET /api/me` | The signed-in account |
 | `POST /api/sync/push` | Sends changes to a project's rows; answers with the server's copy of each row and anything that lost a conflict |
 | `GET /api/sync/pull` | The rows of a project changed since the last pull (`?project_id=...&after=N`) |
+| `GET /api/sync/history` | One row's changes, newest first, with what it looked like after each (`?project_id=...&kind=gantt_tasks&id=...`) |
 | `GET /api/projects` | The shared projects you're in, with your role in each and who else is online |
 | `POST /api/projects` | Shares a project: puts it on the server with you as its owner |
 | `DELETE /api/projects/{id}` | Deletes a shared project from the server, for owners |

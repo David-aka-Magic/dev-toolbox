@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Transaction};
-use toolkit_sync::api::{PullQuery, PullResponse, PushRequest, PushResponse, PushResult, SyncedItem, MAX_PUSH};
-use toolkit_sync::{apply, Change, Fields, Item, Op, Role, Stamp};
+use toolkit_sync::api::{
+    HistoryQuery, HistoryResponse, PullQuery, PullResponse, PushRequest, PushResponse, PushResult, SyncedItem, MAX_HISTORY, MAX_PUSH,
+};
+use toolkit_sync::{apply, replay, Change, Fields, Item, Logged, Op, Overruled, Role, Stamp};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -179,6 +181,46 @@ pub async fn pull(db: &PgPool, user: Uuid, query: PullQuery) -> Result<PullRespo
     let next_after = items.last().map_or(query.after, |i| i.seq);
     Ok(PullResponse { items, next_after, more })
 }
+
+/// One row's history in a project, newest first. Any member can read it, as
+/// they can read the row. See `toolkit_sync::history`.
+pub async fn history(db: &PgPool, user: Uuid, query: HistoryQuery) -> Result<HistoryResponse, AppError> {
+    check_row(&query.kind, &query.id)?;
+    member_role(db, &query.project_id, user).await?;
+    // Every change is needed to work out the row after each one, however many
+    // are sent back; rows rarely have more than a few hundred.
+    let rows: Vec<LoggedRow> = sqlx::query_as(
+        "SELECT c.seq, c.new_version, c.fields, c.deleted, c.applied, c.overruled, u.username, c.made_at
+           FROM changes c LEFT JOIN users u ON u.id = c.made_by
+          WHERE c.project_id = $1 AND c.kind = $2 AND c.item_id = $3
+          ORDER BY c.seq",
+    )
+    .bind(&query.project_id)
+    .bind(&query.kind)
+    .bind(&query.id)
+    .fetch_all(db)
+    .await?;
+    let logged: Vec<Logged> = rows
+        .into_iter()
+        .map(|(seq, version, fields, deleted, applied, overruled, made_by, made_at)| Logged {
+            seq,
+            version,
+            fields: fields.0,
+            deleted,
+            applied,
+            overruled: overruled.0,
+            made_by,
+            made_at,
+        })
+        .collect();
+    let mut entries = replay(&logged);
+    let more = entries.len() > MAX_HISTORY;
+    entries.reverse();
+    entries.truncate(MAX_HISTORY);
+    Ok(HistoryResponse { entries, more })
+}
+
+type LoggedRow = (i64, i64, Json<Fields>, bool, bool, Json<Vec<Overruled>>, Option<String>, chrono::DateTime<Utc>);
 
 fn synced(kind: &str, id: &str, item: Item, seq: i64, changed_by: Option<String>) -> SyncedItem {
     SyncedItem {
@@ -397,6 +439,45 @@ mod tests {
             }
         }
         assert_eq!(pages, [2, 2, 1]);
+    }
+
+    async fn history_of(db: &PgPool, user: &UserInfo, id: &str) -> Result<HistoryResponse, AppError> {
+        let query = HistoryQuery { project_id: user.personal_project_id.clone(), kind: "gantt_tasks".into(), id: id.into() };
+        history(db, user.id, query).await
+    }
+
+    #[tokio::test]
+    async fn history_shows_the_row_after_each_change_newest_first() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design", "end": "12-05" }))]).await.unwrap();
+        send(&db, &me, vec![upsert("t1", 1, 10, json!({ "end": "12-09" }))]).await.unwrap();
+        // Lost to the change above: in the history, but changed nothing.
+        send(&db, &me, vec![upsert("t1", 1, 5, json!({ "end": "12-01" }))]).await.unwrap();
+        let delete = Change { kind: "gantt_tasks".into(), id: "t1".into(), base_version: 2, made_at: at(20), op: Op::Delete };
+        send(&db, &me, vec![delete, upsert("t2", 0, 0, json!({ "name": "Other" }))]).await.unwrap();
+
+        let answer = history_of(&db, &me, "t1").await.unwrap();
+        assert!(!answer.more);
+        let steps: Vec<_> = answer.entries.iter().map(|e| (e.version, e.applied, e.row_deleted, e.fields["end"].clone())).collect();
+        assert_eq!(steps, [
+            (3, true, true, json!("12-09")),
+            (2, false, false, json!("12-09")),
+            (2, true, false, json!("12-09")),
+            (1, true, false, json!("12-05")),
+        ]);
+        assert!(answer.entries.iter().all(|e| e.made_by.as_ref() == Some(&me.username)));
+        assert!(history_of(&db, &me, "never").await.unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_members_see_history() {
+        let Some(db) = database().await else { return };
+        let me = new_user(&db).await;
+        let stranger = new_user(&db).await;
+        send(&db, &me, vec![upsert("t1", 0, 0, json!({ "name": "Design" }))]).await.unwrap();
+        let query = HistoryQuery { project_id: me.personal_project_id.clone(), kind: "gantt_tasks".into(), id: "t1".into() };
+        assert!(matches!(history(&db, stranger.id, query).await, Err(AppError::Forbidden(_))));
     }
 
     #[tokio::test]

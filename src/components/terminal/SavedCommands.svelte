@@ -13,6 +13,8 @@
   import { isSamePath } from '../filesystem/hooks/fileUtils';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import Modal from '../ui/Modal.svelte';
+  import ItemHistory from '../layout/ItemHistory.svelte';
+  import { historyAvailable } from '$lib/stores/teamServerStore';
   import Checkbox from '../ui/forms/Checkbox.svelte';
 
   type Option = { label: string; action: string; danger?: boolean; disabled?: boolean; run?: () => void };
@@ -27,6 +29,8 @@
   /** The folder it gets when it's tied to one. */
   let folder = $state('');
   let showOthers = $state(false);
+  /** The command whose history is open. */
+  let historyOf = $state<SavedCommand | null>(null);
 
   const isHere = (command: SavedCommand) => !!command.folder && isSamePath(command.folder, $folderInUse ?? '');
   const inProject = (command: SavedCommand) => $projectLinks.has('command', command.id);
@@ -116,6 +120,7 @@
         { label: 'Copy', action: 'copy', run: () => navigator.clipboard.writeText(command.command) },
         SEPARATOR,
         { label: 'Edit', action: 'edit', run: () => edit(command) },
+        ...($historyAvailable ? [{ label: 'History', action: 'history', run: () => (historyOf = command) }] : []),
         ...($activeProject
           ? [
               {
@@ -221,6 +226,16 @@
   {#key menu}
     <ContextMenu x={menu.x} y={menu.y} options={menu.options} onclose={() => (menu = null)} onclick={act} />
   {/key}
+{/if}
+
+{#if historyOf}
+  <ItemHistory
+    kind="saved_commands"
+    id={historyOf.id}
+    name={savedCommandName(historyOf)}
+    labels={{ 'data.command': 'Command', 'data.name': 'Name', 'data.folder': 'Folder', 'data.run': 'Runs right away' }}
+    onclose={() => (historyOf = null)}
+  />
 {/if}
 
 {#if editing}

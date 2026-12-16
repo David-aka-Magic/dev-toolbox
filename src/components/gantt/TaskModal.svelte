@@ -3,6 +3,8 @@
   import { get } from 'svelte/store';
   import { settings } from '$lib/stores/settingsStore';
   import Modal from '../ui/Modal.svelte';
+  import ItemHistory from '../layout/ItemHistory.svelte';
+  import { historyAvailable } from '$lib/stores/teamServerStore';
   import {
     tasks, createTask, updateTask, deleteTask, deleteQuestion,
     type GanttTask, type GanttTaskInput,
@@ -32,6 +34,18 @@
     ondeleted?:      () => void;
   } = $props();
 
+  /** What the history window shows of a task, and calls each field. */
+  const TASK_FIELDS: Record<string, string> = {
+    title: 'Title',
+    start_date: 'Start',
+    end_date: 'End',
+    progress: 'Progress',
+    color: 'Color',
+    group_name: 'Group',
+    assigned_to: 'Assigned to',
+    notes: 'Notes',
+  };
+
   // ─── Form state ──────────────────────────────────────────────────────────────
 
   let title      = $state('');
@@ -44,6 +58,7 @@
   let assignedTo = $state('');
   let notes      = $state('');
   let saving     = $state(false);
+  let showHistory = $state(false);
   let error      = $state('');
 
   // ─── Sync when opened ────────────────────────────────────────────────────────
@@ -267,6 +282,9 @@
   <div slot="footer" class="footer">
     {#if task}
       <button class="btn-danger" onclick={remove} disabled={saving}>Delete</button>
+      {#if $historyAvailable}
+        <button class="btn-cancel" onclick={() => (showHistory = true)} disabled={saving}>History</button>
+      {/if}
       <div style="flex:1"></div>
     {/if}
     <button class="btn-cancel" onclick={onclose} disabled={saving}>Cancel</button>
@@ -275,6 +293,17 @@
     </button>
   </div>
 </Modal>
+
+{#if showHistory && task}
+  <ItemHistory
+    kind="gantt_tasks"
+    id={task.id}
+    name={task.title}
+    labels={TASK_FIELDS}
+    onclose={() => (showHistory = false)}
+    onputback={onclose}
+  />
+{/if}
 
 <style>
   .form {

@@ -605,6 +605,102 @@ pub fn drop_space(conn: &Connection, tables: &[Table], space: &str) -> Result<us
     Ok(deleted)
 }
 
+// ---------- History ----------
+
+/// The table of a kind of row, among the given ones.
+pub fn table_of<'a>(tables: &'a [Table], kind: &str) -> Option<&'a Table> {
+    tables.iter().find(|t| t.kind == kind)
+}
+
+/// The space a row syncs with, to ask for its history: its root's. For a row
+/// that isn't here, the space the server last had it in; a row that moved
+/// into a shared project has a copy in both, and the shared project wins.
+pub fn space_for(conn: &Connection, table: &Table, id: &str) -> Result<String> {
+    if let Some(root) = table.root_of(conn, id)? {
+        return space_of(conn, &root);
+    }
+    if table.root.is_none() {
+        return Ok(PERSONAL.into());
+    }
+    let newest: Option<String> = conn
+        .query_row(
+            "SELECT space FROM sync_shadow WHERE tbl = ?1 AND row_key = ?2 ORDER BY space DESC LIMIT 1",
+            params![table.kind, id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(newest.unwrap_or_default())
+}
+
+/// Puts a row back as it was in an older version, from its history. It's an
+/// edit made here like any other, so the next sync sends it and the conflict
+/// rules treat it as one. A deleted row comes back, in the space it was in.
+///
+/// A row stays under its root (a task in its chart), so putting back a version
+/// from before it moved doesn't move it. A parent that has gone since, like a
+/// deleted parent task, is left as it is now. Fields the version doesn't have,
+/// like a column added later, keep their value.
+pub fn put_back(conn: &Connection, table: &Table, space: &str, id: &str, fields: &Fields) -> std::result::Result<(), String> {
+    let failed = |e: rusqlite::Error| format!("Couldn't put it back: {e}");
+    let exists = row(conn, table, id).map_err(failed)?.is_some();
+    let parent_here = |parent: &str, value: &Value| -> Result<bool> {
+        match value {
+            Value::String(parent_id) => {
+                conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {parent} WHERE id = ?1)"), [parent_id], |r| r.get(0))
+            }
+            _ => Ok(true),
+        }
+    };
+
+    let mut columns = Vec::new();
+    let mut values = Vec::new();
+    for column in table.columns {
+        let Some(value) = fields.get(*column) else { continue };
+        let is_root = table.root == Some(*column);
+        if is_root && exists {
+            continue;
+        }
+        if let Some((_, parent)) = table.parents.iter().find(|(c, _)| c == column) {
+            if !parent_here(parent, value).map_err(failed)? {
+                if is_root {
+                    return Err(format!("Couldn't put it back: the {} it belonged to has been deleted.", parent.replace('_', " ")));
+                }
+                continue;
+            }
+        }
+        columns.push(*column);
+        values.push(to_sql(value, table.is_json(column)));
+    }
+
+    let tx = conn.unchecked_transaction().map_err(failed)?;
+    if exists {
+        if columns.is_empty() {
+            return Ok(());
+        }
+        // sync_track's update trigger marks it as not sent, with a new version.
+        let sets = columns.iter().enumerate().map(|(i, c)| format!("{c} = ?{}", i + 2)).collect::<Vec<_>>().join(", ");
+        let mut all = vec![SqlValue::Text(id.into())];
+        all.extend(values);
+        tx.execute(&format!("UPDATE {} SET {sets} WHERE {}", table.name, table.row_sql()), params_from_iter(all)).map_err(failed)?;
+    } else {
+        let scope_column = table.scope.map(|(column, _)| column);
+        let names = std::iter::once("id").chain(scope_column).chain(columns.iter().copied()).collect::<Vec<_>>();
+        let marks = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+        let mut all = vec![SqlValue::Text(id.into())];
+        if let Some((_, value)) = table.scope {
+            all.push(SqlValue::Text(value.into()));
+        }
+        all.extend(values);
+        // The insert trigger marks it as not sent and forgets its tombstone.
+        tx.execute(&format!("INSERT INTO {} ({}) VALUES ({marks})", table.name, names.join(", ")), params_from_iter(all))
+            .map_err(failed)?;
+        if table.root == Some("id") && space != PERSONAL {
+            tx.execute("INSERT OR REPLACE INTO sync_space (root, space) VALUES (?1, ?2)", params![id, space]).map_err(failed)?;
+        }
+    }
+    tx.commit().map_err(failed)
+}
+
 // ---------- Shadows and rows ----------
 
 struct Shadow {
@@ -1416,6 +1512,49 @@ mod tests {
     }
 
     #[test]
+    fn putting_back_an_old_name_is_an_edit_that_syncs() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Computer::new(), Computer::new());
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        project_db::rename(&laptop.0, &p, "Oops").unwrap();
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+
+        let table = table_of(PROJECT_TABLES, "projects").unwrap();
+        assert_eq!(space_for(&desk.0, table, &p).unwrap(), PERSONAL);
+        let old = serde_json::json!({ "name": "Toolkit", "created": 0, "gone": "a column from another version" });
+        put_back(&desk.0, table, PERSONAL, &p, old.as_object().unwrap()).unwrap();
+        // `created` isn't put back over the real one here: only differences are sent.
+        assert_eq!(desk.pending(), 1);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        assert_eq!(laptop.projects()[0].0, "Toolkit");
+    }
+
+    #[test]
+    fn a_deleted_shared_project_comes_back_in_its_shared_project() {
+        let desk = Computer::new();
+        let p = project_db::create(&desk.0, "Toolkit").unwrap();
+        desk.0.execute("INSERT INTO sync_space (root, space) VALUES (?1, 'shared-1')", [&p]).unwrap();
+        let table = table_of(PROJECT_TABLES, "projects").unwrap();
+        let (fields, _) = row(&desk.0, table, &p).unwrap().unwrap();
+        project_db::delete(&desk.0, &p).unwrap();
+        desk.0.execute("DELETE FROM sync_space", []).unwrap();
+        desk.0
+            .execute("INSERT INTO sync_shadow (space, tbl, row_key, version, fields, deleted) VALUES ('shared-1', 'projects', ?1, 2, '{}', 1)", [&p])
+            .unwrap();
+
+        let space = space_for(&desk.0, table, &p).unwrap();
+        assert_eq!(space, "shared-1");
+        put_back(&desk.0, table, &space, &p, &fields).unwrap();
+        assert_eq!(desk.projects()[0].0, "Toolkit");
+        assert_eq!(space_of(&desk.0, &p).unwrap(), "shared-1");
+        assert_eq!(desk.pending(), 1);
+    }
+
+    #[test]
     fn a_link_pulled_before_its_project_still_lands() {
         let mut server = Server::default();
         let (desk, laptop) = (Computer::new(), Computer::new());
@@ -1723,6 +1862,33 @@ mod tests {
         laptop.sync(&mut server);
         assert_eq!(laptop.tasks(), ["Design it", "Mockups (Design it)"]);
         assert_eq!(laptop.pending(), 0);
+    }
+
+    #[test]
+    fn a_deleted_task_comes_back_without_a_parent_that_has_gone() {
+        let mut server = Server::default();
+        let (desk, laptop) = (Gantt::new(), Gantt::new());
+        desk.run(A_CHART);
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        let table = table_of(GANTT_TABLES, "gantt_tasks").unwrap();
+        let (mockups, _) = row(&desk.0, table, "t2").unwrap().unwrap();
+        // As the Gantt view does it: the subtask goes with its parent.
+        crate::gantt_commands::delete_task(&desk.0, "t1").unwrap();
+        desk.sync(&mut server);
+        laptop.sync(&mut server);
+        assert_eq!(laptop.tasks(), ["Build"]);
+
+        let space = space_for(&laptop.0, table, "t2").unwrap();
+        put_back(&laptop.0, table, &space, "t2", &mockups).unwrap();
+        laptop.sync(&mut server);
+        desk.sync(&mut server);
+        assert_eq!(desk.tasks(), ["Mockups", "Build"]);
+
+        // A task whose chart has gone can't come back.
+        let (build, _) = row(&desk.0, table, "t3").unwrap().unwrap();
+        desk.run("DELETE FROM gantt_projects WHERE id = 'g1'");
+        assert!(put_back(&desk.0, table, PERSONAL, "t3", &build).unwrap_err().contains("gantt projects"));
     }
 
     #[test]

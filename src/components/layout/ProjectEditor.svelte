@@ -26,6 +26,8 @@
   import { linkSections, readLinkables, type LinkSection as Section } from '$lib/projects/projectItems';
   import { sharedProjects, teamStatus } from '$lib/stores/teamServerStore';
   import ProjectSharing from './ProjectSharing.svelte';
+  import ItemHistory from './ItemHistory.svelte';
+  import { historyAvailable } from '$lib/stores/teamServerStore';
 
   const wanted = $derived($projectEditor);
   const editing = $derived(wanted?.mode === 'edit' ? ($projects.find((p) => p.id === wanted.id) ?? null) : null);
@@ -35,6 +37,7 @@
   let newFolders = $state<string[]>([]);
   let error = $state('');
   let busy = $state(false);
+  let showHistory = $state(false);
 
   // Fresh each time the window opens, but not each time the project is saved.
   $effect(() => {
@@ -277,6 +280,9 @@
     <div slot="footer" class="footer">
       {#if editing}
         <button class="danger" onclick={remove}>Delete project</button>
+        {#if $historyAvailable}
+          <button onclick={() => (showHistory = true)} title="Earlier names of this project">History</button>
+        {/if}
         <span class="grow"></span>
         <button class="primary" onclick={close}>Done</button>
       {:else}
@@ -286,6 +292,10 @@
       {/if}
     </div>
   </Modal>
+{/if}
+
+{#if showHistory && editing}
+  <ItemHistory kind="projects" id={editing.id} name={editing.name} labels={{ name: 'Name' }} onclose={() => (showHistory = false)} />
 {/if}
 
 <style>

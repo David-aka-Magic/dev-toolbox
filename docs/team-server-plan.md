@@ -1,6 +1,6 @@
 # Team Server: Design Plan
 
-Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing. Saved commands can be shared in a project, with the check before running, the app shows who's online, and a project can be exported from one server and imported onto another.
+Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing. Saved commands can be shared in a project, with the check before running, the app shows who's online, and a project can be exported from one server and imported onto another. Phase 3 has started: items have a history with "put back".
 
 ## 1. Goal
 
@@ -101,7 +101,7 @@ Your own secrets syncing between your own computers work the same way. Your pers
 - A text `id`. The SQLite tables already used text IDs.
 - `sync_version`, `sync_updated_at` and `sync_dirty` columns, kept up to date by SQLite triggers (`src-tauri/src/sync_track.rs`), so the code that reads and writes the tables didn't change. `sync_dirty` is the outbox: 1 means "not sent yet".
 - `sync_tombstones`: a deleted row leaves its key and when it went, so other computers learn about it. Deletions older than 90 days are forgotten.
-- Still to add when syncing is built: who made each change (`updated_by`).
+- Who made each change: `changes.made_by` on the server, sent to the app as `changed_by` and in each row's history.
 - Still to add when syncing is built: a copy of each row as the server last confirmed it, with the server's version of it. Tracking is per row, but conflicts are per field, so the app compares a row with that copy to send only the fields that changed (`changed_fields` in `crates/toolkit-sync/src/merge.rs`), and sends that copy's version as the version its change was based on.
 
 **The flow:**
@@ -195,7 +195,7 @@ Ticked items are done.
 
 **Phase 3: nicer teamwork.**
 - [ ] Merging Vault notes automatically, and live updates while two people have the same note open.
-- [ ] History for each item, with "put back".
+- [x] History for each item, with "put back". `GET /api/sync/history` replays a row's logged changes into what it was after each (`toolkit_sync::history::replay`): `changes` keeps only what each change sent, and a field that lost a conflict is skipped. Putting back is a plain local edit of the row (`sync_store::put_back`), so it syncs and meets the conflict rules like any other, and nothing new is needed on the server. A deleted row comes back in the space it was in; a row stays under its root, and a parent that's gone stays gone. **History** is in a Gantt task's window, a saved command's menu and a project's window. History starts when a row reached its current space: the changes from before a project was shared stay in the owner's personal space and aren't shown. Not done yet: a list of deleted items to bring back, which the same functions can serve.
 - [ ] Email invites, Google sign-in, and notifications for things assigned to you.
 
 **Phase 4: syncing the rest.**

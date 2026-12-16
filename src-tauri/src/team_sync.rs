@@ -144,7 +144,7 @@ pub fn team_sync_status(sync: tauri::State<'_, TeamSync>) -> SyncStatus {
 
 /// Whether this account can only look at a shared project. Moving a chart or a
 /// command into one would only have it put back, so it stays where it is.
-fn viewer_in(app: &AppHandle, space: &str) -> bool {
+pub(crate) fn viewer_in(app: &AppHandle, space: &str) -> bool {
     app.state::<TeamSync>().0.viewing.lock().unwrap().iter().any(|s| s == space)
 }
 
@@ -239,7 +239,7 @@ async fn run(app: AppHandle, shared: Arc<Shared>) {
 /// The databases that sync: each one's connection, its tables, and the event that
 /// tells the page when rows from the server changed it. projects.db comes first:
 /// it says which projects are shared before the others sync.
-fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 3] {
+pub(crate) fn databases(app: &AppHandle) -> [(&Mutex<Connection>, &'static [Table], &'static str); 3] {
     [
         (&app.state::<ProjectDb>().inner().0, PROJECT_TABLES, "projects-changed"),
         (&app.state::<LocalData>().inner().0, TOOLKIT_TABLES, "saved-data-changed"),
@@ -529,6 +529,50 @@ mod tests {
         }
 
         let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+
+    #[tokio::test]
+    async fn an_old_name_from_the_history_can_be_put_back() {
+        let Some((url, session)) = sign_in().await else {
+            eprintln!("skipped: set TEAM_SERVER_URL, TEAM_SERVER_USER and TEAM_SERVER_PASSWORD");
+            return;
+        };
+        let (desk, laptop) = (computer(), computer());
+        sync(&desk, &url, &session).await;
+        sync(&laptop, &url, &session).await;
+        let name = format!("history test {}", uuid::Uuid::new_v4());
+        let p = project_db::create(&desk.lock().unwrap(), &name).unwrap();
+        sync(&desk, &url, &session).await;
+        sync(&laptop, &url, &session).await;
+        project_db::rename(&laptop.lock().unwrap(), &p, "renamed by mistake").unwrap();
+        sync(&laptop, &url, &session).await;
+        sync(&desk, &url, &session).await;
+
+        // As team_history::team_item_history asks for it.
+        let query = toolkit_sync::api::HistoryQuery {
+            project_id: session.user.personal_project_id.clone(),
+            kind: "projects".into(),
+            id: p.clone(),
+        };
+        let request = team_server::client().get(format!("{url}/api/sync/history")).query(&query).bearer_auth(&session.token);
+        let history: toolkit_sync::api::HistoryResponse = team_server::send(request).await.unwrap();
+        let names: Vec<_> = history.entries.iter().map(|e| e.fields["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["renamed by mistake".to_string(), name.clone()]);
+        assert_eq!(history.entries[0].made_by.as_deref(), Some(session.user.username.as_str()));
+
+        let table = sync_store::table_of(PROJECT_TABLES, "projects").unwrap();
+        sync_store::put_back(&desk.lock().unwrap(), table, PERSONAL, &p, &history.entries[1].fields).unwrap();
+        sync(&desk, &url, &session).await;
+        sync(&laptop, &url, &session).await;
+        assert!(names_of(&laptop).contains(&name));
+
+        project_db::delete(&desk.lock().unwrap(), &p).unwrap();
+        sync(&desk, &url, &session).await;
+        let _ = team_server::client().post(format!("{url}/api/auth/logout")).bearer_auth(&session.token).send().await;
+    }
+
+    fn names_of(db: &Mutex<Connection>) -> Vec<String> {
+        names(db).into_iter().map(|(n, _)| n).collect()
     }
 
     #[tokio::test]

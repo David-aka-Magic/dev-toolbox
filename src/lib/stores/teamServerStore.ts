@@ -5,7 +5,7 @@
 // server, hears back how it's going, and reloads Projects and Gantt when it changed
 // them. Saved lists, like saved commands, reload themselves (savedList.ts).
 
-import { get, writable } from 'svelte/store';
+import { derived, get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { settings } from './settingsStore';
@@ -344,4 +344,54 @@ export function watchTeamServer(): () => void {
     window.removeEventListener('online', checkAndSync);
     for (const stop of unlisten) void stop.then((f) => f());
   };
+}
+
+// ---------- History ----------
+
+/** Something that lost a conflict (toolkit-sync's `Overruled`). */
+export interface Overruled {
+  /** The field, or null when a deletion lost or beat the whole row. */
+  field: string | null;
+  value: unknown;
+  /** `incoming`: this change's own value lost. `existing`: it replaced one that hadn't been seen. */
+  side: 'incoming' | 'existing';
+}
+
+/** One step of a row's history (toolkit-sync's `HistoryEntry`). */
+export interface HistoryEntry {
+  seq: number;
+  version: number;
+  made_by: string | null;
+  made_at: string;
+  /** What the change sent. */
+  sent: Record<string, unknown>;
+  deleted: boolean;
+  /** False when it lost every conflict and changed nothing. */
+  applied: boolean;
+  overruled: Overruled[];
+  /** The row after this change. */
+  fields: Record<string, unknown>;
+  row_deleted: boolean;
+}
+
+/** A row's history (team_history.rs's `ItemHistory`). */
+export interface ItemHistory {
+  /** Newest first. */
+  entries: HistoryEntry[];
+  more: boolean;
+  /** The shared project it's in, or null for the personal space. */
+  space: string | null;
+}
+
+/** Whether there's a team server to ask for history: signed in, though it may be offline right now. */
+export const historyAvailable = derived(teamStatus, (status) => !!status?.user && status.state !== 'signedOut');
+
+/** A synced row's changes on the team server, kind being what the server calls it, like `gantt_tasks`. */
+export function itemHistory(kind: string, id: string): Promise<ItemHistory> {
+  return invoke('team_item_history', { kind, id });
+}
+
+/** Puts a row back as it was after one of its changes. It syncs as an edit made here. */
+export function putBack(kind: string, id: string, fields: Record<string, unknown>): Promise<void> {
+  return invoke('team_put_back', { kind, id, fields });
 }

@@ -6,10 +6,12 @@
 
 pub mod api;
 pub mod change;
+pub mod history;
 pub mod merge;
 pub mod role;
 
 pub use change::{Change, Fields, Item, Op, Stamp};
+pub use history::{replay, HistoryEntry, Logged};
 pub use merge::{apply, changed_fields, Outcome, Overruled, Refused, Side};
 pub use role::Role;
 

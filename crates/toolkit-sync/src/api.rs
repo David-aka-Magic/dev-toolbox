@@ -133,6 +133,26 @@ pub struct PullResponse {
     pub more: bool,
 }
 
+/// `GET /api/sync/history`'s query: `?project_id=...&kind=gantt_tasks&id=...`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryQuery {
+    pub project_id: String,
+    pub kind: String,
+    pub id: String,
+}
+
+/// The most history entries one answer holds, newest first.
+pub const MAX_HISTORY: usize = 200;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryResponse {
+    /// The row's changes in this project, newest first: at most [`MAX_HISTORY`].
+    /// Empty for a row the project has never had.
+    pub entries: Vec<crate::HistoryEntry>,
+    /// True when there were older ones than these.
+    pub more: bool,
+}
+
 // ---------- Shared projects, invites and members ----------
 
 /// `POST /api/projects`: puts a project on the server to share it. The person
