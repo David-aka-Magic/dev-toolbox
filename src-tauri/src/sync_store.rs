@@ -10,8 +10,8 @@
 //!
 //! Each synced database gets these tables of its own:
 //! - `sync_shadow`: each row as the server last confirmed it in each space, with
-//!   the server's version of it. Comparing a row with it gives the fields to send,
-//!   and its version is what the change is based on.
+//!   the server's version of it and who changed it last. Comparing a row with it
+//!   gives the fields to send, and its version is what the change is based on.
 //! - `sync_meta`: which server and account the shadows belong to, and how far
 //!   this computer has pulled in each space (the highest `seq` seen).
 //! - `sync_space`: which roots belong to which shared project.
@@ -91,7 +91,8 @@ pub const PROJECT_TABLES: &[Table] = &[
     },
 ];
 
-/// What syncs of toolkit.db: the saved commands beside the terminal.
+/// What syncs of toolkit.db: the saved commands beside the terminal. Each is
+/// its own root, like a Gantt chart: linked to a shared project, it joins it.
 pub const TOOLKIT_TABLES: &[Table] = &[Table {
     kind: "saved_commands",
     name: "items",
@@ -100,7 +101,7 @@ pub const TOOLKIT_TABLES: &[Table] = &[Table {
     json: &["data"],
     parents: &[],
     unique: &[],
-    root: None,
+    root: Some("id"),
 }];
 
 /// The tables of gantt.db, parents first.
@@ -257,6 +258,7 @@ pub fn prepare(conn: &Connection) -> Result<()> {
             version INTEGER NOT NULL,
             fields  TEXT NOT NULL,
             deleted INTEGER NOT NULL DEFAULT 0,
+            changed_by TEXT,
             PRIMARY KEY (space, tbl, row_key)
         );
         CREATE TABLE IF NOT EXISTS sync_meta (
@@ -289,6 +291,11 @@ pub fn prepare(conn: &Connection) -> Result<()> {
                  SELECT '', tbl, row_key, version, fields, deleted FROM sync_shadow_old;
              DROP TABLE sync_shadow_old;",
         )?;
+    }
+    let knows_who: bool =
+        tx.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('sync_shadow') WHERE name = 'changed_by')", [], |r| r.get(0))?;
+    if !knows_who {
+        tx.execute_batch("ALTER TABLE sync_shadow ADD COLUMN changed_by TEXT")?;
     }
     tx.commit()
 }
@@ -423,17 +430,37 @@ pub fn move_root(conn: &Connection, tables: &[Table], root: &str, space: &str) -
 }
 
 /// Moves a project that was just shared on the server to sync with it there:
-/// the project and its links in projects.db, and the Gantt charts linked to it
-/// in gantt.db. The project's ID is the shared project's.
-pub fn share_project(projects: &Connection, gantt: &Connection, project_id: &str) -> Result<()> {
+/// the project and its links in projects.db, the Gantt charts linked to it in
+/// gantt.db and the saved commands linked to it in toolkit.db. The project's
+/// ID is the shared project's.
+pub fn share_project(projects: &Connection, gantt: &Connection, toolkit: &Connection, project_id: &str) -> Result<()> {
     prepare(projects)?;
     move_root(projects, PROJECT_TABLES, project_id, project_id)?;
-    let charts: Vec<String> = projects
-        .prepare("SELECT target FROM project_links WHERE project_id = ?1 AND kind = 'gantt'")?
-        .query_map([project_id], |r| r.get(0))?
-        .collect::<Result<_>>()?;
-    for chart in charts {
+    let linked = |kind: &str| -> Result<Vec<String>> {
+        projects
+            .prepare("SELECT target FROM project_links WHERE project_id = ?1 AND kind = ?2")?
+            .query_map([project_id, kind], |r| r.get(0))?
+            .collect()
+    };
+    for chart in linked("gantt")? {
         share_chart(gantt, &chart, project_id)?;
+    }
+    for command in linked("command")? {
+        share_command(toolkit, &command, project_id)?;
+    }
+    Ok(())
+}
+
+/// Moves a saved command into a shared project, when it's here and still in
+/// the personal space, as for a Gantt chart. Sharing it from here counts as
+/// approving what it says: see local_data's check before running.
+pub fn share_command(toolkit: &Connection, command: &str, space: &str) -> Result<()> {
+    prepare(toolkit)?;
+    let here: bool =
+        toolkit.query_row("SELECT EXISTS (SELECT 1 FROM items WHERE kind = 'command' AND id = ?1)", [command], |r| r.get(0))?;
+    if here && space_of(toolkit, command)? == PERSONAL {
+        crate::local_data::approve_current(toolkit, command)?;
+        move_root(toolkit, TOOLKIT_TABLES, command, space)?;
     }
     Ok(())
 }
@@ -451,11 +478,11 @@ pub fn share_chart(gantt: &Connection, chart: &str, space: &str) -> Result<()> {
 }
 
 /// Moves everything in a shared project back to the personal space, after its
-/// owner deleted it from the server to stop sharing it: the project, its links
-/// and its Gantt charts, with what others added, stay here and sync with the
-/// personal space again.
-pub fn unshare(projects: &Connection, gantt: &Connection, space: &str) -> Result<()> {
-    for (conn, tables) in [(projects, PROJECT_TABLES), (gantt, GANTT_TABLES)] {
+/// owner deleted it from the server to stop sharing it: the project, its links,
+/// its Gantt charts and its saved commands, with what others added, stay here
+/// and sync with the personal space again.
+pub fn unshare(projects: &Connection, gantt: &Connection, toolkit: &Connection, space: &str) -> Result<()> {
+    for (conn, tables) in [(projects, PROJECT_TABLES), (gantt, GANTT_TABLES), (toolkit, TOOLKIT_TABLES)] {
         prepare(conn)?;
         let roots: Vec<String> =
             conn.prepare("SELECT root FROM sync_space WHERE space = ?1")?.query_map([space], |r| r.get(0))?.collect::<Result<_>>()?;
@@ -524,9 +551,18 @@ fn shadow(conn: &Connection, table: &Table, space: &str, id: &str) -> Result<Opt
 
 fn set_shadow(conn: &Connection, table: &Table, space: &str, item: &SyncedItem) -> Result<()> {
     conn.execute(
-        "INSERT INTO sync_shadow (space, tbl, row_key, version, fields, deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(space, tbl, row_key) DO UPDATE SET version = excluded.version, fields = excluded.fields, deleted = excluded.deleted",
-        params![space, table.kind, item.id, item.version, Value::Object(item.fields.clone()).to_string(), item.deleted as i64],
+        "INSERT INTO sync_shadow (space, tbl, row_key, version, fields, deleted, changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(space, tbl, row_key) DO UPDATE SET
+             version = excluded.version, fields = excluded.fields, deleted = excluded.deleted, changed_by = excluded.changed_by",
+        params![
+            space,
+            table.kind,
+            item.id,
+            item.version,
+            Value::Object(item.fields.clone()).to_string(),
+            item.deleted as i64,
+            item.changed_by
+        ],
     )?;
     Ok(())
 }
@@ -1026,6 +1062,9 @@ mod tests {
     struct Server {
         items: BTreeMap<(String, String), (Item, i64)>,
         seq: i64,
+        /// Who sends the next push, and who made each row's latest change.
+        pusher: Option<String>,
+        by: BTreeMap<(String, String), String>,
     }
 
     impl Server {
@@ -1040,12 +1079,16 @@ mod tests {
                     if outcome.changed {
                         self.seq += 1;
                         seq = self.seq;
-                        self.items.insert(key, (outcome.item.clone().unwrap(), seq));
+                        self.items.insert(key.clone(), (outcome.item.clone().unwrap(), seq));
+                        if let Some(who) = &self.pusher {
+                            self.by.insert(key.clone(), who.clone());
+                        }
                     }
+                    let by = self.by.get(&key).cloned();
                     PushResult {
                         kind: change.kind.clone(),
                         id: change.id.clone(),
-                        item: outcome.item.map(|item| synced(&change.kind, &change.id, &item, seq)),
+                        item: outcome.item.map(|item| SyncedItem { changed_by: by, ..synced(&change.kind, &change.id, &item, seq) }),
                         overruled: outcome.overruled,
                     }
                 })
@@ -1057,7 +1100,10 @@ mod tests {
                 .items
                 .iter()
                 .filter(|(_, (_, seq))| *seq > after)
-                .map(|((kind, id), (item, seq))| synced(kind, id, item, *seq))
+                .map(|((kind, id), (item, seq))| SyncedItem {
+                    changed_by: self.by.get(&(kind.clone(), id.clone())).cloned(),
+                    ..synced(kind, id, item, *seq)
+                })
                 .collect();
             items.sort_by_key(|i| i.seq);
             let next = items.last().map_or(after, |i| i.seq);
@@ -1066,7 +1112,15 @@ mod tests {
     }
 
     fn synced(kind: &str, id: &str, item: &Item, seq: i64) -> SyncedItem {
-        SyncedItem { kind: kind.into(), id: id.into(), version: item.version, fields: item.fields.clone(), deleted: item.deleted.is_some(), seq }
+        SyncedItem {
+            kind: kind.into(),
+            id: id.into(),
+            version: item.version,
+            fields: item.fields.clone(),
+            deleted: item.deleted.is_some(),
+            seq,
+            changed_by: None,
+        }
     }
 
     struct Computer(Connection);
@@ -1697,11 +1751,12 @@ mod tests {
         }
     }
 
-    /// A computer with projects.db and gantt.db, signed in as `who`.
+    /// A computer with projects.db, gantt.db and toolkit.db, signed in as `who`.
     struct Desk {
         who: &'static str,
         projects: Connection,
         gantt: Connection,
+        toolkit: Connection,
     }
 
     impl Desk {
@@ -1711,13 +1766,16 @@ mod tests {
             bind(&projects, PROJECT_TABLES, who).unwrap();
             let gantt = crate::gantt_db::initialize(std::path::Path::new(":memory:")).unwrap();
             bind(&gantt, GANTT_TABLES, who).unwrap();
-            Desk { who, projects, gantt }
+            let toolkit = Connection::open_in_memory().unwrap();
+            crate::local_data::create_tables(&toolkit).unwrap();
+            bind(&toolkit, TOOLKIT_TABLES, who).unwrap();
+            Desk { who, projects, gantt, toolkit }
         }
 
         /// One round, as team_sync does it.
         fn sync(&self, cloud: &mut Cloud) {
             let shared = cloud.shared_with(self.who);
-            for (conn, tables) in [(&self.projects, PROJECT_TABLES), (&self.gantt, GANTT_TABLES)] {
+            for (conn, tables) in [(&self.projects, PROJECT_TABLES), (&self.gantt, GANTT_TABLES), (&self.toolkit, TOOLKIT_TABLES)] {
                 if std::ptr::eq(tables, PROJECT_TABLES) {
                     for id in &shared {
                         assign(conn, id, id).unwrap();
@@ -1731,6 +1789,7 @@ mod tests {
                 for space in shared.iter().map(String::as_str).chain([PERSONAL]) {
                     let on_server = if space == PERSONAL { format!("personal-{}", self.who) } else { space.to_string() };
                     let server = cloud.spaces.entry(on_server).or_default();
+                    server.pusher = Some(self.who.into());
                     let (changes, sent) = collect(conn, tables, space).unwrap();
                     let results = server.push(&changes);
                     settle(conn, tables, space, &sent, &results).unwrap();
@@ -1742,7 +1801,23 @@ mod tests {
 
         fn share(&self, cloud: &mut Cloud, project: &str) {
             cloud.share(project, self.who);
-            share_project(&self.projects, &self.gantt, project).unwrap();
+            share_project(&self.projects, &self.gantt, &self.toolkit, project).unwrap();
+        }
+
+        /// Saves a command as the terminal's list does, at the end of the list.
+        fn save_command(&mut self, id: &str, text: &str, position: i64) {
+            let data = serde_json::json!({ "id": id, "name": "", "command": text, "run": true });
+            let placed = crate::local_data::Placed { id: id.into(), position, data };
+            crate::local_data::write(&mut self.toolkit, "command", &[placed], &[]).unwrap();
+        }
+
+        fn commands(&self) -> Vec<String> {
+            crate::local_data::list(&self.toolkit, "command").unwrap().into_iter().map(|c| c.data["command"].as_str().unwrap().to_string()).collect()
+        }
+
+        /// Who it would say changed a command, when it asks before running it.
+        fn asks(&self, id: &str) -> Option<Option<String>> {
+            crate::local_data::unchecked(&self.toolkit, id).unwrap().map(|u| u.changed_by)
         }
 
         fn project(&self, name: &str) -> String {
@@ -1783,7 +1858,9 @@ mod tests {
         }
 
         fn pending(&self) -> i64 {
-            pending(&self.projects, PROJECT_TABLES).unwrap() + pending(&self.gantt, GANTT_TABLES).unwrap()
+            pending(&self.projects, PROJECT_TABLES).unwrap()
+                + pending(&self.gantt, GANTT_TABLES).unwrap()
+                + pending(&self.toolkit, TOOLKIT_TABLES).unwrap()
         }
     }
 
@@ -1904,6 +1981,96 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_command_asks_before_running_what_someone_else_wrote() {
+        let mut cloud = Cloud::default();
+        let (mut desk, p) = launch(&mut cloud);
+        desk.save_command("c1", "npm test", 0);
+        desk.save_command("c2", "git status", 1);
+        project_db::link(&desk.projects, &p, "command", "c1", "").unwrap();
+        desk.sync(&mut cloud);
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        assert_eq!(desk.asks("c1"), None, "you wrote it");
+        assert!(cloud.rows(&p).contains(&"saved_commands c1".to_string()));
+        assert!(!cloud.rows(&p).contains(&"saved_commands c2".to_string()), "only the linked one is shared");
+
+        cloud.join(&p, "sam");
+        let mut friend = Desk::new("sam");
+        friend.sync(&mut cloud);
+        assert_eq!(friend.commands(), ["npm test"]);
+        assert_eq!(friend.asks("c1"), Some(Some("me".into())));
+        assert_eq!(crate::local_data::unchecked(&friend.toolkit, "c1").unwrap().unwrap().project_id, p);
+        friend.toolkit.execute("INSERT OR REPLACE INTO command_ok (id, command) VALUES ('c1', 'npm test')", []).unwrap();
+        assert_eq!(friend.asks("c1"), None, "approved");
+
+        // Changed by the owner: asked about again.
+        desk.save_command("c1", "npm test -- --watch", 0);
+        desk.sync(&mut cloud);
+        friend.sync(&mut cloud);
+        assert_eq!(friend.commands(), ["npm test -- --watch"]);
+        assert_eq!(friend.asks("c1"), Some(Some("me".into())));
+
+        // The friend moves it in their list: they're its latest changer, but they
+        // didn't write what it says, and the owner did.
+        friend.save_command("c1", "npm test -- --watch", 5);
+        assert_eq!(friend.asks("c1"), Some(Some("me".into())));
+        friend.sync(&mut cloud);
+        desk.sync(&mut cloud);
+        assert_eq!(friend.asks("c1"), Some(Some("sam".into())));
+        assert_eq!(desk.asks("c1"), None);
+
+        // The friend rewrites it: now the owner is asked.
+        friend.save_command("c1", "npm run test:all", 5);
+        friend.sync(&mut cloud);
+        desk.sync(&mut cloud);
+        assert_eq!(desk.asks("c1"), Some(Some("sam".into())));
+        assert_eq!(friend.asks("c1"), None);
+        assert_eq!((desk.pending(), friend.pending()), (0, 0));
+
+        // Leaving takes it off the friend's computer.
+        cloud.leave(&p, "sam");
+        friend.sync(&mut cloud);
+        assert!(friend.commands().is_empty());
+        assert_eq!(friend.pending(), 0);
+    }
+
+    #[test]
+    fn a_command_linked_after_sharing_joins_and_your_own_computers_never_ask() {
+        let mut cloud = Cloud::default();
+        let (mut desk, p) = launch(&mut cloud);
+        desk.share(&mut cloud, &p);
+        desk.sync(&mut cloud);
+        let laptop = Desk::new("me");
+        laptop.sync(&mut cloud);
+
+        // Written on the desk, synced to the laptop through the personal space.
+        desk.save_command("c1", "cargo build", 0);
+        desk.sync(&mut cloud);
+        laptop.sync(&mut cloud);
+        assert_eq!(laptop.commands(), ["cargo build"]);
+        assert_eq!(laptop.asks("c1"), None, "the personal space is yours alone");
+
+        // As project_link does it.
+        project_db::link(&desk.projects, &p, "command", "c1", "").unwrap();
+        share_command(&desk.toolkit, "c1", &space_of(&desk.projects, &p).unwrap()).unwrap();
+        assert_eq!(space_of(&desk.toolkit, "c1").unwrap(), p);
+        desk.sync(&mut cloud);
+        laptop.sync(&mut cloud);
+        assert_eq!(laptop.commands(), ["cargo build"], "moved, not copied or lost");
+        assert_eq!(space_of(&laptop.toolkit, "c1").unwrap(), p);
+        assert!(!cloud.rows("personal-me").contains(&"saved_commands c1".to_string()));
+        assert_eq!((desk.pending(), laptop.pending()), (0, 0));
+
+        // Stopping sharing brings it back to the personal space, where nothing asks.
+        cloud.delete(&p);
+        unshare(&desk.projects, &desk.gantt, &desk.toolkit, &p).unwrap();
+        desk.sync(&mut cloud);
+        assert_eq!(desk.commands(), ["cargo build"]);
+        assert_eq!(desk.asks("c1"), None);
+        assert_eq!(desk.pending(), 0);
+    }
+
+    #[test]
     fn leaving_a_shared_project_removes_it_here_and_nowhere_else() {
         let mut cloud = Cloud::default();
         let (desk, p) = launch(&mut cloud);
@@ -1946,7 +2113,7 @@ mod tests {
 
         // As team_stop_sharing does it: deleted on the server, then moved back here.
         cloud.delete(&p);
-        unshare(&desk.projects, &desk.gantt, &p).unwrap();
+        unshare(&desk.projects, &desk.gantt, &desk.toolkit, &p).unwrap();
         desk.sync(&mut cloud);
         assert_eq!(desk.contents(), everything);
         assert_eq!(desk.pending(), 0);
@@ -1969,9 +2136,10 @@ mod tests {
         desk.sync(&mut cloud);
         let before = desk.contents();
 
-        let other = Desk { who: "other", projects: desk.projects, gantt: desk.gantt };
+        let other = Desk { who: "other", projects: desk.projects, gantt: desk.gantt, toolkit: desk.toolkit };
         bind(&other.projects, PROJECT_TABLES, "other").unwrap();
         bind(&other.gantt, GANTT_TABLES, "other").unwrap();
+        bind(&other.toolkit, TOOLKIT_TABLES, "other").unwrap();
         other.sync(&mut cloud);
         assert_eq!(other.contents(), before);
         assert_eq!(cloud.rows("personal-other").len(), 10);

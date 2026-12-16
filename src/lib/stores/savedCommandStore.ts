@@ -27,12 +27,13 @@ const isCommand = (c: unknown): c is SavedCommand => {
 };
 
 function createStore() {
-  const { subscribe, update: change } = savedList<SavedCommand>('command', {
+  const { subscribe, update: change, written } = savedList<SavedCommand>('command', {
     legacy: { key: STORAGE_KEY, read: (saved) => (Array.isArray(saved) ? saved.filter(isCommand) : []) },
   });
 
   return {
     subscribe,
+    written,
     /** Adds it, or changes the one that's already there. */
     save: (command: SavedCommand) =>
       change((list) =>

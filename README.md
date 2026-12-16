@@ -176,7 +176,7 @@ docs/           Plans for bigger features, like the team server
 
 `toolkit-server` is a separate program that will let you sync your data between your own computers and share projects with a few friends. The app never needs it in order to work. The plan is in [docs/team-server-plan.md](docs/team-server-plan.md).
 
-So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers. A project can be shared from the app, with invite codes, roles, leaving and stopping sharing. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
+So far it has accounts and sign-in, and syncs **Projects**, the **saved commands** beside the terminal, and **Gantt charts** (with their tasks, subtasks, dependencies and milestones) between your own computers. A project can be shared from the app, with its Gantt charts and saved commands, invite codes, roles, leaving and stopping sharing. It runs in Docker with Postgres, and needs [Docker Desktop](https://www.docker.com/products/docker-desktop/):
 
 ```powershell
 docker compose -f server/docker-compose.yml up -d --build
@@ -199,6 +199,8 @@ While signed in, the app syncs in the background (`src-tauri/src/team_sync.rs`):
 **Inviting people.** The same **Sharing** part of the project's window lists who's in it and their roles. An owner picks a role (editor or viewer) and chooses **Make an invite code**, then sends the code to the friend with the server's address. The code is shown only then; the codes not used yet are listed with **Cancel**. Owners change people's roles with the menu next to their names and remove them with ×. **Leave…** takes you out of the project, and **Stop sharing…** (owners) deletes it from the server and from everyone else's computers, while you keep it, with its Gantt charts and what the others added, in your own space.
 
 **Joining.** A friend with a code opens **Settings → Team Server**. Signed in, they type it under **Join a shared project**, choose **Check** to see what it's for, then **Join**. Without an account on that server, they type its address, choose **I have an invite code and no account here**, and pick a name and password; **Make account and join** does both. The project then comes down with the next sync. A viewer can look, but changes they make stay on their own computer.
+
+**Shared saved commands.** A saved command joins a project from its right-click menu beside the terminal (**Add to** the project), from the project's window (**Saved commands**), or by being made while you're in the project. It's then listed first, under **In** the project, and in a shared project it's shared with everyone in it, like a Gantt chart; one that's taken out again stays shared. A shared command runs on each person's own computer, so the app asks before running one whose text someone else wrote or changed: it shows the command, which project it's in and who changed it last, and starts on **Cancel**. Once you've run it, it isn't asked about again until its text changes. Commands you write or change yourself, and those in your personal space, never ask. Viewers can run a project's commands too, with the same check.
 
 The database password defaults to `dev-toolbox`, which is fine for trying it out. To change it, copy `server/.env.example` to `server/.env` and edit it before the first start.
 

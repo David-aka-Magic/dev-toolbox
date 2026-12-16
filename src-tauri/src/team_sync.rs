@@ -143,6 +143,11 @@ pub(crate) fn share_chart(app: &AppHandle, chart: &str, space: &str) -> rusqlite
     sync_store::share_chart(&app.state::<GanttDb>().inner().0.lock().unwrap(), chart, space)
 }
 
+/// Moves a saved command into a shared project: see `sync_store::share_command`.
+pub(crate) fn share_command(app: &AppHandle, command: &str, space: &str) -> rusqlite::Result<()> {
+    sync_store::share_command(&app.state::<LocalData>().inner().0.lock().unwrap(), command, space)
+}
+
 // ---------- The loop ----------
 
 /// Why a round stopped.

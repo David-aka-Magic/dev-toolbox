@@ -419,6 +419,8 @@ pub fn run() {
             project_db::projects_list,
             local_data::data_list,
             local_data::data_write,
+            local_data::saved_command_check,
+            local_data::saved_command_approve,
             local_data::data_import_once,
             data_backup::data_backup_name,
             data_backup::data_backup_save,

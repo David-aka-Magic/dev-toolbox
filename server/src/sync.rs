@@ -73,15 +73,17 @@ pub async fn push(db: &PgPool, user: Uuid, request: PushRequest) -> Result<PushR
 
     let now = Utc::now();
     let project = request.project_id.as_str();
+    let me: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = $1").bind(user).fetch_optional(&mut *tx).await?;
     let mut results = Vec::with_capacity(request.changes.len());
     for change in &request.changes {
         let current = load(&mut tx, project, &change.kind, &change.id).await?;
-        let outcome = apply(current.as_ref().map(|(item, _)| item), change, role, now)
+        let outcome = apply(current.as_ref().map(|(item, _, _)| item), change, role, now)
             .map_err(|refused| AppError::Forbidden(refused.0))?;
 
         // Logged when something happened: the row changed, or the change lost a
         // conflict and its values belong in the history.
-        let mut seq = current.as_ref().map_or(0, |(_, seq)| *seq);
+        let mut seq = current.as_ref().map_or(0, |(_, seq, _)| *seq);
+        let mut changed_by = current.and_then(|(_, _, by)| by);
         if outcome.changed || !outcome.overruled.is_empty() {
             let (fields, deleted) = match &change.op {
                 Op::Upsert { fields } => (fields.clone(), false),
@@ -113,6 +115,7 @@ pub async fn push(db: &PgPool, user: Uuid, request: PushRequest) -> Result<PushR
 
         if let (true, Some(item)) = (outcome.changed, &outcome.item) {
             save(&mut tx, project, &change.kind, &change.id, item, user, seq).await?;
+            changed_by = me.clone();
             // A shared project's own row, renamed: the name in lists and invites follows.
             if change.kind == "projects" && change.id == project && item.deleted.is_none() {
                 if let Some(name) = item.fields.get("name").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty()) {
@@ -128,7 +131,7 @@ pub async fn push(db: &PgPool, user: Uuid, request: PushRequest) -> Result<PushR
         results.push(PushResult {
             kind: change.kind.clone(),
             id: change.id.clone(),
-            item: outcome.item.map(|item| synced(&change.kind, &change.id, item, seq)),
+            item: outcome.item.map(|item| synced(&change.kind, &change.id, item, seq, changed_by)),
             overruled: outcome.overruled,
         });
     }
@@ -141,10 +144,11 @@ pub async fn pull(db: &PgPool, user: Uuid, query: PullQuery) -> Result<PullRespo
     member_role(db, &query.project_id, user).await?;
     let limit = query.limit.unwrap_or(DEFAULT_PULL).clamp(1, MAX_PULL) as usize;
 
-    let rows: Vec<(String, String, Json<Fields>, i64, bool, i64)> = sqlx::query_as(
-        "SELECT kind, id, fields, version, deleted, seq FROM items
-          WHERE project_id = $1 AND seq > $2
-          ORDER BY seq
+    let rows: Vec<PulledRow> = sqlx::query_as(
+        "SELECT i.kind, i.id, i.fields, i.version, i.deleted, i.seq, u.username
+           FROM items i LEFT JOIN users u ON u.id = i.updated_by
+          WHERE i.project_id = $1 AND i.seq > $2
+          ORDER BY i.seq
           LIMIT $3",
     )
     .bind(&query.project_id)
@@ -158,30 +162,55 @@ pub async fn pull(db: &PgPool, user: Uuid, query: PullQuery) -> Result<PullRespo
     let items: Vec<SyncedItem> = rows
         .into_iter()
         .take(limit)
-        .map(|(kind, id, fields, version, deleted, seq)| SyncedItem { kind, id, version, fields: fields.0, deleted, seq })
+        .map(|(kind, id, fields, version, deleted, seq, changed_by)| SyncedItem {
+            kind,
+            id,
+            version,
+            fields: fields.0,
+            deleted,
+            seq,
+            changed_by,
+        })
         .collect();
     let next_after = items.last().map_or(query.after, |i| i.seq);
     Ok(PullResponse { items, next_after, more })
 }
 
-fn synced(kind: &str, id: &str, item: Item, seq: i64) -> SyncedItem {
-    SyncedItem { kind: kind.into(), id: id.into(), version: item.version, deleted: item.deleted.is_some(), fields: item.fields, seq }
+fn synced(kind: &str, id: &str, item: Item, seq: i64, changed_by: Option<String>) -> SyncedItem {
+    SyncedItem {
+        kind: kind.into(),
+        id: id.into(),
+        version: item.version,
+        deleted: item.deleted.is_some(),
+        fields: item.fields,
+        seq,
+        changed_by,
+    }
 }
 
-type StoredRow = (Json<Fields>, i64, Json<BTreeMap<String, Stamp>>, Option<Json<Stamp>>, i64);
+type PulledRow = (String, String, Json<Fields>, i64, bool, i64, Option<String>);
 
-/// The server's copy of a row and its seq, if it has one.
-async fn load(tx: &mut Transaction<'_, Postgres>, project: &str, kind: &str, id: &str) -> Result<Option<(Item, i64)>, AppError> {
+type StoredRow = (Json<Fields>, i64, Json<BTreeMap<String, Stamp>>, Option<Json<Stamp>>, i64, Option<String>);
+
+/// The server's copy of a row, its seq and who changed it last, if it has one.
+async fn load(
+    tx: &mut Transaction<'_, Postgres>,
+    project: &str,
+    kind: &str,
+    id: &str,
+) -> Result<Option<(Item, i64, Option<String>)>, AppError> {
     let row: Option<StoredRow> = sqlx::query_as(
-        "SELECT fields, version, stamps, deleted_stamp, seq FROM items WHERE project_id = $1 AND kind = $2 AND id = $3",
+        "SELECT i.fields, i.version, i.stamps, i.deleted_stamp, i.seq, u.username
+           FROM items i LEFT JOIN users u ON u.id = i.updated_by
+          WHERE i.project_id = $1 AND i.kind = $2 AND i.id = $3",
     )
     .bind(project)
     .bind(kind)
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(row.map(|(fields, version, stamps, deleted, seq)| {
-        (Item { version, fields: fields.0, stamps: stamps.0, deleted: deleted.map(|d| d.0) }, seq)
+    Ok(row.map(|(fields, version, stamps, deleted, seq, by)| {
+        (Item { version, fields: fields.0, stamps: stamps.0, deleted: deleted.map(|d| d.0) }, seq, by)
     }))
 }
 
@@ -262,10 +291,13 @@ mod tests {
         .await
         .unwrap();
         assert!(pushed.results.iter().all(|r| r.item.as_ref().unwrap().version == 1 && r.overruled.is_empty()));
+        assert!(pushed.results.iter().all(|r| r.item.as_ref().unwrap().changed_by.as_ref() == Some(&me.username)));
 
         let first = fetch(&db, &me, 0, None).await.unwrap();
         let names: Vec<_> = first.items.iter().map(|i| i.fields["name"].clone()).collect();
         assert_eq!(names, [json!("Design"), json!("Build")]);
+        // Who changed them comes along, for the app's check before running someone else's command.
+        assert!(first.items.iter().all(|i| i.changed_by.as_ref() == Some(&me.username)));
         assert!(!first.more);
         assert_eq!(first.next_after, first.items[1].seq);
 

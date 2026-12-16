@@ -3,7 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { settings } from '$lib/stores/settingsStore';
 import { currentPath } from '$lib/stores/path';
 import { pinName } from '$lib/stores/pinnedStore';
-import { projectFolder } from '$lib/stores/projectStore';
+import { projectFolder, projects } from '$lib/stores/projectStore';
+import { teamStatus } from '$lib/stores/teamServerStore';
+import { confirmAction, showMessage } from '$lib/utils/confirmDialog';
 import type { SavedCommand } from '$lib/stores/savedCommandStore';
 import { currentView } from '$lib/stores/viewStore';
 import { addBeside, paneAt, paneBeside, placePanes, removePane, setShare, type PaneLayout, type PaneSide, type SplitDirection } from '$lib/utils/paneLayout';
@@ -368,8 +370,45 @@ export function sendToNewTerminal(command: string, pressEnter: boolean, folder =
 /** What a saved command is called: without a name, its first line. */
 export const savedCommandName = ({ name, command }: SavedCommand) => name || command.replace(/\s*\n[^]*/, ' …');
 
+/** What toolkit.db says to ask about before running a saved command (local_data.rs's `Unchecked`). */
+interface Unchecked {
+  command: string;
+  project_id: string;
+  changed_by: string | null;
+}
+
+/**
+ * A saved command shared in a project runs on this computer, whoever wrote it. So when
+ * what it says isn't what you wrote or already approved here, this shows it and asks
+ * first. Gives back the text to run or type, or null when it shouldn't.
+ */
+export async function checkSavedCommand(saved: SavedCommand, verb = 'Run'): Promise<string | null> {
+  let check: Unchecked | null;
+  try {
+    check = await invoke<Unchecked | null>('saved_command_check', { id: saved.id });
+  } catch (e) {
+    await showMessage(`Couldn't check this command before running it: ${e}`, { title: 'Saved command' });
+    return null;
+  }
+  if (!check) return saved.command;
+  const project = get(projects).find((p) => p.id === check.project_id)?.name ?? 'a shared project';
+  const me = get(teamStatus)?.user?.username;
+  const who = !check.changed_by ? 'someone in it' : check.changed_by === me ? 'you, on another computer' : check.changed_by;
+  const yes = await confirmAction(
+    `"${savedCommandName(saved)}" is shared in ${project}, and what it says was last changed by ${who}. ` +
+      `It runs on this computer, so check what it does first. You're only asked again when it changes.`,
+    { title: `${verb} this command?`, confirm: verb, code: check.command, safe: true },
+  );
+  if (!yes) return null;
+  await invoke('saved_command_approve', { id: saved.id, command: check.command });
+  return check.command;
+}
+
 /** Runs or types a saved command. One for another folder gets a new tab there, as it wouldn't work in this one. */
-export function runSavedCommand({ command, run, folder }: SavedCommand) {
+export async function runSavedCommand(saved: SavedCommand) {
+  const { run, folder } = saved;
+  const command = await checkSavedCommand(saved, run ? 'Run' : 'Type');
+  if (command === null) return;
   if (folder && !isSamePath(folder, get(folderInUse) ?? '')) sendToNewTerminal(command, run, folder);
   else sendToTerminalInUse(command, run);
 }

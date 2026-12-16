@@ -22,7 +22,7 @@
     const before = document.activeElement;
     dialog.showModal();
     if (get(settings).popupSound) playPopupSound().catch((e) => console.error('Could not play the pop-up sound:', e));
-    dialog.querySelector<HTMLElement>('.confirm')?.focus();
+    dialog.querySelector<HTMLElement>(get(dialogRequests)[0]?.safe ? '.cancel' : '.confirm')?.focus();
     // It's taken off the page when answered, not closed, so the browser won't give focus back.
     return {
       destroy() {
@@ -78,10 +78,11 @@
         <div class="content">
           {#if request.title}<h2 id="confirm-title">{request.title}</h2>{/if}
           <p id="confirm-message" class:alone={!request.title}>{request.message}</p>
+          {#if request.code}<pre class="code">{request.code}</pre>{/if}
         </div>
         <div class="buttons">
           {#if request.cancel}
-            <button onclick={() => request?.answer(false)}>{request.cancel}</button>
+            <button class="cancel" onclick={() => request?.answer(false)}>{request.cancel}</button>
           {/if}
           <button class="confirm" class:danger={request.danger} onclick={() => request?.answer(true)}>{request.confirm}</button>
         </div>
@@ -142,6 +143,22 @@
 
   p.alone {
     color: var(--text-main);
+  }
+
+  pre.code {
+    max-height: 40vh;
+    margin: 12px 0 0;
+    padding: 8px 10px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-input);
+    color: var(--text-main);
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
   .buttons {

@@ -1,6 +1,6 @@
 # Team Server: Design Plan
 
-Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing.
+Status: Phase 1 done. The server runs in Docker with daily backups, and Projects, saved commands and Gantt charts sync between your own computers. Phase 2 (sharing with friends) has started: the server's side of invites and roles is done, and a project can be shared from the app, with inviting, joining, members and roles, leaving and stopping sharing. Saved commands can be shared in a project, with the check before running.
 
 ## 1. Goal
 
@@ -51,7 +51,7 @@ Sharing is **per project**. A project is the unit you invite people to. Anything
 
 **Personal sync uses the same mechanism.** Every user gets a hidden personal space that only they belong to, and "sync between my computers" means syncing that space. That keeps it to one sync system instead of two.
 
-**Project membership.** What belongs to a project is already recorded in the `project_links` table (`projects.db`). Folders, Gantt projects, Vault nodes, snippets, SQL connections, containers and logs can all be linked there. Saved commands, Planner items and API collections need link kinds of their own before they can be shared. That's part of Phase 2.
+**Project membership.** What belongs to a project is already recorded in the `project_links` table (`projects.db`). Folders, Gantt projects, Vault nodes, snippets, SQL connections, containers and logs can all be linked there. Saved commands have the `command` link kind (Phase 2). Planner items and API collections need link kinds of their own before they can be shared.
 
 ## 4. Accounts and sign-in
 
@@ -188,7 +188,7 @@ Ticked items are done.
 - [x] Sharing a project from the app: **Share on the team server…** in its window, and **Shared** on its page. Each row syncs with one *space*, the personal space or a shared project, through its root (a link's project, a task's chart), with its own shadows and pull position for each (`sync_space`, `sync_moved`). Only the computer where you share a project, or link a chart to a shared project, moves rows: they're sent to the shared project as new and deleted from the personal space. Other computers learn where rows belong from the list of shared projects and from what they pull. Decided: a project goes with its links and linked Gantt charts; a chart unlinked from a shared project stays shared; a shared project that's left, removed or deleted is removed from the computer.
 - [x] Inviting from the app: making and cancelling invite codes, joining with a code in **Settings → Team Server**, the members list with roles, leaving, and stopping sharing (the owner keeps a copy in their personal space).
 - [ ] Exporting a project from one server and importing it onto another.
-- [ ] Saved commands with the "check before running" rule.
+- [x] Saved commands with the "check before running" rule. A command joins a project as a `command` link and is its own root, like a Gantt chart. The server sends who changed each row last (`changed_by`). `toolkit.db`'s `command_ok` keeps the text approved on this computer: written here, shared from here, or run after asking. A command in a shared project whose text isn't approved asks first; the personal space never does.
 - [ ] Encrypted secrets.
 - [ ] Who's online, as a simple dot on each project.
 
@@ -205,7 +205,7 @@ Ticked items are done.
 ## 11. Still to decide
 
 1. Does Vault sharing link a whole notes folder to a project, or pick notes one at a time? Suggested: a whole folder.
-2. Should a viewer be able to *run* a project's saved commands, or only see them? Suggested: run them, with the same check-first rule.
+2. ~~Should a viewer be able to *run* a project's saved commands, or only see them?~~ Decided: run them, with the same check-first rule.
 3. ~~What happens to a project's data on someone's computer when they leave?~~ Decided: it's removed from their computer. When the owner stops sharing, the owner keeps a copy in their personal space.
 4. ~~Is one server per group enough, or should one server host many unrelated groups?~~ Decided: one group per server for now. The admin is a flag on the account (`users.is_admin`), separate from a project's owner role, so many groups stay possible later.
 5. Images in Vault notes: sync them as attachments with a size limit (for example 20 MB each)?

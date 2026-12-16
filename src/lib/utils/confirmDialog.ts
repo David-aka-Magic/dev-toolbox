@@ -9,6 +9,10 @@ export type DialogRequest = {
   /** The button that says no. A message has none: there is only OK. */
   cancel?: string;
   danger: boolean;
+  /** Code to show under the message, as it is, like a command that's about to run. */
+  code?: string;
+  /** Start on the button that says no, for a question where yes shouldn't be one key away. */
+  safe?: boolean;
   answer: (yes: boolean) => void;
 };
 
@@ -42,9 +46,11 @@ export function confirmAction(
     confirm = 'Yes',
     cancel = 'Cancel',
     danger = false,
-  }: { title?: string; confirm?: string; cancel?: string; danger?: boolean } = {}
+    code,
+    safe,
+  }: { title?: string; confirm?: string; cancel?: string; danger?: boolean; code?: string; safe?: boolean } = {}
 ): Promise<boolean> {
-  return ask({ message, title, confirm, cancel, danger });
+  return ask({ message, title, confirm, cancel, danger, code, safe });
 }
 
 /** Tell the user something. This is also what alert() does in the app. */

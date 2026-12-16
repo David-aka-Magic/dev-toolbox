@@ -26,6 +26,8 @@ export interface SavedListOptions<T> {
 export interface SavedList<T> extends Writable<T[]> {
   /** Done once the list has come from the database. */
   ready: Promise<void>;
+  /** Done once the changes made so far are in the database. */
+  written: () => Promise<void>;
 }
 
 function readLegacy<T>(legacy: SavedListOptions<T>['legacy']): T[] | null {
@@ -138,5 +140,9 @@ export function savedList<T extends HasId>(kind: string, options: SavedListOptio
     set: (value: T[]) => change(() => value),
     update: change,
     ready,
+    written: async () => {
+      await ready;
+      await writing;
+    },
   };
 }

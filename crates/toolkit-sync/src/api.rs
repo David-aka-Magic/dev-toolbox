@@ -104,6 +104,11 @@ pub struct SyncedItem {
     /// Don't move that mark on from a push's results: a push doesn't bring
     /// other people's changes, so it would skip them.
     pub seq: i64,
+    /// The username of whoever made the row's latest change, if the server
+    /// knows: not for a row from before it kept that, or whose account is gone.
+    /// The app asks before running a saved command someone else changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_by: Option<String>,
 }
 
 /// `GET /api/sync/pull`'s query: `?project_id=...&after=0&limit=500`.

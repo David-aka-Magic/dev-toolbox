@@ -12,7 +12,7 @@ import { derived, get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 
 /** What a project can link to. Folders for now; the others come with their tools. */
-export type LinkKind = 'folder' | 'gantt' | 'vault-node' | 'snippet' | 'sql' | 'container' | 'log';
+export type LinkKind = 'folder' | 'gantt' | 'vault-node' | 'snippet' | 'sql' | 'container' | 'log' | 'command';
 
 export interface ProjectLink {
   id: string;

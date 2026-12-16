@@ -295,6 +295,7 @@
     sql: ['connection', 'connections'],
     container: ['container', 'containers'],
     log: ['log', 'logs'],
+    command: ['command', 'commands'],
   };
 
   /** Like "2 folders · 1 chart · 3 snippets". */
@@ -373,8 +374,8 @@
           <ul>
             <li>The <strong>terminal, File Manager, Editor and Git</strong> start in its main folder.</li>
             <li>The <strong>Gantt Chart</strong> opens on its chart, and the <strong>Vault</strong> selects its main node, where new notes go.</li>
-            <li>In <strong>Snippets, SQL, Docker, Gantt, the Vault and the Log Viewer</strong>, what's linked comes first, marked "In {project.name}".</li>
-            <li>New snippets, Gantt charts, SQL connections and Docker databases you make are linked to it.</li>
+            <li>In <strong>Snippets, SQL, Docker, Gantt, the Vault, the Log Viewer and the saved commands beside the terminal</strong>, what's linked comes first, marked "In {project.name}".</li>
+            <li>New snippets, Gantt charts, SQL connections, Docker databases and saved commands you make are linked to it.</li>
           </ul>
           <h3>Linking from inside the tools</h3>
           <ul>

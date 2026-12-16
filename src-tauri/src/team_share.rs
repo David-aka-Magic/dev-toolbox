@@ -15,8 +15,9 @@ use toolkit_sync::api::{
 use toolkit_sync::Role;
 
 use crate::gantt_db::GanttDb;
+use crate::local_data::LocalData;
 use crate::project_db::ProjectDb;
-use crate::sync_store::{self, GANTT_TABLES, PROJECT_TABLES};
+use crate::sync_store::{self, GANTT_TABLES, PROJECT_TABLES, TOOLKIT_TABLES};
 use crate::team_server;
 use crate::team_sync::TeamSync;
 
@@ -54,6 +55,7 @@ const NO_BODY: Option<&()> = None;
 fn changed(app: &AppHandle) {
     let _ = app.emit("projects-changed", ());
     let _ = app.emit("gantt-changed", ());
+    let _ = app.emit("saved-data-changed", ["command"]);
 }
 
 // ---------- Sharing ----------
@@ -79,7 +81,8 @@ pub async fn team_share_project(app: AppHandle, sync: State<'_, TeamSync>, proje
     {
         let projects = app.state::<ProjectDb>().inner().0.lock().unwrap();
         let gantt = app.state::<GanttDb>().inner().0.lock().unwrap();
-        sync_store::share_project(&projects, &gantt, &project_id).map_err(|e| e.to_string())?;
+        let toolkit = app.state::<LocalData>().inner().0.lock().unwrap();
+        sync_store::share_project(&projects, &gantt, &toolkit, &project_id).map_err(|e| e.to_string())?;
     }
     sync.wake();
     Ok(info)
@@ -97,7 +100,8 @@ pub async fn team_stop_sharing(app: AppHandle, sync: State<'_, TeamSync>, projec
     {
         let projects = app.state::<ProjectDb>().inner().0.lock().unwrap();
         let gantt = app.state::<GanttDb>().inner().0.lock().unwrap();
-        sync_store::unshare(&projects, &gantt, &project_id).map_err(|e| e.to_string())?;
+        let toolkit = app.state::<LocalData>().inner().0.lock().unwrap();
+        sync_store::unshare(&projects, &gantt, &toolkit, &project_id).map_err(|e| e.to_string())?;
     }
     sync.wake();
     Ok(())
@@ -116,6 +120,8 @@ pub async fn team_leave_project(app: AppHandle, sync: State<'_, TeamSync>, proje
         sync_store::drop_space(&projects, PROJECT_TABLES, &project_id).map_err(|e| e.to_string())?;
         let gantt = app.state::<GanttDb>().inner().0.lock().unwrap();
         sync_store::drop_space(&gantt, GANTT_TABLES, &project_id).map_err(|e| e.to_string())?;
+        let toolkit = app.state::<LocalData>().inner().0.lock().unwrap();
+        sync_store::drop_space(&toolkit, TOOLKIT_TABLES, &project_id).map_err(|e| e.to_string())?;
     }
     changed(&app);
     sync.wake();

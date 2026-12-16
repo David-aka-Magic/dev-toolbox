@@ -323,8 +323,12 @@ pub fn project_link(
         crate::sync_store::prepare(c)?;
         Ok((id, crate::sync_store::space_of(c, &project_id)?))
     })?;
-    if kind == "gantt" && space != crate::sync_store::PERSONAL {
-        crate::team_sync::share_chart(&app, &target, &space).map_err(|e| e.to_string())?;
+    if space != crate::sync_store::PERSONAL {
+        match kind.as_str() {
+            "gantt" => crate::team_sync::share_chart(&app, &target, &space).map_err(|e| e.to_string())?,
+            "command" => crate::team_sync::share_command(&app, &target, &space).map_err(|e| e.to_string())?,
+            _ => {}
+        }
     }
     Ok(id)
 }

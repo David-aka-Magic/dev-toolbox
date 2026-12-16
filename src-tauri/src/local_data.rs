@@ -4,6 +4,12 @@
 //!
 //! Each list is a kind, and each thing in it is a row with its id, its place in the list
 //! and the thing itself as JSON. The tools decide what goes in it.
+//!
+//! Saved commands can be shared with a project on a team server, and a shared command
+//! runs on everyone's own computer. So the app asks before running one whose text
+//! someone else wrote or changed: `command_ok` keeps, for each command, the text
+//! that's been written or approved on this computer. A command that syncs only with
+//! your own personal space never asks, as only you can change those.
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
@@ -33,6 +39,8 @@ pub fn initialize(path: &Path) -> Result<Connection> {
 }
 
 pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
+    let checks_new: bool =
+        !conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'command_ok')", [], |r| r.get(0))?;
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -50,9 +58,85 @@ pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
             key   TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+
+        -- The text of each saved command that's been written or approved here.
+        CREATE TABLE IF NOT EXISTS command_ok (
+            id      TEXT PRIMARY KEY,
+            command TEXT NOT NULL
+        );
         ",
     )?;
+    if checks_new {
+        // Commands from before sharing them was possible are all your own.
+        conn.execute(
+            "INSERT OR IGNORE INTO command_ok (id, command)
+             SELECT id, json_extract(data, '$.command') FROM items WHERE kind = 'command' AND json_extract(data, '$.command') IS NOT NULL",
+            [],
+        )?;
+    }
     crate::sync_track::track(conn, "items", &["kind", "id"])
+}
+
+/// The text of a saved command, as it is here.
+fn command_text(conn: &Connection, id: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT json_extract(data, '$.command') FROM items WHERE kind = 'command' AND id = ?1", [id], |r| r.get(0))
+        .optional()
+        .map(Option::flatten)
+}
+
+fn approve(conn: &Connection, id: &str, command: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO command_ok (id, command) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET command = excluded.command",
+        params![id, command],
+    )?;
+    Ok(())
+}
+
+/// Approves what a saved command says now, as when it's shared from this computer.
+pub(crate) fn approve_current(conn: &Connection, id: &str) -> Result<()> {
+    if let Some(text) = command_text(conn, id)? {
+        approve(conn, id, &text)?;
+    }
+    Ok(())
+}
+
+/// A saved command to ask about before running it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Unchecked {
+    /// What it says now, which is what runs if it's approved.
+    pub command: String,
+    /// The shared project it's in.
+    pub project_id: String,
+    /// Who changed it last on the server, if it knows. It can be yourself, on
+    /// another computer, or after a teammate's change was merged into yours.
+    pub changed_by: Option<String>,
+}
+
+/// Whether a saved command needs asking about before it runs: it's in a shared
+/// project, and what it says isn't what was written or approved here.
+pub fn unchecked(conn: &Connection, id: &str) -> Result<Option<Unchecked>> {
+    let Some(text) = command_text(conn, id)? else { return Ok(None) };
+    let approved: Option<String> = conn.query_row("SELECT command FROM command_ok WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+    if approved.as_deref() == Some(text.as_str()) {
+        return Ok(None);
+    }
+    let syncs: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_space')", [], |r| r.get(0))?;
+    if !syncs {
+        return Ok(None);
+    }
+    let space = crate::sync_store::space_of(conn, id)?;
+    if space == crate::sync_store::PERSONAL {
+        return Ok(None);
+    }
+    let changed_by: Option<String> = conn
+        .query_row(
+            "SELECT changed_by FROM sync_shadow WHERE space = ?1 AND tbl = 'saved_commands' AND row_key = ?2",
+            params![space, id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(Some(Unchecked { command: text, project_id: space, changed_by }))
 }
 
 pub fn list(conn: &Connection, kind: &str) -> Result<Vec<Item>> {
@@ -67,6 +151,19 @@ pub fn list(conn: &Connection, kind: &str) -> Result<Vec<Item>> {
 /// Saves what changed in one go: either all of it is saved or none of it is.
 pub fn write(conn: &mut Connection, kind: &str, put: &[Placed], remove: &[String]) -> Result<()> {
     let tx = conn.transaction()?;
+    if kind == "command" {
+        // A command whose text is written here, new or changed, is approved: you wrote it.
+        // One that's only moved or renamed keeps what it had.
+        for item in put {
+            let Some(text) = item.data.get("command").and_then(|c| c.as_str()) else { continue };
+            if command_text(&tx, &item.id)?.as_deref() != Some(text) {
+                approve(&tx, &item.id, text)?;
+            }
+        }
+        for id in remove {
+            tx.execute("DELETE FROM command_ok WHERE id = ?1", [id])?;
+        }
+    }
     {
         // A thing that's saved again unchanged isn't counted as a change.
         let mut upsert = tx.prepare(
@@ -119,6 +216,19 @@ pub fn data_list(db: State<LocalData>, kind: String) -> Result<Vec<Item>, String
 #[tauri::command]
 pub fn data_write(db: State<LocalData>, kind: String, put: Vec<Placed>, remove: Vec<String>) -> Result<(), String> {
     with_db(&db, |c| write(c, &kind, &put, &remove))
+}
+
+/// What to ask before running a saved command, or nothing when it can just run.
+#[tauri::command]
+pub fn saved_command_check(db: State<LocalData>, id: String) -> Result<Option<Unchecked>, String> {
+    with_db(&db, |c| unchecked(c, &id))
+}
+
+/// Approves a saved command's text, after asking about it. It's the text that was
+/// shown, so a change that came in meanwhile is asked about again.
+#[tauri::command]
+pub fn saved_command_approve(db: State<LocalData>, id: String, command: String) -> Result<(), String> {
+    with_db(&db, |c| approve(c, &id, &command))
 }
 
 #[tauri::command]

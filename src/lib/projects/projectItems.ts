@@ -11,6 +11,8 @@ import { sqlConnections, sqlToOpen } from '$lib/stores/sqlStore';
 import { docker, refreshDocker } from '$lib/stores/dockerStore';
 import { fileTabs } from '$lib/stores/fileTabStore';
 import { openLogFile, openLogs, recentLogFiles, showLogViewer } from '$lib/stores/logStore';
+import { savedCommands } from '$lib/stores/savedCommandStore';
+import { runSavedCommand, savedCommandName } from '$lib/stores/terminalStore';
 import { goTo } from '$lib/commands/goTo';
 
 export type ItemKind = Exclude<LinkKind, 'folder'>;
@@ -32,8 +34,8 @@ export type LinkSection = {
 };
 
 export const linkSections = derived(
-  [ganttProjects, vaultNodes, snippets, sqlConnections, docker, recentLogFiles, openLogs],
-  ([$gantt, $nodes, $snippets, $sql, $docker, $recentLogs, $openLogs]): LinkSection[] => {
+  [ganttProjects, vaultNodes, snippets, sqlConnections, docker, recentLogFiles, openLogs, savedCommands],
+  ([$gantt, $nodes, $snippets, $sql, $docker, $recentLogs, $openLogs, $commands]): LinkSection[] => {
     const running = $docker?.state === 'running';
     const logFiles = [...new Set([...$openLogs.filter((l) => l.kind === 'file').map((l) => l.target), ...$recentLogs])];
     return [
@@ -92,6 +94,16 @@ export const linkSections = derived(
         known: running,
       },
       {
+        kind: 'command',
+        title: 'Saved commands',
+        tool: 'Terminal',
+        view: 'terminal',
+        how: 'Right-click a saved command beside the terminal and pick "Add to" the project. New commands made in the project are added to it, and in a shared project they are shared with it.',
+        empty: 'No saved commands yet.',
+        options: $commands.map((c) => ({ target: c.id, name: savedCommandName(c), detail: c.name ? c.command : undefined })),
+        known: true,
+      },
+      {
         kind: 'log',
         title: 'Log files',
         tool: 'Log Viewer (in Dev Utilities)',
@@ -145,5 +157,11 @@ export function openLinked(kind: LinkKind, target: string) {
       openLogFile(target).catch((e) => console.error('Could not open the log:', e));
       showLogViewer();
       return;
+    case 'command': {
+      const command = get(savedCommands).find((c) => c.id === target);
+      goTo('terminal');
+      if (command) void runSavedCommand(command);
+      return;
+    }
   }
 }

@@ -1,11 +1,14 @@
 <script lang="ts">
-  // The list of saved commands in the side bar beside the terminal. Those for the folder the
-  // terminal is in come first, and those for other folders are tucked away at the end.
+  // The list of saved commands in the side bar beside the terminal. Those in the active project
+  // come first, then those for the folder the terminal is in, and those for other folders are
+  // tucked away at the end. One in a shared project is asked about before it runs when someone
+  // else changed it (see checkSavedCommand).
   import { homeDir } from '@tauri-apps/api/path';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { pinName } from '$lib/stores/pinnedStore';
+  import { activeProject, forgetLinkedTarget, linkToProject, projectLinks, toggleProjectLink } from '$lib/stores/projectStore';
   import { savedCommands, type SavedCommand } from '$lib/stores/savedCommandStore';
-  import { folderInUse, runSavedCommand, savedCommandName, sendToNewTerminal, sendToTerminalInUse } from '$lib/stores/terminalStore';
+  import { checkSavedCommand, folderInUse, runSavedCommand, savedCommandName, sendToNewTerminal, sendToTerminalInUse } from '$lib/stores/terminalStore';
   import { confirmAction } from '$lib/utils/confirmDialog';
   import { isSamePath } from '../filesystem/hooks/fileUtils';
   import ContextMenu from '../ui/ContextMenu.svelte';
@@ -26,9 +29,12 @@
   let showOthers = $state(false);
 
   const isHere = (command: SavedCommand) => !!command.folder && isSamePath(command.folder, $folderInUse ?? '');
-  const here = $derived($savedCommands.filter(isHere));
-  const anywhere = $derived($savedCommands.filter((command) => !command.folder));
-  const others = $derived($savedCommands.filter((command) => command.folder && !isHere(command)));
+  const inProject = (command: SavedCommand) => $projectLinks.has('command', command.id);
+  const linked = $derived($savedCommands.filter(inProject));
+  const rest = $derived($savedCommands.filter((command) => !inProject(command)));
+  const here = $derived(rest.filter(isHere));
+  const anywhere = $derived(rest.filter((command) => !command.folder));
+  const others = $derived(rest.filter((command) => command.folder && !isHere(command)));
   const ready = $derived(!!editing?.command.trim() && (!tied || !!folder));
 
   // Terminals start in the home folder, so being there doesn't say what a command is for.
@@ -57,7 +63,23 @@
       command: editing.command.trim(),
       folder: tied ? folder : undefined,
     });
+    // Made in a project, it's linked to it, the same as a new snippet. It's saved
+    // first, so that in a shared project it's there to be shared.
+    if (isNew && $activeProject) {
+      const { id } = editing;
+      const projectId = $activeProject.id;
+      savedCommands
+        .written()
+        .then(() => linkToProject(projectId, 'command', id))
+        .catch((e: unknown) => console.error('Could not link the command:', e));
+    }
     editing = null;
+  }
+
+  /** Runs, or types, what the command says, once it's been checked. */
+  async function send(command: SavedCommand, how: (text: string) => void, verb = 'Run') {
+    const text = await checkSavedCommand(command, verb);
+    if (text !== null) how(text);
   }
 
   async function chooseFolder() {
@@ -74,7 +96,9 @@
 
   async function remove(command: SavedCommand) {
     const yes = await confirmAction(`Delete "${savedCommandName(command)}" from your saved commands?`, { title: 'Delete command', confirm: 'Delete', danger: true });
-    if (yes) savedCommands.remove(command.id);
+    if (!yes) return;
+    savedCommands.remove(command.id);
+    forgetLinkedTarget('command', command.id).catch((e) => console.error('Could not unlink the command:', e));
   }
 
   /** `group` is the part of the list it's in. */
@@ -86,12 +110,23 @@
       const at = group.findIndex((c) => c.id === command.id);
       const current = $folderInUse;
       options.push(
-        { label: command.folder && !isHere(command) ? 'Run Here' : 'Run', action: 'run', run: () => sendToTerminalInUse(command.command, true) },
-        { label: 'Run in New Tab', action: 'run_new', run: () => sendToNewTerminal(command.command, true, command.folder) },
-        { label: 'Type Without Running', action: 'type', run: () => sendToTerminalInUse(command.command, false) },
+        { label: command.folder && !isHere(command) ? 'Run Here' : 'Run', action: 'run', run: () => send(command, (text) => sendToTerminalInUse(text, true)) },
+        { label: 'Run in New Tab', action: 'run_new', run: () => send(command, (text) => sendToNewTerminal(text, true, command.folder)) },
+        { label: 'Type Without Running', action: 'type', run: () => send(command, (text) => sendToTerminalInUse(text, false), 'Type') },
         { label: 'Copy', action: 'copy', run: () => navigator.clipboard.writeText(command.command) },
         SEPARATOR,
         { label: 'Edit', action: 'edit', run: () => edit(command) },
+        ...($activeProject
+          ? [
+              {
+                label: inProject(command) ? `Take Out of ${$activeProject.name}` : `Add to ${$activeProject.name}`,
+                action: 'project',
+                run: () => {
+                  toggleProjectLink('command', command.id).catch((e) => console.error('Could not link the command:', e));
+                },
+              },
+            ]
+          : []),
         ...(current && !isHere(command)
           ? [{ label: `Tie to ${pinName(current)}`, action: 'tie', run: () => savedCommands.save({ ...command, folder: current }) }]
           : []),
@@ -128,6 +163,10 @@
   <svg class="folder-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4a1 1 0 0 1 1-1h3.6l1.6 1.8h5.8a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" /></svg>
 {/snippet}
 
+{#snippet projectIcon()}
+  <svg class="folder-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>
+{/snippet}
+
 {#snippet list(group: SavedCommand[])}
   {#each group as command (command.id)}
     {@const elsewhere = command.folder && !isHere(command)}
@@ -151,6 +190,11 @@
 {/snippet}
 
 <div class="commands" role="presentation" oncontextmenu={(e) => openMenu(e)}>
+  {#if linked.length && $activeProject}
+    <div class="group" title="Saved commands linked to {$activeProject.name}">{@render projectIcon()}<span>In {$activeProject.name}</span></div>
+    {@render list(linked)}
+    {#if rest.length}<div class="line"></div>{/if}
+  {/if}
   {#if here.length}
     <div class="group" title={$folderInUse}>{@render folderIcon()}<span>{pinName($folderInUse ?? '')}</span></div>
     {@render list(here)}
